@@ -27,7 +27,7 @@ docs/ 配下および `ref/SOURCES.md` を編集・作成するときはこの�
 ## 各ステージの成果物
 
 各ステージの成果物は上記採番表の本体ファイル（`10_URD.md` 〜 `80_OPS.md`）として `docs/` に作成する。
-例外は実装フェーズ（COD）のみで、成果物は `src/*.c`・`scripts/*.py`（docs 対象外）。
+例外は実装フェーズ（COD）のみで、成果物は [HLD 2.6.4](30_HLD.md#264-ディレクトリ構成) の「製品」区分のコード（`src/` の C++、`scripts/` の Python と bash、`public/index.html` のテンプレート〈HTML と JavaScript〉。docs 対象外）。進め方は[開発ガイド 7.4](03_development.md#74-製造codの進め方)。
 
 常駐ドキュメント（ステージ不問）:
 

@@ -44,6 +44,6 @@
 - HLD の、Phase を前提にした記述（現行のプロトタイプとの比較の時機、設計判断の理由）を、この ADR の進め方に言い換える。設計判断の結論は変えない。
 - [ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md) の Context の「試作のコードは Phase 1・2 の比較に使うので、COD の始めには消せない」は、前提が 2 の最後の比較に替わる。結論の「COD の始めには消せない」は保たれる。
 - [ADR-SRS-047](ADR-SRS-047-terrain-color-scheme-gist-earth-hillshade.md) の「Phase 3 へ委ねる」「Phase 3 着手まで残存」は、4 のとおり、[FR-015](../20_SRS.md#fr-015-標高地形図出力) を作る単位と、試作を除くまでと読む。
-- COD の作業の追い方とレビューは、開発ガイドの COD の進め方（ADR-OPS-015）で決める。
+- COD の作業の追い方とレビューは、開発ガイドの COD の進め方（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)）で決める。
 - #186 は、この ADR を記録して閉じる。#194 は、取りまとめの作業項目へ比較の手順を渡す。[#193](https://github.com/jj1xgo/findsummits/issues/193) の題の「Phase 1 着手時に」を「COD の最初の単位に入る前に」に改める。
 - ADR-SRS-010 の Decision 4 の直後に、この ADR で置き換えたことを注記する。
