@@ -2067,7 +2067,7 @@ PeakGroups group_peaks_by_mesh(const std::vector<UnresolvedPeak>& peaks,
 `std::vector<UnresolvedPeak> read_unresolved_peaks(const std::string& path, int n)`（`n` は `--n` の値）
 
 1. `n` が 4・5・6 のどれでもなければ、`std::invalid_argument("read_unresolved_peaks: n が 4・5・6 でない: " + std::to_string(n))`。
-2. `_read_file(path, data, err)`（下）で全部を読む。失敗したら UP1（`{reason}` は `std::strerror(err)`。無いファイルは `No such file or directory`、ディレクトリは `Is a directory`）を出して止まる。
+2. `_read_file(path, data, reason, missing)`（下）で全部を読む。失敗したら UP1（`{reason}` は `reason`。無いファイルは `No such file or directory`、ディレクトリは `Is a directory`、名前付きパイプなどは `通常のファイルでない`、親のディレクトリを探索できなければ `Permission denied`。[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」。`missing` は見ない）を出して止まる。
 3. `data` の先頭が `EF BB BF` なら、その 3 バイトを 1 つだけ除く。UTF-8 として読めるかは見ない（値は ASCII の数字などだけを受け、ほかのバイトは 6 で数として読めない）。
 4. `\n` のバイトで行に分け、1 から番号を振る。各行の末尾の `\r` を 1 バイトだけ除く（CMP5 が `\r\n` で書いても読めるように）。1 行目が見出しの行。
 5. 見出しの行: `data` が空か 1 行目が空なら UP2（`{detail}` は `見出しの行が無い`）。1 行目を `,` で分けた列の名前のうち、`peak_lat` と `peak_lon` がちょうど 1 つずつでなければ UP2（`{detail}` は `見出しの行に peak_lat と peak_lon の列が 1 つずつ無い: {line}`）。列の名前はバイト列のまま比べ、前後の空白を除かず、引用符（`"`）を特別に扱わない（`"peak_lat"` は別の名前）。ほかの列があってもよく、並びは問わない（[HLD 4.14.2](30_HLD.md#4142-処理の流れ) の 2「入力を読む」の「見出しの行に `peak_lat` と `peak_lon` の列があり」）。
@@ -2077,7 +2077,7 @@ PeakGroups group_peaks_by_mesh(const std::vector<UnresolvedPeak>& peaks,
 9. ファイルの順に返す。データの行が無ければ空の並び（0 件のときの結果の要約と終了コード 0 は 6.11。[HLD 4.14.2](30_HLD.md#4142-処理の流れ) の 2「入力を読む」）。
 
 - `{path}` は受け取った `path` のまま（`run_pipeline` が絶対パスで渡す。[HLD 2.4.5](30_HLD.md#245-内部引数)）。`{line}` は 4 で `\r` を除いた後の行のバイト列のまま。`{line_no}` は 10 進（先頭の `0` なし）。
-- `_read_file`（内部。`src/target.cpp` の無名の名前空間）: 6.12.3 の内部の小さな関数の `_read_file` と同じ決まり（`open(path, O_RDONLY | O_CLOEXEC)` と `read` を `EINTR` のほかの失敗か 0 まで繰り返し、`close`。失敗は `err` に `errno`）。6.12 の内部の関数はほかの `.cpp` から呼べないので、同じ形を置く。
+- `_read_file`（内部。`src/target.cpp` の無名の名前空間）: [6.12.3](#6123-関数の細部) の内部の小さな関数の `_read_file` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・5）。6.12 の内部の関数はほかの `.cpp` から呼べないので、同じ形を置く。
 
 ##### group_peaks_by_mesh
 
@@ -2196,7 +2196,7 @@ void check_mesh_tiles(const std::set<std::string>& meshes, const std::string& ti
 `std::set<std::string> read_meshset(const std::string& path, int n)`（`n` は `--n` の値）
 
 1. `n` が 4・5・6 のどれでもなければ `std::invalid_argument`。
-2. `_read_file(path, data, err)` で全部を読む。失敗したら MS1（`{reason}` は `std::strerror(err)`。無いファイルは `No such file or directory`、ディレクトリは `Is a directory`）を出して止まる。
+2. `_read_file(path, data, reason, missing)` で全部を読む。失敗したら MS1（`{reason}` は `reason`。無いファイルは `No such file or directory`、ディレクトリは `Is a directory`、名前付きパイプなどは `通常のファイルでない`。`missing` は見ない）を出して止まる。
 3. `data` が空なら MS2（`{detail}` は `行が無い`）。最後のバイトが `\n` でなければ MS2（`{detail}` は `{line_no} 行目（最後の行）が改行（LF）で終わっていない: {line}`。`{line_no}` は最後の `\n` の後の行の番号、`{line}` はその行のバイト列のまま）。
 4. 最後の `\n` までを `\n` で行に分け、1 から番号を振る（最後の `\n` の後の空の文字列は行に数えない）。各行を順に見て、最初の誤りの 1 つだけで MS2 を出して止まる。
    - 行の最後のバイトが `\r` なら `{line_no} 行目の行末に CR がある: {line}`（この `{line}` は最後の `\r` を除いたバイト列）。
@@ -2816,7 +2816,7 @@ std::set<Z15Pixel> read_back_peak_csv(const std::string& path,
   - `_parse_decimal(const std::string& s, double& out)`: [6.2.3](#623-関数の細部) の `read_unresolved_peaks` の 7「数として読める」と同じ判定と値（読めれば `true`）。
   - `_check_analysis_id(関数名, analysis_id)`: [6.9.3](#693-関数の細部) の `write_meshset` の 1 の 2 つ目の判定と同じ。頭の関数名だけを替えた文で `std::invalid_argument` を投げる。
   - `bool _write_all(int fd, const std::string& s)`: [6.9.2](#692-型とデータ) と同じ形。
-  - `_read_file(path, data, err)`: [6.2.3](#623-関数の細部) と同じ形。
+  - `_read_file(path, data, reason, missing)`: [6.2.3](#623-関数の細部) と同じ形。
   - 6.12・6.2・6.9 の内部の関数は、ほかの `.cpp` から呼べないので、同じ形をここに置く。
   - 上の一覧のほかに、2 つ以上の関数で同じ判定や文を使う補助の関数（`{rerun}`・`{redo}` の組み立て、CW1・RB1・RB2 を出して止まる手順、行を `,` で分ける手順など）は、足してよい（名前と形は書く人が決め、公開の宣言には出さない。名前は `_` と英小文字で始める）。
 
@@ -2871,7 +2871,7 @@ std::set<Z15Pixel> read_back_peak_csv(const std::string& path,
 `std::set<Z15Pixel> read_back_peak_csv(const std::string& path, const std::vector<TargetPeak>& peaks, int n)`
 
 1. 呼ぶ側の誤り: `n` が 4・5・6 のどれでもない、`peaks` が空。
-2. `_read_file(path, data, err)` で全部を読む。失敗したら RB1 を出して止まる（`{reason}` は `std::strerror(err)`）。
+2. `_read_file(path, data, reason, missing)` で全部を読む。失敗したら RB1 を出して止まる（`{reason}` は `reason`。名前付きパイプなどは `通常のファイルでない`。`missing` は見ない）。
 3. `data` が空なら RB2（`{detail}` は `見出しの行が無い`）。空でなければ、末尾の `\n` を 1 つだけ除き、`\n` のバイトで行に分け、1 から番号を振る。BOM と `\r` は除かない（読むのは CMP4 が自分で書いたファイルだけで、壊れた形を読み飛ばさない。[2.3](#23-ファイルの名前と書き方) の取得完了の記録と同じ考え）。
 4. 1 行目がバイト列で `_header` と違えば RB2（`{detail}` は `見出しの行が per-mesh CSV の列の並びでない: {line}`）。
 5. 2 行目からの各行を `,` で分ける（無い列は空の文字列とみなす）。上の行から順に、1 行の中で次の順に確かめ、ファイルの順で最初の誤りだけを出して止まる（[HLD 4.7.2](30_HLD.md#472-処理の流れ) の「早期終了への受け渡し」が確かめるとした 3 つだけ）。
@@ -3560,8 +3560,8 @@ void check_signal();
 
 - 2.1.3 の `load_config` の 1〜9 のとおり。C++ の違いは次のとおり。
   - 1 の呼ぶ側の誤りと、6.12.2 の「`keys` に 6 キーのほかの名前を渡した」は、`throw std::invalid_argument("<説明>")`。
-  - 2 の `path` は `_abspath(config_path)`。`os.path.exists` に当たるのは `stat(path.c_str(), &st)` が 0 を返すか（0 以外なら、`errno` によらず CF1。Python の `os.path.exists` が OS の誤りでも偽を返すのと同じ）。CF1 の対処は、いつも `--config に渡したパスを確かめる`（C++ は既定のパスを持たない。[HLD 2.3.2](30_HLD.md#232-設定ファイル)の「内部の起動口は既定パスを持たない」）。
-  - 3 は `_read_file(path, data, err)`（下）で読み、失敗は CF2。
+  - 2 の `path` は `_abspath(config_path)`。有無を先に `stat` で見ない（2.1.3 の 2・3 と同じく、開く失敗で分ける）。
+  - 3 は `_read_file(path, data, reason, missing)`（下）で読む。失敗して `missing` が真なら CF1、偽なら CF2（`{reason}` は `reason`）。CF1 の対処は、いつも `--config に渡したパスを確かめる`（C++ は既定のパスを持たない。[HLD 2.3.2](30_HLD.md#232-設定ファイル)の「内部の起動口は既定パスを持たない」）。
   - 4 は `_parse_ini(data, sections, error)`（下）で読む。
   - 9 の `log_dir` のデフォルトは `_join(<data_dir の値>, "logs")`。
 - 返す `ConfigValue`: 整数の種類は `is_integer` が真で `integer` に値、パスの種類は `text` に値。デフォルトの値は `from_file` が偽。
@@ -3637,7 +3637,7 @@ void check_signal();
 
 2.1.3 の `read_mesh_arg`・`read_mesh_list_file`・`_parse_mesh_lines` のとおり（行の読み方とファイルの読み方の正本は 2.1.3 の段落とメッシュの読み方のテストベクトル）。C++ の違い:
 
-- 4 桁の判定は ASCII の `0`〜`9` の 4 バイト。`os.path.abspath` は `_abspath`、`os.path.exists` は `stat`（`load_config` と同じ）、ファイルは `_read_file`（`read` が失敗する場合は、ディレクトリの `EISDIR` を含め、`{reason}` が `errno` の文）。UTF-8 として読めるかと BOM の除き方は `_decode_utf8_sig`（下）。読めなければ `{reason}` は `UTF-8 として読めない`（`read_mesh_arg` は A3、`read_mesh_list_file` は R2）。
+- 4 桁の判定は ASCII の `0`〜`9` の 4 バイト。`os.path.abspath` は `_abspath`。ファイルは `_read_file(path, data, reason, missing)` で読み、失敗して `missing` が真なら「無い」（`read_mesh_arg` は A2、`read_mesh_list_file` は R1）、偽なら「読めない」（A3・R2。`{reason}` は `reason`。ディレクトリは `Is a directory`、名前付きパイプなどは `通常のファイルでない`）。先に `stat` で有無を見ない（`load_config` と同じ）。UTF-8 として読めるかと BOM の除き方は `_decode_utf8_sig`（下）。読めなければ `{reason}` は `UTF-8 として読めない`（`read_mesh_arg` は A3、`read_mesh_list_file` は R2）。
 - `guidance` が空の文字列なら既定の対処（Python の `None`）。
 - 誤りの `{line}` は、前後を除いた後の行のバイト列（NUL もそのまま）。
 - 内部の関数 `bool _parse_mesh_lines(const std::string& text, std::set<std::string>& meshes, long long& error_line_no, std::string& error_line)`: 誤りが無ければ `true`。行を `\n` で分けて 1 から番号を振り、各行の前後から `' '`・`'\t'`・`'\r'` を除き、空と `#` で始まる行を飛ばし、残りが ASCII の数字 4 バイトでなければ最初の行の番号と中身を返して `false`。
@@ -3646,7 +3646,11 @@ void check_signal();
 
 - `std::string _abspath(const std::string& p)`: Python の `os.path.abspath` と同じ値にする。`p` が `/` で始まらなければ、`getcwd()` と `/` を前に付ける（`getcwd()` が `/` で終われば `/` は足さない）。先頭の `/` がちょうど 2 つ（`//` で始まり `///` では始まらない）なら先頭は `//`、そうでなければ `/` とする。残りを `/` で分け、空と `.` を除き、`..` は 1 つ前の要素を除く（要素が無ければ無視）。先頭と、残りの要素を `/` でつないだものをつなぐ。例（Python の値）: `//` → `//`、`//a` → `//a`、`///a` → `/a`、`/a/../../b` → `/b`、`//..` → `//`、`/a//b` → `/a/b`。
 - `std::string _join(const std::string& a, const std::string& b)`: `a` が `/` で終われば `a + b`、そうでなければ `a + "/" + b`（`b` は `/` で始まらない名前だけを渡す）。
-- `bool _read_file(const std::string& path, std::string& data, int& err)`: `open(path, O_RDONLY | O_CLOEXEC)` と `read` を、`EINTR` のほかの失敗か 0 まで繰り返して全部を読み、`close`。失敗したら `err` に `errno` を入れて `false`（ディレクトリは `read` の `EISDIR`）。
+- `bool _read_file(const std::string& path, std::string& data, std::string& reason, bool& missing)`: [2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3 の形で読む。`missing` は偽、`reason` は空で始める。
+  1. `fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)`。失敗したら、`errno` を写し、`missing` を `errno` が `ENOENT` か `ENOTDIR` のときだけ真にし、`reason` を `std::strerror(<写した errno>)` にして `false`（ソケットは `ENXIO`）。
+  2. `fstat(fd, &st)`。失敗したら、`errno` を写し、`close(fd)`（結果は見ない）、`reason` を `std::strerror(<写した errno>)` にして `false`。`S_ISDIR(st.st_mode)` なら `close(fd)`、`reason` を `std::strerror(EISDIR)`（`Is a directory`）にして `false`。`S_ISREG(st.st_mode)` でなければ `close(fd)`、`reason` を `通常のファイルでない` にして `false`。
+  3. `read` を、`EINTR` のほかの失敗か 0 まで繰り返して全部を `data` に読み、`close(fd)`（結果は見ない）。`read` が失敗したら、`errno` を写して `close(fd)`、`reason` を `std::strerror(<写した errno>)` にして `false`。読み終えたら `true`。
+  4. `O_NONBLOCK` は通常のファイルの `read` を変えない（2.3 の 3）。6.2・6.3・6.7 の同じ名前の内部の関数は、この形と同じにする。
 - `bool _write_all(int fd, const std::string& s)`: `write` を、全部書くか `EINTR` のほかの失敗まで繰り返す。失敗したら `false`（`errno` は残す）。
 - `bool _make_dirs(const std::string& path, int& err)`: `path` を `/` で区切った先頭からの各段のパス（空の要素は飛ばす）に `mkdir(<段>, 0777)` を呼ぶ。途中の段の `EEXIST` は、`stat` を見ずに次の段へ進む（途中の段がディレクトリでなければ、次の段の `mkdir` が本当の理由の `errno` で失敗する）。最後の段の `EEXIST` は、`stat` でディレクトリかを見て、ディレクトリなら成功、ディレクトリでないか `stat` が失敗すれば `err = EEXIST` で失敗。ほかの失敗はその `errno` で失敗。Python の `os.makedirs(..., exist_ok=True)` と同じ順で、同じ `{reason}` にする（`log_dir` がファイルなら `File exists`、途中の段がファイルなら `Not a directory`、`log_dir` がリンク先の無いシンボリックリンクなら `File exists`、その下の `logs` なら `No such file or directory`）。
 - `std::string _quote_arg(const std::string& a)`: 2.2 の引用の決まり（バイトで判定する。`a` が空でなく、どのバイトも ASCII の英数字か `_@%+=:,./-` のどれかならそのまま。そうでなければ `'` で囲み、中の `'` を `'"'"'` に置き換える。空は `''`）。
