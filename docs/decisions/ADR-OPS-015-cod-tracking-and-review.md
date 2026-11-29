@@ -52,8 +52,8 @@ COD の進め方そのものは、[ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-un
 ## Consequences
 
 - [開発ガイド §4](../03_development.md#4-フェーズゲート) のテスト文書の段落と UT の確定の段落に、製造の段での LLD と UT の `IMPLEMENTED_STAGES` の時機（取りまとめで、同じ変更で足す）と、IT・ST の確定の時機を足した。
-- [ADR-OPS-005](ADR-OPS-005-test-document-status-and-t5-timing.md) と [ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md) の Decision 6 は（両 ADR に 2026-11-29 の追記で、ここへの案内を置いた）、UT を `IMPLEMENTED_STAGES` に足すのを、そのレベルの自動のケースのテストのコードがそろった変更とする。製造の段では、テストのコードは最後の単位を閉じた時点でそろうが、試作と同じ版で比べるため、足すのは取りまとめの変更とし、これを「そろった変更」と読む。
+- [ADR-OPS-005](ADR-OPS-005-test-document-status-and-t5-timing.md) の Decision 3 は、UT を `IMPLEMENTED_STAGES` に足すのを、そのレベルの自動のケースのテストのコードがそろった変更とし、[ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md) の Decision 6 はその時機を保つ（両 ADR に 2026-11-29 の追記で、ここへの案内を置いた）。製造の段では、テストのコードは最後の単位を閉じた時点でそろうが、試作と同じ版で比べるため、足すのは取りまとめの変更とし、これを「そろった変更」と読む。
 - 7.1 の表の `type:進捗` と `status:` の行に、実装の追跡を足した。7.3 に、製造の段の章ごとのレビューを足した。7.4 に製造の段の進め方を置いた。
 - [文書管理ルール](../CLAUDE.md#各ステージの成果物) の COD の成果物の行を、HLD 2.6.4 の製品の区分を指す形に直した。
-- COD の課題の木（ステージ・実装の追跡・カテゴリ 9・単位 26・作業項目）と作業の道具の課題を立てる。
+- COD の課題の木（ステージ・実装の追跡・カテゴリ 9・単位 26・作業項目）と作業の道具の課題は、この決定の規則に従って立てる（規則の実装はこの ADR の変更で済み、課題を立てるのは規則を当てる作業である）。
 - 用語集の ADR の次の番号を直した。

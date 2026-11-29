@@ -58,4 +58,4 @@
 
 ## 追記（2026-11-29）: 製造の段での時機
 
-製造（COD）の段では、Decision 2 の LLD と、Decision 6 が ADR-OPS-005 に委ねる UT を、取りまとめ（試作との比較の後）の同じ変更で `IMPLEMENTED_STAGES` に足す。Context の「試作のコードは Phase 1・2 の比較に使うので」は、最後の比較（[ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md)）に読み替える（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)、[開発ガイド 7.4](../03_development.md#74-製造codの進め方)）。
+製造（COD）の段では、Decision 2 の LLD と、Decision 6 が ADR-OPS-005 に委ねる UT を、取りまとめ（試作との比較の後）の同じ変更で `IMPLEMENTED_STAGES` に足す。Context の、試作のコードを Phase 1・2 の「現行と完全一致」の比較に使うという記述は、最後の比較（[ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md)）に読み替える（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)、[開発ガイド 7.4](../03_development.md#74-製造codの進め方)）。
