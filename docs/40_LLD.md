@@ -330,8 +330,8 @@ def main() -> None:
 `load_config(config_path: str, keys: Collection[str], required: Collection[str]) -> Config`
 
 1. 次のどれかに当たれば `ValueError`（(i) `keys` に `data_dir` が無い、(ii) `keys` に `log_dir` が無い、(iii) `required` に `data_dir` が無い。呼ぶ側の誤り。利用者の誤りではない。[HLD 3.9](30_HLD.md#39-共通部品)の「`data_dir`・`log_dir` はどのバッチも使うので、どのバッチでも当たる」）。このほか、`keys` に `_CONFIG_KEYS` に無い名前があるとき、`required` に `keys` に無い名前があるときも `ValueError`。
-2. `path = os.path.abspath(config_path)`（相対パスは起動した作業ディレクトリが基準。[HLD 2.3.2](30_HLD.md#232-設定ファイル)）。`os.path.exists(path)` が偽なら CF1 を出して `EXIT_USAGE`。`path` が `DEFAULT_CONFIG_PATH` と等しいときだけ CF1 の既定の対処にする（呼び出しのたびにモジュールの属性を引く。テストが差し替えて確かめるため）。ディレクトリは CF1 にせず、3 の `open` の `OSError` で CF2 にする（`read_mesh_arg` の 2 と同じ分け方）。
-3. `open(path, 'rb')` で全部をバイト列で読む。`OSError`（ディレクトリのときの `IsADirectoryError` を含む）なら CF2 で `EXIT_USAGE`。
+2. `path = os.path.abspath(config_path)`（相対パスは起動した作業ディレクトリが基準。[HLD 2.3.2](30_HLD.md#232-設定ファイル)）。有無は先に見ず、3 の開く失敗で分ける（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。
+3. 下の `_open_input(path, 'rb')` で開き、全部をバイト列で読む。`FileNotFoundError`・`NotADirectoryError`（無い）なら CF1 を出して `EXIT_USAGE`。`path` が `DEFAULT_CONFIG_PATH` と等しいときだけ CF1 の既定の対処にする（呼び出しのたびにモジュールの属性を引く。テストが差し替えて確かめるため）。ほかの `OSError`（読めない。ディレクトリの `IsADirectoryError`、通常のファイルでない〈`{reason}` は `通常のファイルでない`〉、親のディレクトリを探索する権限が無い〈`Permission denied`〉を含む）なら CF2 で `EXIT_USAGE`。権限が無いときに CF1 の既定の対処（見本の複製の案内）を出さないため、`os.path.exists` で有無を見ない。
 4. 下の `_parse_ini(data)` で読む。返された誤りが `None` でなければ、その記号（CF2 か CF3）を `{reason}` つきで出して `EXIT_USAGE`。`[DEFAULT]` もふつうの節として読まれ、下の 5 で知らない節になる。行の途中の `#`・`;` は注釈にならず、値の一部になる（`data_dir = /x # 注` の値は `/x # 注` になる）。
 5. ファイル全体の検査: ファイルの順に、`_CONFIG_KEYS` に無い節は CF4、ある節の中で `_CONFIG_KEYS` のその節に無いキーは CF5 を、誤りの一覧に足す（知らない節の中のキーには CF5 を出さず、その節の CF4 だけにする。別の節にあるキー、大文字の違うキーも CF5）。
 6. キーごとの検査: `_CONFIG_KEYS` の順に、`keys` にあって、ファイルのその節に書いてあるキー（別の節に書いてあるものは書いていないものとして扱う）の値を [2.1.2](#212-型とデータ)の判定に掛け、合わなければ CF6 を足す。
@@ -461,7 +461,7 @@ def main() -> None:
 `read_mesh_arg(value: str) -> set[str]`
 
 1. `value == ''` なら A1 で `EXIT_USAGE`。`re.fullmatch(r'[0-9]{4}', value)` なら `{value}` を返す（[HLD 2.4.3](30_HLD.md#243-メッシュ範囲)）。
-2. それ以外はファイルのパス。`path = os.path.abspath(value)`。`os.path.exists(path)` が偽なら A2、`open(path, encoding='utf-8-sig', newline='')` で読めなければ（`OSError`・`UnicodeDecodeError`。ディレクトリも含む）A3 で `EXIT_USAGE`。`newline=''` で改行の変換をしないので、CR は行の区切りにならず、下の 3 で前後の空白として除かれる（[HLD 2.4.3](30_HLD.md#243-メッシュ範囲)の「行末の CR を含む」）。
+2. それ以外はファイルのパス。`path = os.path.abspath(value)`。下の `_open_input(path, 'r', encoding='utf-8-sig', newline='')` で開いて読む（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。`FileNotFoundError`・`NotADirectoryError`（無い）なら A2、ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）と `UnicodeDecodeError` なら A3 で `EXIT_USAGE`。`newline=''` で改行の変換をしないので、CR は行の区切りにならず、下の 3 で前後の空白として除かれる（[HLD 2.4.3](30_HLD.md#243-メッシュ範囲)の「行末の CR を含む」）。
 3. 中身を下の `_parse_mesh_lines` で読む。誤りの行があれば、その最初の行で A4 を出して `EXIT_USAGE`。
 4. 集合が空なら A5 で `EXIT_USAGE`。空でなければ返す。日本全土リストに無いコードと北方領土除外メッシュは、ここでは誤りにしない（HLD 2.4.3）。
 
@@ -469,8 +469,14 @@ def main() -> None:
 
 `read_mesh_list_file(path: str, guidance: str | None) -> set[str]`
 
-- 行の読み方は `read_mesh_arg` の 3 と同じ（下の `_parse_mesh_lines`）。違うのは止まり方で、`os.path.exists` が偽なら R1、ほかの理由で読めなければ（ディレクトリを含む。`read_mesh_arg` の 2 と同じ判定で、`newline=''` で読む）R2、誤りの行があれば R3 を出して `EXIT_ERROR`（HLD 3.9）。有効な行が 0 のときは誤りにせず空の集合を返す。`path` は呼ぶ側が渡したまま使う（`os.path.abspath` してからメッセージに出す）。
+- 行の読み方は `read_mesh_arg` の 3 と同じ（下の `_parse_mesh_lines`）。違うのは止まり方で、`_open_input` の `FileNotFoundError`・`NotADirectoryError`（無い）なら R1、ほかの理由で読めなければ（ディレクトリ、通常のファイルでない、権限が無いを含む。`read_mesh_arg` の 2 と同じ判定で、`newline=''` で読む）R2、誤りの行があれば R3 を出して `EXIT_ERROR`（HLD 3.9）。有効な行が 0 のときは誤りにせず空の集合を返す。`path` は呼ぶ側が渡したまま使う（`os.path.abspath` してからメッセージに出す）。
 - `guidance` は R1〜R3 の `対処:` の行に入れる案内。`None` のときは既定の対処にする（HLD 3.9 の「案内の無いリストは『なし』」）。
+
+##### _open_input
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`load_config`・`read_mesh_arg`・`read_mesh_list_file` が使う）
+
+[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4 の形で開き、`os.fdopen(fd, mode, **kwargs)` のファイルオブジェクトを返す（`mode` と `kwargs` は、今の `open` の引数〈`'rb'`、または `'r'` と `encoding`・`newline`〉をそのまま渡す）。呼ぶ側は `with` で閉じる。無いときは `FileNotFoundError`・`NotADirectoryError`、ディレクトリは `IsADirectoryError`（`Is a directory`）、通常のファイルでないときは `OSError(errno.EINVAL, '通常のファイルでない', path)`、ほかは開く・`fstat` の `OSError` をそのまま上げる（どれも記述子を閉じてから）。
 
 ##### _parse_mesh_lines
 
@@ -927,7 +933,7 @@ HLD の [DEC6](30_HLD.md#225-設計判断決めたこと理由却下した案)�
 `find_n03_zip(ref_dir: str) -> tuple[str, str]`（返すのは（採用した ZIP のパス, YYYYMMDD））。`ref_dir` は呼ぶ側が `data_dir` から `os.path.join` で組み立てたパス（`data_dir` は絶対パス）で、この関数は `os.path.abspath` で正規化しない（`..` やシンボリックリンクがあっても字の上で除かない）。探した場所と読む場所を同じにするため（[2.1.3](#213-関数の細部) の `read_mesh_list_file` の「`path` は呼ぶ側が渡したまま使う」と同じ理由）。
 
 1. `names = os.listdir(ref_dir)`。`FileNotFoundError`・`NotADirectoryError` なら候補が 0 件として 3 へ（`ref/` が無いときも ZIP を置く場所を案内するため）。ほかの `OSError` なら BZ2（`{path}` は `ref_dir`）で `sys.exit(common.EXIT_ERROR)`。
-2. 候補は、`_ZIP_NAME.fullmatch(name)` に合い、`os.path.isfile(os.path.join(ref_dir, name))` が真の名前（同じ名前のディレクトリは候補にしない）。
+2. 候補は、`_ZIP_NAME.fullmatch(name)` に合い、`os.stat(os.path.join(ref_dir, name))` で見て通常のファイル（`stat.S_ISREG`）の名前（同じ名前のディレクトリと名前付きパイプなどは候補にしない）。`os.stat` が `FileNotFoundError`・`NotADirectoryError` なら候補にせず、ほかの `OSError` なら候補に入れる（「ある」とし、4 の `os.path.getsize` の BZ2 で理由を出す。[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 7）。
 3. 候補が 0 件なら BZ1 で `sys.exit(common.EXIT_ERROR)`（[HLD 4.17.3](30_HLD.md#4173-異常系) の「起動前提条件の不足」の行）。
 4. YYYYMMDD（8 桁の文字列。字の順と数の順が同じ）が最大の候補を採る。`path = os.path.join(ref_dir, name)`、`size = os.path.getsize(path)`（`OSError` なら BZ2。`{path}` は ZIP のパス）。BL1 を `common.log_info` で出し、`(path, YYYYMMDD)` を返す。
 
@@ -936,7 +942,7 @@ HLD の [DEC6](30_HLD.md#225-設計判断決めたこと理由却下した案)�
 `needs_rebuild(boundaries_dir: str, rebuild: bool, zip_date: str) -> bool`
 
 1. `rebuild` が真なら BL2（`--rebuild`）を出して真を返す。
-2. `_OUTPUT_NAMES` の順に、`os.path.isfile(os.path.join(boundaries_dir, <名前>))` が偽の最初の名前があれば、BL2（無いファイル）を出して真を返す（ディレクトリが同じ名前で置いてあるときも無いものとする）。
+2. `_OUTPUT_NAMES` の順に `os.stat(os.path.join(boundaries_dir, <名前>))` で見て、`FileNotFoundError`・`NotADirectoryError` か、通常のファイル（`stat.S_ISREG`）でない最初の名前があれば、BL2（無いファイル）を出して真を返す（ディレクトリが同じ名前で置いてあるときも無いものとする）。ほかの `OSError` は「ある」として次の名前へ進む（作り直すかの判定で止めない。[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 7。権限が無いなら 3 の `_read_version` が `None` を返し、作り直しの書き込みが理由を付けて止まる）。
 3. `recorded = _read_version(os.path.join(boundaries_dir, _VERSION_NAME))`。`None` なら BL2（版の記録が欠けている）を出して真を返す（[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し) の「版の記録が読めないか、8 桁の数字の 1 行でなければ、版の記録が欠けているものとして扱う」）。
 4. BL2（作り直さない）を出す。`zip_date > recorded` なら BW1 を `common.log_warning` で出す。偽を返す（`zip_date` が `recorded` 以下なら警告しない）。
 
@@ -944,16 +950,20 @@ HLD の [DEC6](30_HLD.md#225-設計判断決めたこと理由却下した案)�
 
 `_read_version(path: str) -> str | None`（内部。`needs_rebuild` と `main` が使う）
 
-`open(path, 'rb')` で全部を読み、`re.fullmatch(rb'([0-9]{8})\n?', data)` に合えば、その 8 字を `str`（ASCII）で返す。合わないか、`OSError`（無い、ディレクトリ、読めない）なら `None`。BOM・CR・空白・2 行目は許さない（版の記録は CMP1 だけが書くファイルで、書く側〈`replace_outputs` の 4〉は `YYYYMMDD` と LF 1 つを書く）。
+下の `_open_input(path, 'rb')` で開いて全部を読み、`re.fullmatch(rb'([0-9]{8})\n?', data)` に合えば、その 8 字を `str`（ASCII）で返す。合わないか、`OSError`（無い、ディレクトリ、通常のファイルでない、読めない。[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の「無い」と「読めない」のどちらも、版の記録が欠けているものとする）なら `None`。BOM・CR・空白・2 行目は許さない（版の記録は CMP1 だけが書くファイルで、書く側〈`replace_outputs` の 4〉は `YYYYMMDD` と LF 1 つを書く）。
+
+##### _open_input（preprocess_boundaries）
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`_read_version`・`load_n03_features` が使う）。[2.1.3](#213-関数の細部)の `_open_input` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4。2.1 の内部の関数はほかのモジュールから呼ばないので、同じ形を置く）。
 
 ##### load_n03_features
 
 `load_n03_features(zip_path: str, zip_date: str) -> list[N03Feature]`
 
 1. `member = f'N03-{zip_date}.geojson'`。`_n03_source = f'{zip_path} の {member}'`（モジュールの状態に入れる）。
-2. `with zipfile.ZipFile(zip_path) as zf:` で開き（3 の展開もこの `with` の中で行う）、`namelist()` に `member` があるかを見る（ZIP の最上位だけ。`/` を含む名前の項目は見ない。[HLD 4.17.2](30_HLD.md#4172-処理の流れ) の 5「市区町村の GeoJSON を展開する」）。開く・名前の一覧を読むときに開けないか読めない（`OSError`・`zipfile.BadZipFile`・`zlib.error`・`EOFError`・`NotImplementedError`）なら BV1、`member` が無ければ BV2 で `sys.exit(common.EXIT_ERROR)`。
+2. `with _open_input(zip_path, 'rb') as zfile, zipfile.ZipFile(zfile) as zf:` で開き（`_open_input` は下。ZIP も [2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」で開いたファイルを渡す。3 の展開もこの `with` の中で行う）、`namelist()` に `member` があるかを見る（ZIP の最上位だけ。`/` を含む名前の項目は見ない。[HLD 4.17.2](30_HLD.md#4172-処理の流れ) の 5「市区町村の GeoJSON を展開する」）。開く・名前の一覧を読むときに開けないか読めない（`OSError`・`zipfile.BadZipFile`・`zlib.error`・`EOFError`・`NotImplementedError`）なら BV1、`member` が無ければ BV2 で `sys.exit(common.EXIT_ERROR)`。
 3. `with tempfile.TemporaryDirectory(prefix='findsummits-n03-') as work:` の中で、`zf.extract(member, work)` で `member` だけを展開する（`extractall` を使わない）。作業用のディレクトリを作れないか、展開の書き込みが失敗した（`OSError`）なら BF1、ZIP の中身が壊れている（`zipfile.BadZipFile`・`zlib.error`・`EOFError`・`NotImplementedError`）なら BV1 で止まる。
-4. 同じ `with` の中で、展開したファイルを `open(<パス>, encoding='utf-8')` で開き、`json.load(f, parse_constant=_reject_constant)` で読む（`_reject_constant` は内部の関数で、`NaN`・`Infinity`・`-Infinity` を受けたら `ValueError(f'{name} は JSON の数でない')` を上げる）。`OSError`・`UnicodeDecodeError`・`ValueError`（`json.JSONDecodeError` を含む）・`RecursionError` なら BV3 で止まる（先頭に BOM があると `json.load` が読めず BV3 になる）。読み終えたら `with` を抜け、作業用のディレクトリを消す（`TemporaryDirectory` が消す。止まるときも、`SignalStop` で抜けるときも消える。[HLD 4.17.3](30_HLD.md#4173-異常系) の「シグナル」の行。消せないときの例外は `TemporaryDirectory` の既定のまま）。
+4. 同じ `with` の中で、展開したファイルを `_open_input(<パス>, 'r', encoding='utf-8')` で開き、`json.load(f, parse_constant=_reject_constant)` で読む（`_reject_constant` は内部の関数で、`NaN`・`Infinity`・`-Infinity` を受けたら `ValueError(f'{name} は JSON の数でない')` を上げる）。`OSError`・`UnicodeDecodeError`・`ValueError`（`json.JSONDecodeError` を含む）・`RecursionError` なら BV3 で止まる（先頭に BOM があると `json.load` が読めず BV3 になる）。読み終えたら `with` を抜け、作業用のディレクトリを消す（`TemporaryDirectory` が消す。止まるときも、`SignalStop` で抜けるときも消える。[HLD 4.17.3](30_HLD.md#4173-異常系) の「シグナル」の行。消せないときの例外は `TemporaryDirectory` の既定のまま）。
 5. 形を確かめる: 読んだ値がオブジェクトで、`type` が `'FeatureCollection'` で、`features` が配列であること。違えば BV3（`{reason}` は `FeatureCollection でない` か `features が配列でない`）。
 6. `features` の各要素を、先頭から 1 つずつ `N03Feature` に変える。変えた要素は配列の中で `None` に置き換え（`features[i] = None`）、読んだ値の全体を持つ変数も先に捨てる（元の辞書を持ち続けないため。[HLD 5.2](30_HLD.md#52-nfr-002-メモリ使用量)）。要素がオブジェクトでなければ BV3（`{reason}` は `{index} 番目のフィーチャがオブジェクトでない`）。`geom_type` が `'Polygon'` か `'MultiPolygon'` のときは `shapely.geometry.shape(<geometry>)` でポリゴンを作り、`ValueError`・`TypeError`・`IndexError`・`KeyError`・`AttributeError`・`shapely.errors.GEOSException` なら BV3（`{reason}` は `{index} 番目のフィーチャの幾何の座標を読めない: <例外の 1 行目>`）。
 7. `N03Feature` の並び（`features` の順）を返す。属性の値は検査しない（`validate_n03` が見る）。
@@ -1180,7 +1190,7 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 
 `read_excluded_tiles(path: str) -> set[tuple[int, int]]`
 
-1. `open(path, 'rb')` で全部を読む。`FileNotFoundError` なら TP1、ほかの `OSError`（ディレクトリを含む）なら TP2 で `sys.exit(common.EXIT_ERROR)`。
+1. 下の `_open_input(path, 'rb')` で開いて全部を読む（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。`FileNotFoundError`・`NotADirectoryError`（無い）なら TP1、ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）なら TP2 で `sys.exit(common.EXIT_ERROR)`。
 2. 空のバイト列なら空の集合を返す。そうでなければ、最後の `b'\n'` を 1 つ除いてから `b'\n'` で行に分け、1 から番号を振る。各行が `re.fullmatch(rb'([0-9]{1,5}) ([0-9]{1,5})', line)` に合い、2 つの数がどちらも `2 ** 15` 未満なら `(int(x), int(y))` を集合に入れる（重なりは 1 つ）。合わない最初の行で TP4（`{detail}` は `{line_no} 行目が「x y」の形でない: {line}`。`{line}` は `line.decode('utf-8', 'backslashreplace')`）で止まる。
 3. 集合を返す。
 
@@ -1190,7 +1200,7 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 
 `check_c1_version_record(boundaries_dir: str) -> None`
 
-`path = os.path.join(boundaries_dir, _C1_VERSION_NAME)`。`os.path.isfile(path)` が偽なら TP3 で `sys.exit(common.EXIT_ERROR)`。中身は読まない（空のファイルや 8 桁の日付でない中身でも止まらない。[DEC39](30_HLD.md#414-設計判断)「CMP2 は CMP1 の版の記録が無ければ止まる」。`IT-CMP2-EXT1-04`）。同じ名前のディレクトリは無いものとする（[3.1.3](#313-関数の細部) の `needs_rebuild` の 2 と同じ）。
+`path = os.path.join(boundaries_dir, _C1_VERSION_NAME)`。`os.stat(path)` で見る（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 7）。`FileNotFoundError`・`NotADirectoryError` か、通常のファイル（`stat.S_ISREG`）でなければ TP3、ほかの `OSError`（権限が無いなど）なら TP5（`{reason}` は `strerror`）で `sys.exit(common.EXIT_ERROR)`。TP5 で止めるのは、この関数が中身を読まず、後で版の記録を読む段が無いため（確かめずに取得へ進まない）。中身は読まない（空のファイルや 8 桁の日付でない中身でも止まらない。[DEC39](30_HLD.md#414-設計判断)「CMP2 は CMP1 の版の記録が無ければ止まる」。`IT-CMP2-EXT1-04`）。同じ名前のディレクトリは無いものとする（[3.1.3](#313-関数の細部) の `needs_rebuild` の 2 と同じ）。
 
 ##### read_fetch_record
 
@@ -1198,9 +1208,13 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 
 読み方は [2.3](#23-ファイルの名前と書き方) の取得完了の記録の決まりのとおり（[5.1.3](#513-関数の細部) の `check_fetch_record` と同じ判定）。
 
-1. `open(path, 'rb')` で全部を読む。`FileNotFoundError` なら空の集合を返す（記録が無ければ、取得を終えたメッシュは無い。[HLD 4.1.2](30_HLD.md#412-処理の流れ) の 2「入力を読む」）。ほかの `OSError`（ディレクトリを含む）なら FC2（`{detail}` は `{reason}`）で `sys.exit(common.EXIT_ERROR)`。
+1. 下の `_open_input(path, 'rb')` で開いて全部を読む（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。`FileNotFoundError`・`NotADirectoryError`（無い）なら空の集合を返す（記録が無ければ、取得を終えたメッシュは無い。[HLD 4.1.2](30_HLD.md#412-処理の流れ) の 2「入力を読む」）。ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）なら FC2（`{detail}` は `{reason}`）で `sys.exit(common.EXIT_ERROR)`。
 2. 空のバイト列なら空の集合を返す。そうでなければ、最後の `b'\n'` を 1 つ除いてから `b'\n'` で行に分け、各行が `re.fullmatch(rb'[0-9]{4}', line)` に合えば `line.decode('ascii')` を集合に入れる。合わない最初の行で FC2（`{detail}` は `{line_no} 行目が 4 桁の数字でない: {line}`。`{line}` は `line.decode('utf-8', 'backslashreplace')`）で止まる。
 3. 集合を返す。
+
+##### _open_input（fetch_tiles）
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`read_excluded_tiles`・`read_fetch_record` が使う）。[2.1.3](#213-関数の細部)の `_open_input` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4）。
 
 ##### select_fetch_meshes
 
@@ -1382,7 +1396,7 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 - `{config_opt}`・`{rerun}` はモジュールの状態の `_config_opt`・`_rerun`（[4.1.2](#412-型とデータ)）。`{cmp1}`・`{cmp1_rebuild}`・`{cmp1_check}`・`{cmp1_list}` は、CMP1 の出力が足りないか壊れているときの案内（[HLD 4.1.3](30_HLD.md#413-異常系) の「それを作る操作〈除外リストと版の記録は CMP1 の実行〉」）。止まった原因で分ける。CMP1 は、4 つの出力と版の記録がそろっていれば中身を読まずに作り直さず（[3.1.3](#313-関数の細部) の `needs_rebuild`）、作り直すと取得完了の記録を消す（`replace_outputs`）ので、`--rebuild` は中身が壊れているときだけ案内する（作り直すと、次の取得は日本全土をやり直す）。
   - `{cmp1}`（ファイルが無い。TP1・TP3）: `venv/bin/python3 scripts/preprocess_boundaries.py{config_opt} を起動して正常に終えてから、もう一度起動する`（無いファイルがあれば CMP1 は `--rebuild` が無くても作り直す）。
   - `{cmp1_rebuild}`（中身の書式が違う。TP4）: `venv/bin/python3 scripts/preprocess_boundaries.py{config_opt} --rebuild を起動して正常に終えてから、もう一度起動する（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）`。
-  - `{cmp1_check}`（読めない。TP2）: `{path} の読み取りの権限と、通常のファイルかを確かめて直してから、もう一度起動する（直せないときは venv/bin/python3 scripts/preprocess_boundaries.py{config_opt} --rebuild で作り直す。作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）`。
+  - `{cmp1_check}`（読めない・確かめられない。TP2・TP5）: `{path} の読み取りの権限と、通常のファイルかを確かめて直してから、もう一度起動する（直せないときは venv/bin/python3 scripts/preprocess_boundaries.py{config_opt} --rebuild で作り直す。作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）`。
   - `{cmp1_list}`（北方領土除外メッシュリストの R1〜R3。2.1 の `read_mesh_list_file` は R1〜R3 に 1 つの案内を付けるので、原因ごとの案内を 1 つの文に並べる）: `権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、もう一度起動する。無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、venv/bin/python3 scripts/preprocess_boundaries.py{config_opt} --rebuild を起動して正常に終えてから、もう一度起動する（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）`。
 - `{kind}` は DEM 種別の名前（`DEM10b` など）、`{url}` は要求した URL、`{last}`・`{retries}` は `_Stop` の `last`・`retries`。`{tile}` は `{kind} {z}/{x}/{y}`（例 `DEM10b 14/14290/6581`）。
 
@@ -1398,6 +1412,7 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 | TP2 | 北方領土除外タイルリストを読めない | `北方領土除外タイルリストを読めない: {path}: {reason}` | `{cmp1_check}` | 1 |
 | TP3 | CMP1 の版の記録が無い | `行政区域前処理の版の記録が無い（行政区域前処理が正常に終わっていない）: {path}` | `{cmp1}` | 1 |
 | TP4 | 北方領土除外タイルリストの書式が違う | `北方領土除外タイルリストの書式が違う: {path}: {detail}`（`{detail}` は 4.1.3 の `read_excluded_tiles` のとおり） | `{cmp1_rebuild}` | 1 |
+| TP5 | CMP1 の版の記録を確かめられない | `行政区域前処理の版の記録を確かめられない: {path}: {reason}` | `{cmp1_check}` | 1 |
 | TW1 | `--mesh` のコードが日本全土のリストに無い（`WARNING:`） | `--mesh のメッシュコードを飛ばした（日本全土1次メッシュコードリストに無い）: {code}` | `日本全土1次メッシュコードリスト {list_path} にあるコードを渡す（残りのメッシュは続けて取得する）`（`{list_path}` は `_JAPAN_MESH_LIST_PATH`） | 0 |
 | TW2 | `--mesh` のコードが北方領土除外メッシュ（`WARNING:`） | `--mesh のメッシュコードを飛ばした（北方領土除外メッシュ）: {code}` | `北方領土除外メッシュは取得しない（隣のメッシュと共有する境目のタイルは、隣のメッシュの取得で取る）` | 0 |
 | TW3 | User-Agent の版を取れない（`WARNING:`） | `User-Agent に入れる版を git から取れない: {reason}`（`{reason}` は `_software_version` の理由） | `版を unknown にして取得を続ける。ソースツリーが git の作業ツリーで、git のコマンドを使えるかを確かめる` | 0 |
@@ -3684,7 +3699,7 @@ void check_signal();
 #### 7.1.1 ファイル割付
 
 - 部品はすべて `scripts/cmp5_common.py` 1 本に置く（ADR-LLD-001 の Decision 5 の「名前は LLD で決める」。名前はモジュール名と同じにする）。CMP5 の 4 本のプログラムは `venv/bin/python3 scripts/<名前>.py` で起動される（[HLD 3.5.1](30_HLD.md#351-プログラム)）ので、`scripts/` が import の探索先の先頭になり、`import cmp5_common` で読む（[2.1.1](#211-ファイル割付)と同じ）。
-- `scripts/cmp5_common.py` は、共通部品を `import common` で読む（使うのは `latlon_to_tile` だけ）。ほかに読むのは、標準の `csv`・`decimal`・`json`・`math`・`os`・`re` と、`dataclasses` の `dataclass`、`collections.abc` の `Iterable`・`Iterator` である（`typing` から読むと ruff の UP035 に当たる。[7.5.1](#751-ファイル割付)と同じ）。
+- `scripts/cmp5_common.py` は、共通部品を `import common` で読む（使うのは `latlon_to_tile` だけ）。ほかに読むのは、標準の `csv`・`decimal`・`errno`・`json`・`math`・`os`・`re`・`stat` と、`dataclasses` の `dataclass`、`collections.abc` の `Iterable`・`Iterator`、`typing` の `IO`（`_open_input` の戻り値。UP035 の対象でない）である（`Iterable`・`Iterator` を `typing` から読むと ruff の UP035 に当たる。[7.5.1](#751-ファイル割付)と同じ）。
 - ファイルの先頭のコメントに `# trace: LLD-cmp5_common` を書く。起動の部分（`if __name__ == '__main__':`）は持たない（プログラムでなく部品のため）。
 - UT のコードは `tests/scripts/test_cmp5_common.py` に置く。各テストに `# trace: UT-cmp5_common-NNN` のコメントを付ける。[2.4](#24-言語ごとに別に実装する式のテストベクトル)の表 6 を写したテストには、`2.4 の表 6` もコメントに書く（[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠)）。テストの枠組みは [2.1.1](#211-ファイル割付)と同じく標準の `unittest`。
 
@@ -3749,7 +3764,7 @@ except cmp5_common.InputError as e:
 `read_merged_peak(path: str, columns: tuple[str, ...]) -> Iterator[MergedPeakRow]`
 
 1. `columns` が `MERGED_PEAK_ALL_COLUMNS`・`MERGED_PEAK_ZONE_COLUMNS`・`MERGED_PEAK_UNRESOLVED_COLUMNS` のどれとも `==` でなければ、呼んだ時点で `ValueError` を上げる。そうでなければ、内部の生成関数 `_iter_merged_peak(path, columns)` の生成器を返す。確かめを外の関数に置くのは、生成関数の本体が最初の `next` まで動かないので、呼んだ時点で確かめるため。以下は `_iter_merged_peak` の中身で、最初の `next` から動く。
-2. `os.path.exists(path)` が偽なら MP1。`open(path, encoding='utf-8', newline='')` を `with` で開き（`OSError` は MP2。ディレクトリも MP2）、`csv.reader(f, strict=True)` で読む。
+2. 下の `_open_input(path, 'r', encoding='utf-8', newline='')` を `with` で開き（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）、`FileNotFoundError`・`NotADirectoryError`（無い）なら MP1、ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）なら MP2。開けたら、`csv.reader(f, strict=True)` で読む。
    - 記録の番号 `line_no` は、各記録を読み始める前に 1 つ増やす（初めは 0 で、見出しの記録を読み始める前に 1、次のデータの記録の前に 2）。下の `{line_no}` は、読んでいる記録のこの番号（`csv.reader` の `line_num`〈物理行の数〉は使わない。読み途中で失敗したときも、その記録の番号）。
    - BOM は除かない（`merge_peaks` が BOM を書かないので、BOM があれば見出しが違う誤りになる）。
    - 読む途中の `UnicodeDecodeError` と `OSError` は MP2、`csv.Error` は MP3（`{detail}` は `{line_no} 行目を CSV として読めない: {reason}`。`{reason}` は `str(e)`）。
@@ -3789,7 +3804,7 @@ except cmp5_common.InputError as e:
 
 `read_zone_features(path: str) -> list[ZoneFeature]`
 
-1. `os.path.exists(path)` が偽なら ZF1。`open(path, 'rb')` で開いて全部を読み（`OSError` は ZF2。ディレクトリも ZF2）、`bytes.decode('utf-8')` で文字列にする（`UnicodeDecodeError` は ZF2。`{reason}` は `UTF-8 として読めない`）。BOM は除かない（`json.loads` が誤りにするので ZF3 になる）。
+1. 下の `_open_input(path, 'rb')` で開いて全部を読み（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）、`FileNotFoundError`・`NotADirectoryError`（無い）なら ZF1、ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）なら ZF2。読めたら、`bytes.decode('utf-8')` で文字列にする（`UnicodeDecodeError` は ZF2。`{reason}` は `UTF-8 として読めない`）。BOM は除かない（`json.loads` が誤りにするので ZF3 になる）。
 2. `json.loads(text, parse_float=JsonNumber, parse_int=JsonNumber, parse_constant=_reject_constant, object_pairs_hook=_unique_object)` で読む。
    - `_reject_constant(token)` は `ValueError(f'{token} は JSON の数でない')` を上げる（`NaN`・`Infinity`・`-Infinity`）。
    - `_unique_object(pairs)` は、同じキーが 2 つ以上あれば `ValueError(f'同じオブジェクトにキー {key} が 2 つある')` を上げ、無ければ `dict(pairs)` を返す。
@@ -3816,6 +3831,10 @@ except cmp5_common.InputError as e:
    - `{peak_lat}`・`{peak_lon}` は、組の中で最も小さい `index` の Feature の字句（`JsonNumber` の `text`）。`{indexes}` は、組の Feature の `index` を昇順に `・` でつないだもの。
    - 書式の誤り（4）があれば先にそれで止まり、重なりは見ない。
 6. ゾーンの Feature の並び（ファイルの順）を返す。ゾーンが 0 なら空のリスト。
+
+##### _open_input（cmp5_common）
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`read_merged_peak`・`read_zone_features` が使う）。[2.1.3](#213-関数の細部)の `_open_input` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4）。
 
 ##### latlon_to_z15_pixel（cmp5_common）
 
@@ -3901,7 +3920,7 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 #### 7.2.1 ファイル割付
 
-- 関数はすべて `scripts/merge_peaks.py` 1 本に置く（ADR-LLD-001 の Decision 5）。`venv/bin/python3 scripts/merge_peaks.py` で起動され（[HLD 3.5.1](30_HLD.md#351-プログラム)）、共通部品は `import common`、CMP5 の共通部品は `import cmp5_common` で読む（[2.1.1](#211-ファイル割付)・[7.1.1](#711-ファイル割付)と同じ）。7.1 の部品は `cmp5_common.great_circle_m(...)` のようにモジュールの属性として呼ぶ（`from cmp5_common import …` で名前を写さない。UT 17 が `merge_peaks.cmp5_common.great_circle_m` を差し替えて、距離を求める処理と 30m と比べる処理を分けて確かめるため）。ほかに読むのは、標準の `csv`・`decimal`・`math`・`os`・`re`・`shlex`・`sys` と、`dataclasses` の `dataclass`・`replace`、`collections.abc` の `Iterator`・`Sequence` である（7.1.1 と同じく `typing` から読まない）。
+- 関数はすべて `scripts/merge_peaks.py` 1 本に置く（ADR-LLD-001 の Decision 5）。`venv/bin/python3 scripts/merge_peaks.py` で起動され（[HLD 3.5.1](30_HLD.md#351-プログラム)）、共通部品は `import common`、CMP5 の共通部品は `import cmp5_common` で読む（[2.1.1](#211-ファイル割付)・[7.1.1](#711-ファイル割付)と同じ）。7.1 の部品は `cmp5_common.great_circle_m(...)` のようにモジュールの属性として呼ぶ（`from cmp5_common import …` で名前を写さない。UT 17 が `merge_peaks.cmp5_common.great_circle_m` を差し替えて、距離を求める処理と 30m と比べる処理を分けて確かめるため）。ほかに読むのは、標準の `csv`・`decimal`・`errno`・`math`・`os`・`re`・`shlex`・`stat`・`sys` と、`dataclasses` の `dataclass`・`replace`、`collections.abc` の `Iterator`・`Sequence`、`typing` の `IO`（`_open_input` の戻り値）である（7.1.1 と同じく `Iterator`・`Sequence` を `typing` から読まない）。
 - ファイルの先頭のコメントに `# trace: LLD-merge_peaks` を書く。起動の部分は `if __name__ == '__main__': main()`。
 - UT のコードは `tests/scripts/test_merge_peaks.py` に置く。各テストに `# trace: UT-merge_peaks-NNN` のコメントを付ける。[2.4](#24-言語ごとに別に実装する式のテストベクトル)の表 5 を写したテストには、`2.4 の表 5` もコメントに書く（[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠)）。テストの枠組みは [2.1.1](#211-ファイル割付)と同じく標準の `unittest`。
 
@@ -4004,7 +4023,7 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 `read_land_peaks(path: str) -> list[LandPeak]`
 
-1. `os.path.exists(path)` が偽なら LP1。`open(path, encoding='utf-8-sig', newline='')` を `with` で開き（`OSError` は LP2。ディレクトリも LP2）、`csv.reader(f, strict=True)` で読む。
+1. 下の `_open_input(path, 'r', encoding='utf-8-sig', newline='')` を `with` で開き（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）、`FileNotFoundError`・`NotADirectoryError`（無い）なら LP1、ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）なら LP2。開けたら、`csv.reader(f, strict=True)` で読む。
    - 先頭の BOM（U+FEFF）を 1 つだけ除く（HLD 4.8.1 の対象外の行の「陸地最高峰リストの先頭の BOM の扱い」。リストは人が手で書くファイルで、表計算のソフトが BOM を付けて保存しうるため。[2.1.3](#213-関数の細部)のメッシュのリストの読み方と同じ）。
    - 読む途中の `UnicodeDecodeError` と `OSError` は LP2、`csv.Error` は LP3（`{detail}` は `{line_no} 行目を CSV として読めない: {reason}`。`{reason}` は `str(e)`）。
    - `line_no` の数え方は [7.1.3](#713-関数の細部)の `read_merged_peak` の 2 と同じ（各記録を読み始める前に 1 つ増やす。空の記録も数える）。
@@ -4042,7 +4061,7 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 `read_peak_rows(path: str, analysis_id: str, is_normal: bool) -> Iterator[PeakRow]`（生成関数。1 行ずつ渡し、ファイルの全体を一度に持たない）
 
-1. `open(path, encoding='utf-8', newline='')` を `with` で開き（`OSError` は PM2。ディレクトリも、選んだ後に消えたファイルも PM2）、`csv.reader(f, strict=True)` で読む。
+1. 下の `_open_input(path, 'r', encoding='utf-8', newline='')` を `with` で開き（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」。`OSError` は PM2。ディレクトリ、通常のファイルでない、権限が無い、選んだ後に消えたファイルも PM2）、`csv.reader(f, strict=True)` で読む。
    - BOM は除かない（CMP4 は BOM を書かないので、BOM があれば見出しが違う誤りになる）。
    - 読む途中の `UnicodeDecodeError`・`OSError` は PM2、`csv.Error` は PM3（`{line_no} 行目を CSV として読めない: {reason}`）。
    - `line_no` は [7.1.3](#713-関数の細部)の `read_merged_peak` の 2 と同じ数え方。`{path}` は `path`。
@@ -4061,6 +4080,10 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 4. 画素: `pixel = cmp5_common.latlon_to_z15_pixel(float(peak_lat), float(peak_lon))`。このファイルの中で同じ画素がすでにあれば PM3（`{line_a} 行目と {line_b} 行目が同じ Z15 の画素 ({gx}, {gy}) の行`。`{line_a}` は先の行）。画素から行の番号への `dict` は、この呼び出しの中だけで持つ（次のファイルでは持ち越さない。HLD 4.8.2 の「メモリ」）。
 5. `PeakRow(…, key_col_resolved=(値 == 'true'), …, pixel, is_normal)` を渡す。データの行が 0 なら何も渡さない（見出しだけのファイルは誤りにしない。[HLD 4.7.2](30_HLD.md#472-処理の流れ)の「0 件でも見出しの行だけのファイルを書く」）。
+
+##### _open_input（merge_peaks）
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`read_land_peaks`・`read_peak_rows` が使う）。[2.1.3](#213-関数の細部)の `_open_input` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4。7.1 の内部の関数はほかのモジュールから呼ばないので、同じ形を置く）。
 
 ##### pick_representative
 
@@ -4525,7 +4548,7 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 #### 7.5.1 ファイル割付
 
 - 関数はすべて `scripts/match_summits.py` 1 本に置く（ADR-LLD-001 の Decision 5）。`venv/bin/python3 scripts/match_summits.py` で起動され（[HLD 3.5.1](30_HLD.md#351-プログラム)）、共通部品は `import common`、CMP5 の共通部品は `import cmp5_common` で読む（[2.1.1](#211-ファイル割付)・[7.1.1](#711-ファイル割付)と同じ）。7.1 の部品と型は `cmp5_common.is_valid_coord(...)` のようにモジュールの属性として使う（[7.2.1](#721-ファイル割付)・[7.3.1](#731-ファイル割付)・[7.4.1](#741-ファイル割付)と同じ形）。
-- 7.5 の関数が読む標準のモジュールは、`csv`・`datetime`・`decimal`・`json`・`math`・`os`・`re`・`shlex`（`_config_opt`。[main](#mainmatch_summits)の 5）・`subprocess`・`sys`・`unicodedata`・`xml.etree.ElementTree`（`ET` として）・`xml.parsers.expat`、`dataclasses` の `dataclass`（型と `_Args` が使う）、`collections.abc` の `Sequence`（`build_pending_note`・`build_metadata`・`_parse_args` の宣言が使う。`typing` からは読まない。`ruff.toml` が選ぶ `UP` の UP035 が、`typing` の `Sequence` の import を止めるため）である（`collections.abc` の `Iterable` は、7.5 の関数の宣言が使わないので読まない）。ほかに `shapely`（`import shapely`・`import shapely.errors`・`import shapely.geometry`。`requirements.txt` にある。使う版は 2.x で、`STRtree` の `query` が添字の配列を返す。突き合わせと照合の関数が使う `shapely.Point`・`shapely.contains_xy`・`shapely.covers` と `STRtree` の `geometries` は、`import shapely` で使える）。`subprocess` は `build_metadata` の `git describe` が使う。ほかに `openpyxl`（`import openpyxl` と `import openpyxl.cell.cell`。`requirements.txt` にある。使う版は 3.1。`build_summit_sheets` が `openpyxl.Workbook` と `openpyxl.cell.cell.ILLEGAL_CHARACTERS_RE` を使う）。import の並びは `ruff` の I001（isort の既定）が決めるとおりにする: 標準のモジュール、その次に `cmp5_common`・`common`・`openpyxl`・`shapely` を同じ区画に名前の順で並べる（`common`・`cmp5_common` は `ruff` から見て第三者のモジュールで、`shapely` と区画を分けない）。
+- 7.5 の関数が読む標準のモジュールは、`csv`・`datetime`・`decimal`・`errno`・`json`・`math`・`os`・`re`・`shlex`（`_config_opt`。[main](#mainmatch_summits)の 5）・`stat`・`subprocess`・`sys`・`unicodedata`・`xml.etree.ElementTree`（`ET` として）・`xml.parsers.expat`、`dataclasses` の `dataclass`（型と `_Args` が使う）、`typing` の `IO`（`_open_input` の戻り値。UP035 の対象でない）、`collections.abc` の `Sequence`（`build_pending_note`・`build_metadata`・`_parse_args` の宣言が使う。`typing` からは読まない。`ruff.toml` が選ぶ `UP` の UP035 が、`typing` の `Sequence` の import を止めるため）である（`collections.abc` の `Iterable` は、7.5 の関数の宣言が使わないので読まない）。ほかに `shapely`（`import shapely`・`import shapely.errors`・`import shapely.geometry`。`requirements.txt` にある。使う版は 2.x で、`STRtree` の `query` が添字の配列を返す。突き合わせと照合の関数が使う `shapely.Point`・`shapely.contains_xy`・`shapely.covers` と `STRtree` の `geometries` は、`import shapely` で使える）。`subprocess` は `build_metadata` の `git describe` が使う。ほかに `openpyxl`（`import openpyxl` と `import openpyxl.cell.cell`。`requirements.txt` にある。使う版は 3.1。`build_summit_sheets` が `openpyxl.Workbook` と `openpyxl.cell.cell.ILLEGAL_CHARACTERS_RE` を使う）。import の並びは `ruff` の I001（isort の既定）が決めるとおりにする: 標準のモジュール、その次に `cmp5_common`・`common`・`openpyxl`・`shapely` を同じ区画に名前の順で並べる（`common`・`cmp5_common` は `ruff` から見て第三者のモジュールで、`shapely` と区画を分けない）。
 - ファイルの先頭のコメントに `# trace: LLD-match_summits` を書く。起動の部分は `if __name__ == '__main__': main()`（[main](#mainmatch_summits)を呼ぶ）。
 - UT のコードは `tests/scripts/test_match_summits.py` に置く。各テストに `# trace: UT-match_summits-NNN` のコメントを付ける。ID は 001 から通しで付ける。テストの枠組みは [2.1.1](#211-ファイル割付)と同じく標準の `unittest`。
 
@@ -4635,7 +4658,7 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 
 [HLD 4.9.2](30_HLD.md#492-処理の流れ)の 3「SOTA サミットリスト CSV と登録変更リストを読む」のうち、SOTA サミットリスト CSV の部分である（[DEC88](30_HLD.md#494-設計判断)「サミットリスト CSV の JA の行の誤りで止める」、[ADR-SRS-054](decisions/ADR-SRS-054-summitslist-validto-reference-date.md)）。
 
-1. `os.path.exists(path)` が偽なら SS1（`path` は正規化しない。7.5.3 の前置きの「{reason}・{path}」）。`open(path, encoding='utf-8-sig', newline='')` を `with` で開き（`OSError` は SS2。ディレクトリも SS2）、`csv.reader(f, strict=True)` で読む。
+1. 下の `_open_input(path, 'r', encoding='utf-8-sig', newline='')` を `with` で開き（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」。`path` は正規化しない。7.5.3 の前置きの「{reason}・{path}」）、`FileNotFoundError`・`NotADirectoryError`（無い）なら SS1、ほかの `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）なら SS2。開けたら、`csv.reader(f, strict=True)` で読む。
    - 先頭の BOM（U+FEFF）を 1 つだけ除く（[HLD 4.9.1](30_HLD.md#491-目的と範囲)の対象外の「CSV の引用符と BOM」。利用者が表計算のソフトで保存し直しうるため。[7.2.3](#723-関数の細部)の `read_land_peaks` と同じ）。
    - 読む途中の `UnicodeDecodeError` と `OSError` は SS2、`csv.Error` は SS3（`{detail}` は `{line_no} 行目を CSV として読めない: {reason}`。`{reason}` は `str(e)`）。記録を 1 つずつ読みながら確かめるので、SS3 と SS4 は、ファイルの順で先に見つけた方で止まる（値の誤りの行より後に CSV として読めない行があっても SS4）。
    - `line_no` の数え方は [7.1.3](#713-関数の細部)の `read_merged_peak` の 2 と同じ（各記録を読み始める前に 1 つ増やす。空の記録も数える）。
@@ -4655,7 +4678,7 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 
 [HLD 4.9.2](30_HLD.md#492-処理の流れ)の「登録変更リストの読み方」の「ファイルの選び方」である（[DEC188](30_HLD.md#494-設計判断)「登録変更リストのファイル名は ASCII の年だけ」）。
 
-1. `os.listdir(ref_dir)` の名前のうち、`_UPDATELIST_RE.fullmatch(名前)` が合い、`os.path.isfile(os.path.join(ref_dir, 名前))` が真のものを集める（`ref_dir` は正規化しない。CMP3 の PC2〈[5.1.3](#513-関数の細部)〉が `"$DATA_DIR"/ref/` をそのまま見るのと同じ場所を見るため）（ディレクトリや、名前の全体が合わないもの〈`.bak` を足したもの、全角の数字、4 桁でない年〉は採らない）。`os.listdir` が `OSError` になるときは、集まらなかったものとして扱う。
+1. `os.listdir(ref_dir)` の名前のうち、`_UPDATELIST_RE.fullmatch(名前)` が合い、`os.stat(os.path.join(ref_dir, 名前))` で見て通常のファイル（`stat.S_ISREG`）のものを集める（`os.stat` が `FileNotFoundError`・`NotADirectoryError` なら集めず、ほかの `OSError` なら集める。{L}の 7。読めるかは `read_updatelist` の UX2 が見る）（`ref_dir` は正規化しない。CMP3 の PC2〈[5.1.3](#513-関数の細部)〉が `"$DATA_DIR"/ref/` をそのまま見るのと同じ場所を見るため）（ディレクトリや、名前の全体が合わないもの〈`.bak` を足したもの、全角の数字、4 桁でない年〉は採らない）。`os.listdir` が `FileNotFoundError`・`NotADirectoryError` になるときは、集まらなかったものとして扱う（2 の UX1）。ほかの `OSError`（権限が無いなど）なら UX2（`{path}` は `ref_dir`、`{reason}` は `strerror`。7.2 の PM2 が置き場のディレクトリを `{path}` に入れる形と同じ）を出して止まる（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 8。一覧を読めないときに「無い」と案内しない）。
 2. 1 つも集まらなければ UX1 を出して止まる（`{dir}` は `ref_dir`）。
 3. 集まったものの年（4 桁の数を `int` にしたもの）が最大のもののパス `os.path.join(ref_dir, <名前>)` を返す（`ref_dir` が絶対パスなので絶対パス。同じ年は 1 つしか無い）。
 
@@ -4665,7 +4688,7 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 
 [HLD 4.9.2](30_HLD.md#492-処理の流れ)の「登録変更リストの読み方」の、構文の検査と正規化までを行い、申請の並びを作る（バンドの比べによる変更の選別は [match_pending_applications](#match_pending_applications)）。実物の形は、2026-10-19 と 2026-11-01 に確かめたもの（UTF-8、外部の DTD の宣言だけで内部サブセットと実体の宣言は無い、`table` は 1 つ、`<br/>` は無い、年の表は新しい年から 3 つ、題の行は「`2026年`」と「`山岳データ登録変更リスト`」が別々のセル、見出しの 2 行だけが `rowspan`・`colspan` を持つ、反映済みの目印の行はアクションの欄が空）に合わせてある。
 
-1. **読む**: `open(path, 'rb')` で全体をバイト列で読む（`path` は正規化しない）（`OSError` は UX2。無いファイルとディレクトリも UX2）。
+1. **読む**: 下の `_open_input(path, 'rb')` で開いて全体をバイト列で読む（`path` は正規化しない。[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）（`OSError` は UX2。無いファイル、ディレクトリ、通常のファイルでない、権限が無いも UX2）。
    - 実体と内部サブセットの検査は、バイト列の検索でなく、`xml.parsers.expat.ParserCreate()` の読みで行う（バイト列の `b'<!ENTITY'` や DOCTYPE の正規表現では、UTF-16 の文書の宣言を見つけられず、`ET.fromstring` が内部実体を展開してしまう。expat は符号化の宣言と BOM で読むので、符号化によらず当たる）。`parser.StartDoctypeDeclHandler` に、4 つ目の引数 `has_internal_subset` が真なら内部の例外 `_UnsafeXml('内部サブセットがある')` を上げる関数を、`parser.EntityDeclHandler` に、呼ばれたら `_UnsafeXml('実体の宣言がある')` を上げる関数を設定し、`parser.Parse(data, True)` を呼ぶ。内部サブセットが無ければ実体の宣言は来ないので、後者は通常は呼ばれない（念のための検査）。`_UnsafeXml`（`Exception` の子の内部の例外）は UX3（`{detail}` は例外の文）、`xml.parsers.expat.ExpatError` も UX3（`{detail}` は `str(e)`）。宣言された符号化の名前を expat が知らないとき（`encoding="x-unknown"` など）に `parser.Parse` が上げる `LookupError` も UX3（`{detail}` は `str(e)`。`unknown encoding: x-unknown` の形）。外部の DTD と外部の実体は、expat も `xml.etree.ElementTree` も取りに行かない（DOCTYPE が外部の DTD だけを指すのは通る。実物がその形）。
    - 通ったら、`root = ET.fromstring(data)` で木にする。`ET.ParseError` は UX3（`{detail}` は `str(e)`）。外部の DTD を取りに行かないので、名前付きの文字参照（`&nbsp;` など）は、expat の読みは通っても、ここで `undefined entity` として ParseError になる（[HLD 4.9.2](30_HLD.md#492-処理の流れ)の「読み方」。2026 年版の実物には無い）。
 2. **表と行**: 名前空間を除いた局所名（`tag` の最後の `}` より後ろ）で要素を見る。`root.iter()` で最初の `table` を探し、無ければ UX4（`{detail}` は `表が無い`）。`tr` は、`table` の直下の `tr` と、`table` の直下の `thead`・`tbody`・`tfoot` の直下の `tr` を、文書の順に集める（入れ子の表は見ない。[SRS §7.2.9](20_SRS.md#729-山岳データ登録変更リスト)の「表が 1 つ」）。`tr` の直下の `td`・`th` をセルとする。
@@ -4701,8 +4724,8 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 
 [HLD 4.9.2](30_HLD.md#492-処理の流れ)の 4「地域と市区町村の GeoJSON を読み、索引を作る」のうち、読む部分である（索引は `build_spatial_indexes`）。地域、市区町村の順に同じ手順で読む（`{target}` は `地域`・`市区町村`）。
 
-1. `os.path.exists(<パス>)` が偽なら（`<パス>` は受け取った `regions_path` か `municipalities_path`。正規化しない）、そのファイルは `None` にし、`warnings` に BN1（地域）か BN2（市区町村）の記号と 1 行目の組を足す（[HLD 4.9.3](30_HLD.md#493-異常系)の「必ず含める内容」の「無いファイルのパスと、…」。止めない）。
-2. ある: `open(<パス>, encoding='utf-8')` と `json.load(f, parse_constant=_reject_constant)` で読む（`_reject_constant(token)` は内部の関数で、`ValueError(f'{token} は JSON の数でない')` を上げる。[3.1.3](#313-関数の細部)と同じ）。`OSError`・`UnicodeDecodeError`・`ValueError`（`json.JSONDecodeError` を含む）・`RecursionError` は BD1。`{reason}` は、`OSError` は 7.5.3 の前置きの決まり、`UnicodeDecodeError` は `UTF-8 として読めない`、`ValueError` は `str(e)`、`RecursionError` は `入れ子が深すぎる`（`RecursionError` の文は Python の版で変わるので使わない。7.1 の ZF3・`read_sota_names` と同じ）。2 行目の案内は、`OSError`（権限や種類〈ディレクトリなど〉で読めない）なら `{cmp1_check}`、ほか（中身が壊れている）なら `{cmp1_rebuild}`（[7.5.4](#754-メッセージ文面)）。
+1. 下の `_open_input(<パス>, 'r', encoding='utf-8')` で開く（`<パス>` は受け取った `regions_path` か `municipalities_path`。正規化しない。[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。`FileNotFoundError`・`NotADirectoryError`（無い）なら、そのファイルは `None` にし、`warnings` に BN1（地域）か BN2（市区町村）の記号と 1 行目の組を足す（[HLD 4.9.3](30_HLD.md#493-異常系)の「必ず含める内容」の「無いファイルのパスと、…」。止めない）。
+2. 開けた: そのファイルオブジェクトを `with` で持ち、`json.load(f, parse_constant=_reject_constant)` で読む。1 の開く失敗のうち「無い」でない `OSError`（ディレクトリ、通常のファイルでない、権限が無いを含む）も、ここの `OSError` と同じく BD1 にする（`_reject_constant(token)` は内部の関数で、`ValueError(f'{token} は JSON の数でない')` を上げる。[3.1.3](#313-関数の細部)と同じ）。`OSError`・`UnicodeDecodeError`・`ValueError`（`json.JSONDecodeError` を含む）・`RecursionError` は BD1。`{reason}` は、`OSError` は 7.5.3 の前置きの決まり、`UnicodeDecodeError` は `UTF-8 として読めない`、`ValueError` は `str(e)`、`RecursionError` は `入れ子が深すぎる`（`RecursionError` の文は Python の版で変わるので使わない。7.1 の ZF3・`read_sota_names` と同じ）。2 行目の案内は、`OSError`（権限や種類〈ディレクトリなど〉で読めない）なら `{cmp1_check}`、ほか（中身が壊れている）なら `{cmp1_rebuild}`（[7.5.4](#754-メッセージ文面)）。
 3. 書式の検査。最初に外れたもので BD2（`{detail}` は次の文）。最上位を確かめた後、`features` の要素ごとに（1 から数える）、次の 3 つをこの順に確かめ、最初に外れた要素の最初に外れたもので止まる。
    - 最上位が `dict` で `type` が `FeatureCollection`、`features` が `list` であること: `FeatureCollection でない`。
    - `properties` が `dict` で、地域なら `assoc`・`area_code`・`region_name`、市区町村なら `municipality`・`code` が、すべて `str` であること: `{n} 番目の Feature の properties に {name} が無いか文字列でない`。要素が `dict` でない、または `properties` が `dict` でないときは、`{name}` を必須の名前の最初のもの（地域は `assoc`、市区町村は `municipality`）にする。
@@ -4880,10 +4903,10 @@ dominant_peak = min(candidates, key=key)
 
 [HLD 4.9.2](30_HLD.md#492-処理の流れ)の「出力の組み立て」の 1「SOTA 既存サミット GeoJSON を読む」である（[DEC99](30_HLD.md#494-設計判断)「SOTA 既存サミット GeoJSON の不備では止めない」、[HLD 2.3.2](30_HLD.md#232-設定ファイル)の `sota_geojson_version`、[SRS §7.2.5](20_SRS.md#725-sota-既存サミット-geojsongeojson_vn)）。`ref_dir` は `$DATA_DIR/ref/`、`version` は設定の `sota_geojson_version`（`ConfigValue.value`。未設定は `None`）。この関数は止まらず、不備は `SotaNames.warnings` に並べて返す。
 
-1. 版の確かめ。`version` が `None` なら SN1（未設定）を 1 件足し、空の `names` で返す。`os.path.isdir(os.path.join(ref_dir, f'geojson_v{version}'))` が偽なら SN1（ディレクトリが無い。`{dir}` はそのパス。`ref_dir` は正規化しない）を 1 件足し、空の `names` で返す。ディレクトリがあれば、次へ進む。
+1. 版の確かめ。`version` が `None` なら SN1（未設定）を 1 件足し、空の `names` で返す。`os.stat(os.path.join(ref_dir, f'geojson_v{version}'))` で見て（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 7）、`FileNotFoundError`・`NotADirectoryError` か、ディレクトリ（`stat.S_ISDIR`）でなければ SN1（ディレクトリが無い。`{dir}` はそのパス。`ref_dir` は正規化しない）を 1 件足し、空の `names` で返す。ディレクトリか、ほかの `OSError`（権限が無いなど。止めない判定なので「ある」とし、2 の各ファイルの SN2 が理由を出す）なら、次へ進む。
 2. ファイルを読む。`ja0_v<version>.geojson`〜`ja9_v<version>.geojson` を、この順に 1 つずつ読む。次のどれかなら、そのファイルを使わず、SN2 を足して次のファイルへ進む。読み方と理由の文は `read_boundaries` の 1・2 にそろえる（`{path}` は `os.path.join(ref_dir, f'geojson_v{version}', <ファイル名>)` のまま。正規化しない）。
-   - `os.path.exists` が偽: 理由は `ファイルが無い`。
-   - `open(<パス>, encoding='utf-8')` と `json.load(f, parse_constant=_reject_constant)` で、`OSError` なら `{reason}` の決まり（ディレクトリも）、`UnicodeDecodeError` なら `UTF-8 として読めない`、`ValueError`（`json.JSONDecodeError` と `_reject_constant` が上げるものの両方を含む）なら `str(e)`、`RecursionError` なら `入れ子が深すぎる`。
+   - 下の `_open_input(<パス>, 'r', encoding='utf-8')` が `FileNotFoundError`・`NotADirectoryError`（無い）: 理由は `ファイルが無い`。
+   - `_open_input` で開いたファイルを `json.load(f, parse_constant=_reject_constant)` で読み、開く・読むときの `OSError` なら `{reason}` の決まり（ディレクトリ、通常のファイルでない、権限が無いも）、`UnicodeDecodeError` なら `UTF-8 として読めない`、`ValueError`（`json.JSONDecodeError` と `_reject_constant` が上げるものの両方を含む）なら `str(e)`、`RecursionError` なら `入れ子が深すぎる`。
    - 最上位が `dict` でない、`type` が `'FeatureCollection'` でない、`features` が `list` でない: 理由は `FeatureCollection でない`。
    - キーが重なる JSON は拒まない（`json.load` の既定のとおり後のキーが勝つ。ここは山岳名だけを読み、[DEC99](30_HLD.md#494-設計判断)が不備で止めないと決めているので、書き出す GeoJSON の検査の決まりである [7.1](#71-cmp5_common)の `_unique_object` は使わない）。
 3. `features` の要素ごとに、`name` を読む。次のどれかなら、その Feature を飛ばして、そのファイルの飛ばした件数を 1 増やす。
@@ -4894,6 +4917,10 @@ dominant_peak = min(candidates, key=key)
    飛ばさなければ、`code` を最初の `(` の前、`jp` をその直後から末尾の `)` の直前までとする（`JA/XX-002(山(北))` なら `JA/XX-002` と `山(北)`）。`code`・`jp` の前後の空白は除かない（字句のまま）。`code` ごとに、違う `jp` を最初に現れた順に集める（同じ `jp` は 2 度入れない）。1 つのファイルを読み終えたとき、飛ばした件数が 1 以上なら SN3（`{path}` と件数）を足す。
 4. すべてのファイルを読み終えた後、`names` を作る。`code` に違う `jp` が 1 つだけなら、その `jp`。2 つ以上なら空文字にして、SN4 の材料に入れる（同じ `jp` が何度出ても、違うものは数えない）。SN4 は材料があれば 1 件だけ足す（`{list}` は、コードを文字列の順に、`{code}（{jp}・{jp}）` を `、` でつなぐ。`jp` は最初に現れた順）。
 5. `warnings` の並びは、SN1、ファイルの順に SN2・SN3、最後に SN4。`SotaNames(names, warnings)` を返す。`names` の鍵は最初に現れた順。
+
+##### _open_input（match_summits）
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`read_summits_list`・`read_updatelist`・`read_boundaries`・`read_sota_names` が使う）。[2.1.3](#213-関数の細部)の `_open_input` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4）。
 
 ##### derive_attributes
 
@@ -5363,7 +5390,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 8.1.1 ファイル割付
 
-- 関数はすべて `scripts/generate_viewer.py` 1 本に置く（ADR-LLD-001 の Decision 5）。`venv/bin/python3 scripts/generate_viewer.py` で起動され（[HLD 3.6.1](30_HLD.md#361-プログラム)）、共通部品は `import common` で読む（[2.1.1](#211-ファイル割付)と同じ）。CMP6 にコンポーネント内の共通部品は無い（[HLD 3.6.4](30_HLD.md#364-コンポーネント内の共通部品)）。ほかに読むのは、標準の `json`・`os`・`shlex`・`sys` と、`dataclasses` の `dataclass`、`collections.abc` の `Sequence`（`_parse_args` の宣言が使う。[7.5.1](#751-ファイル割付)と同じく `typing` からは読まない）である。
+- 関数はすべて `scripts/generate_viewer.py` 1 本に置く（ADR-LLD-001 の Decision 5）。`venv/bin/python3 scripts/generate_viewer.py` で起動され（[HLD 3.6.1](30_HLD.md#361-プログラム)）、共通部品は `import common` で読む（[2.1.1](#211-ファイル割付)と同じ）。CMP6 にコンポーネント内の共通部品は無い（[HLD 3.6.4](30_HLD.md#364-コンポーネント内の共通部品)）。ほかに読むのは、標準の `errno`・`json`・`os`・`shlex`・`stat`・`sys` と、`dataclasses` の `dataclass`、`collections.abc` の `Sequence`（`_parse_args` の宣言が使う。[7.5.1](#751-ファイル割付)と同じく `typing` からは読まない）、`typing` の `IO`（`_open_input` の戻り値。UP035 の対象でない）である。
 - ファイルの先頭のコメントに `# trace: LLD-generate_viewer` を書く。起動の部分は `if __name__ == '__main__': main()`。
 - UT のコードは `tests/scripts/test_generate_viewer.py` に置く。各テストに `# trace: UT-generate_viewer-NNN` のコメントを付ける。テストの枠組みは [2.1.1](#211-ファイル割付)と同じく標準の `unittest`。
 
@@ -5431,7 +5458,7 @@ dominant_peak = min(candidates, key=key)
 
 [HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 1「入力を読む」である。
 
-1. `open(path, 'rb')` で全部をバイト列で読む。`OSError`（無い、読めない、ディレクトリの `IsADirectoryError` を含む）なら VR1 で止まる。
+1. 下の `_open_input(path, 'rb')` で開いて全部をバイト列で読む（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。`OSError`（無い、読めない、ディレクトリの `IsADirectoryError`、通常のファイルでない、権限が無いを含む）なら VR1 で止まる。
 2. `data.decode('utf-8')`（既定の `strict`）で復号し、続けて `del data`（読んだバイト列を持ったまま 3 の解析に入らない。HLD 4.13.2 の「メモリ」の持つものは文字列と解析した値の 2 つ）。`UnicodeDecodeError` なら VR1（`{reason}` は `UTF-8 として読めない`）で止まる。先頭の BOM（U+FEFF）は剥がさず、そのまま 3 で JSON でない誤りにする（CMP5 の `write_summit_outputs` は BOM を書かないため）。
 3. `_check_top_level(text, path)` で解析して最上位の形を確かめる（返された数は使わない）。
 4. 復号した文字列を返す（解析した値は返さない。HLD 3.6.3 の表、[HLD の DEC126](30_HLD.md#4134-設計判断)「データファイルは GeoJSON を変数に代入する 1 文」）。
@@ -5448,7 +5475,11 @@ dominant_peak = min(candidates, key=key)
 
 `read_template(path: str) -> bytes`
 
-[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 3「テンプレートを複製する」の読む側である。`open(path, 'rb')` で全部をバイト列で読んで返す。`OSError`（無い、読めない、ディレクトリ）なら VT1 で止まる。中身は確かめない（0 バイトでも通す。[HLD 4.13.3](30_HLD.md#4133-異常系)が止める場面は「無いか読めない」だけ）。書き換えない（`merged_viewer.html` はテンプレートとバイト列で一致する。`ST-FR-013-05`）。
+[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 3「テンプレートを複製する」の読む側である。下の `_open_input(path, 'rb')` で開いて全部をバイト列で読んで返す（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」）。`OSError`（無い、読めない、ディレクトリ、通常のファイルでない、権限が無い）なら VT1 で止まる。中身は確かめない（0 バイトでも通す。[HLD 4.13.3](30_HLD.md#4133-異常系)が止める場面は「無いか読めない」だけ）。書き換えない（`merged_viewer.html` はテンプレートとバイト列で一致する。`ST-FR-013-05`）。
+
+##### _open_input（generate_viewer）
+
+`_open_input(path: str, mode: str, **kwargs) -> IO`（内部。`read_summit_geojson`・`read_template` が使う）。[2.1.3](#213-関数の細部)の `_open_input` と同じ形（[2.3](#23-ファイルの名前と書き方)の「入力ファイルの開き方」の 3・4）。
 
 ##### write_viewer_outputs
 
