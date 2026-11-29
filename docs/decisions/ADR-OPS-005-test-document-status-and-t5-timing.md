@@ -68,3 +68,7 @@ ADR-OPS-011（[#246](https://github.com/jj1xgo/findsummits/issues/246)）で、�
 - Decision 3 と、Consequences の「あるレベルを `IMPLEMENTED_STAGES` に入れると…」の箇条（どのケースも名乗らないファイル）: 検査の対象のファイルに `tests/public/` を足した。中身が空白だけのファイルは除く。ブラウザを動かす試験の道具 `tests/public/browser.js` は `EXEMPTIONS` で除く。
 - Decision 4 と検査の表の T1 の行: `IMPLEMENTED_STAGES` の段は LLD か UT・IT・ST のどれかで、`CONFIRMED_STAGES` にも入っていなければならない。
 - Decision 6、検査の表の T2・T5 の行、Alternatives の最後の案: 製品のコードの T5 と LLD の「ファイル」の実在は、LLD を `IMPLEMENTED_STAGES` に入れたときから効く。名乗りの誤りだけは LLD を `CONFIRMED_STAGES` に入れたときから効く。
+
+## 追記（2026-11-29）: 製造の段での UT の時機
+
+製造（COD）の段では、UT を `IMPLEMENTED_STAGES` に足すのを、取りまとめ（試作との比較の後に、試作を除き LLD と同じ変更で足す）の変更とし、これを Decision 3 の「そろった変更」と読む（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)、[開発ガイド 7.4](../03_development.md#74-製造codの進め方)）。

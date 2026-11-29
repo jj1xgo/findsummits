@@ -55,3 +55,7 @@
 - JavaScript の読み取りは、式の文脈を解析せず、`/` が正規表現の始まりか割り算かを直前の字句で決める近似にした（`(`・`,`・`=` などと `return` などの語、`if`・`while`・`for`・`with` の閉じ括弧、`}` の直後は正規表現、語・数・文字列・閉じ括弧・`++`・`--` の直後は割り算）。テンプレートリテラルは `${…}` の中の入れ子を読む。近似なので、オブジェクトリテラルを割る式（`{} / 2`）などは誤る。誤ると、名乗りを拾い損ねるか、読み飛ばすべき行を拾う（既知の制限で、コードの docstring に書いた）。
 - COD の最初の作業（骨組み、試作の移動）の作り方は、本 ADR では決めない（[#193](https://github.com/jj1xgo/findsummits/issues/193)・[#3](https://github.com/jj1xgo/findsummits/issues/3)・[#4](https://github.com/jj1xgo/findsummits/issues/4)）。
 - ゲート 4 の審査の手順（観点 1 に UT の収束と検査の 0 件を書く、判定を 1 つずつ聞く）は、メンテナ個人の補足資料に書く（この変更を取り込んだ後）。
+
+## 追記（2026-11-29）: 製造の段での時機
+
+製造（COD）の段では、Decision 2 の LLD と、Decision 6 が ADR-OPS-005 に委ねる UT を、取りまとめ（試作との比較の後）の同じ変更で `IMPLEMENTED_STAGES` に足す。Context の「試作のコードは Phase 1・2 の比較に使うので」は、最後の比較（[ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md)）に読み替える（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)、[開発ガイド 7.4](../03_development.md#74-製造codの進め方)）。

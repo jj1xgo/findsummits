@@ -68,7 +68,7 @@ C++ の RAII（コンストラクタ／デストラクタによる自動メモ�
 3. **[ADR-SRS-001](ADR-SRS-001-hybrid-c-python-architecture.md) のハイブリッド原則を維持**: 性能要求のある処理は C++、出力フォーマット要求は Python の境界は変えない。per-mesh CSV と per-mesh GeoJSON が境界ファイルとなる
 4. **段階的移行を採用**: 各 Phase 完了時点で既存テスト全通過＋実メッシュでの動作同値性を検証してから次へ進む
 
-（2026-11-29 に [ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md) で、段階的移行と段階実行プランを、LLD の単位ごとに新しく作り最後に試作と比べる形に置き換えた。Decision 1〜3 と C++ 利用の方針は変えない。本文のほかの Phase への言及は ADR-SRS-089 の Decision 4 のとおり読み替える。）
+（2026-11-29 に [ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md) で、段階的移行と段階実行プランを、LLD の単位ごとに新しく作り最後に試作と比べる形に置き換えた。Decision 1〜3 と C++ 利用の方針は変えない（方針のうち翻訳の程度を定めた一文は、翻訳をしないので当てない）。本文のほかの Phase への言及は ADR-SRS-089 の Decision 4 のとおり読み替える。）
 
 ### 段階実行プラン
 
