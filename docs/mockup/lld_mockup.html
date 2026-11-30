@@ -690,6 +690,557 @@ function apply_pending_returns(state, pending_returns) {
   return {state, pending_returns: entries, candidates, parent_pending_deletes};
 }
 
+// ===== 群「保存と引き継ぎ」=====
+
+const _storage_prefix = 'findsummits:1:';
+const _storage_key_re = /^findsummits:1:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+
+function _empty_record() {
+  return {names: [], manual_deletes: [], exclusions: [], exclusion_note_drafts: [], pending_returns: [], exclusions_unsynced: false};
+}
+
+function _is_plain_object(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function storage_key(generated_at) {
+  if (typeof generated_at !== 'string') throw new TypeError('generated_at');
+  return _storage_prefix + generated_at;
+}
+
+function build_storage_value(record, generated_at) {
+  if (!_is_plain_object(record)) throw new TypeError('record');
+  for (const k of ['names', 'manual_deletes', 'exclusions', 'exclusion_note_drafts', 'pending_returns']) {
+    if (!Array.isArray(record[k])) throw new TypeError('record.' + k);
+  }
+  if (typeof record.exclusions_unsynced !== 'boolean') throw new TypeError('record.exclusions_unsynced');
+  if (typeof generated_at !== 'string') throw new TypeError('generated_at');
+  return JSON.stringify({
+    schema_version: 1,
+    generated_at,
+    names: record.names,
+    manual_deletes: record.manual_deletes,
+    exclusions: record.exclusions,
+    exclusion_note_drafts: record.exclusion_note_drafts,
+    pending_returns: record.pending_returns,
+    exclusions_unsynced: record.exclusions_unsynced,
+  });
+}
+
+function _is_number(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function _name_shape(e) {
+  if (!_is_plain_object(e)) return null;
+  if (e.target === 'new') {
+    if (_check_key_set(e, ['target', 'lon', 'lat', 'summit_name_jp', 'summit_name', 'rationale'], []) !== null) return null;
+    if (!_is_number(e.lon) || e.lon < -180 || e.lon > 180 || !_is_number(e.lat) || e.lat < -90 || e.lat > 90) return null;
+    for (const k of ['summit_name_jp', 'summit_name', 'rationale']) if (e[k] !== null && typeof e[k] !== 'string') return null;
+    return 'new';
+  }
+  if (e.target === 'existing') {
+    if (_check_key_set(e, ['target', 'summit_code', 'action', 'rationale'], []) !== null) return null;
+    if (typeof e.summit_code !== 'string' || (e.action !== 'band_change' && e.action !== 'delete') || typeof e.rationale !== 'string') return null;
+    return 'existing';
+  }
+  return null;
+}
+
+function _ignored_name(e, index, reason) {
+  const out = {index, reason, target: null, lon: null, lat: null, summit_code: null, action: null};
+  if (_is_plain_object(e)) {
+    if (e.target === 'new' && _is_number(e.lon) && e.lon >= -180 && e.lon <= 180 && _is_number(e.lat) && e.lat >= -90 && e.lat <= 90) {
+      out.target = 'new';
+      out.lon = e.lon;
+      out.lat = e.lat;
+    } else if (e.target === 'existing' && typeof e.summit_code === 'string' && (e.action === 'band_change' || e.action === 'delete')) {
+      out.target = 'existing';
+      out.summit_code = e.summit_code;
+      out.action = e.action;
+    }
+  }
+  return out;
+}
+
+function parse_storage_value(value, generated_at) {
+  if (typeof value !== 'string' || typeof generated_at !== 'string') throw new TypeError('parse_storage_value');
+  const rejected = {record: _empty_record(), rejected: true, names_ignored: [], manual_deletes_ignored: [], exclusions_failure: null, pending_returns_failure: null};
+  let v;
+  try {
+    v = JSON.parse(value);
+  } catch (e) {
+    return rejected;
+  }
+  if (!_is_plain_object(v)) return rejected;
+  if (v.schema_version !== 1) return rejected;
+  if (typeof v.generated_at !== 'string' || v.generated_at !== generated_at) return rejected;
+  if (!Array.isArray(v.names) || !Array.isArray(v.manual_deletes)) return rejected;
+  for (const k of ['exclusions', 'exclusion_note_drafts']) if (_has(v, k) && !Array.isArray(v[k])) return rejected;
+  if (_has(v, 'exclusions_unsynced') && typeof v.exclusions_unsynced !== 'boolean') return rejected;
+
+  // 2. names（示さずに除いた要素と形の外れた要素は、重なりに数えない）
+  const shaped = v.names.map((e) => _name_shape(e));
+  const dropped = new Set();
+  v.names.forEach((e, i) => {
+    if (shaped[i] === 'new' && e.summit_name_jp === null && e.summit_name === null && e.rationale === null) dropped.add(i);
+  });
+  const names = [];
+  const names_ignored = [];
+  const live = v.names.map((e, i) => i).filter((i) => shaped[i] !== null && !dropped.has(i));
+  v.names.forEach((e, i) => {
+    if (dropped.has(i)) return;
+    if (shaped[i] === null) {
+      names_ignored.push(_ignored_name(e, i, 'invalid'));
+      return;
+    }
+    if (live.some((j) => j !== i && _same_name_target(e, v.names[j]))) {
+      names_ignored.push(_ignored_name(e, i, 'duplicate'));
+      return;
+    }
+    names.push(shaped[i] === 'new'
+      ? {target: 'new', lon: e.lon, lat: e.lat, summit_name_jp: e.summit_name_jp, summit_name: e.summit_name, rationale: e.rationale}
+      : {target: 'existing', summit_code: e.summit_code, action: e.action, rationale: e.rationale});
+  });
+
+  // 3. manual_deletes
+  const md_shape = (e) => _is_plain_object(e) && _check_key_set(e, ['summit_code', 'decision', 'note_draft', 'previous_decision'], []) === null &&
+    typeof e.summit_code === 'string' && (e.decision === 'delete' || e.decision === '') && (e.previous_decision === 'delete' || e.previous_decision === '') && typeof e.note_draft === 'string';
+  const manual_deletes_ignored = [];
+  const md_live = v.manual_deletes.map((e, i) => i).filter((i) => md_shape(v.manual_deletes[i]));
+  const manual_deletes = [];
+  v.manual_deletes.forEach((e, i) => {
+    const code = _is_plain_object(e) && typeof e.summit_code === 'string' ? e.summit_code : null;
+    if (!md_shape(e)) {
+      manual_deletes_ignored.push({index: i, reason: 'invalid', summit_code: code});
+      return;
+    }
+    if (md_live.some((j) => j !== i && v.manual_deletes[j].summit_code === e.summit_code)) {
+      manual_deletes_ignored.push({index: i, reason: 'duplicate', summit_code: code});
+      return;
+    }
+    manual_deletes.push({summit_code: e.summit_code, decision: e.decision, note_draft: e.note_draft, previous_decision: e.previous_decision});
+  });
+
+  // 4. exclusions
+  let exclusions = [];
+  let exclusions_failure = null;
+  if (_has(v, 'exclusions')) {
+    exclusions_failure = _check_exclusion_records(v.exclusions, 'exclusions');
+    if (exclusions_failure === null) exclusions = v.exclusions.map(_canonical_exclusion_record);
+  }
+
+  // 5. exclusion_note_drafts
+  const exclusion_note_drafts = [];
+  if (_has(v, 'exclusion_note_drafts')) {
+    const d_shape = (e) => _is_plain_object(e) && _check_key_set(e, ['record_key', 'note_draft'], []) === null &&
+      _is_plain_object(e.record_key) && _check_key_set(e.record_key, ['target', 'lon', 'lat', 'summit_code', 'action'], []) === null &&
+      _check_record_key_part(e.record_key, []) === null && typeof e.note_draft === 'string';
+    const d = v.exclusion_note_drafts;
+    const d_live = d.map((e, i) => i).filter((i) => d_shape(d[i]));
+    for (const i of d_live) {
+      if (d_live.some((j) => j !== i && _same_record_key(d[i].record_key, d[j].record_key))) continue;
+      exclusion_note_drafts.push({record_key: _key_of(d[i].record_key), note_draft: d[i].note_draft});
+    }
+  }
+
+  // 6. pending_returns
+  let pending_returns = [];
+  let pending_returns_failure = null;
+  if (_has(v, 'pending_returns')) {
+    pending_returns_failure = _check_pending_returns(v.pending_returns, 'pending_returns');
+    if (pending_returns_failure === null) pending_returns = v.pending_returns.map(_canonical_pending_return);
+  }
+
+  // 7・8
+  const exclusions_unsynced = _has(v, 'exclusions_unsynced') ? v.exclusions_unsynced : false;
+  return {
+    record: {names, manual_deletes, exclusions, exclusion_note_drafts, pending_returns, exclusions_unsynced},
+    rejected: false,
+    names_ignored: names_ignored,
+    manual_deletes_ignored,
+    exclusions_failure,
+    pending_returns_failure,
+  };
+}
+
+function select_inherit_source(keys, generated_at) {
+  if (!Array.isArray(keys) || typeof generated_at !== 'string') throw new TypeError('select_inherit_source');
+  for (const k of keys) if (typeof k !== 'string') throw new TypeError('keys');
+  if (keys.includes(storage_key(generated_at))) return {current_exists: true, key: null, generated_at: null};
+  let best = null;
+  for (const k of keys) {
+    if (!_storage_key_re.test(k)) continue;
+    const g = k.slice(_storage_prefix.length);
+    if (compare_code_points(g, generated_at) !== -1) continue;
+    if (best === null || compare_code_points(g, best) === 1) best = g;
+  }
+  if (best === null) return {current_exists: false, key: null, generated_at: null};
+  return {current_exists: false, key: _storage_prefix + best, generated_at: best};
+}
+
+function decide_inherit_prompt(parsed) {
+  if (parsed === null) return {kind: 'none'};
+  if (!_is_plain_object(parsed)) throw new TypeError('parsed');
+  if (parsed.rejected) return {kind: 'broken'};
+  const r = parsed.record;
+  const counts = {names: r.names.length, manual_deletes: r.manual_deletes.length, exclusions: r.exclusions.length, pending_returns: r.pending_returns.length};
+  if (counts.names === 0 && counts.manual_deletes === 0 && counts.exclusions === 0 && counts.pending_returns === 0 &&
+      parsed.names_ignored.length === 0 && parsed.manual_deletes_ignored.length === 0 &&
+      parsed.exclusions_failure === null && parsed.pending_returns_failure === null) {
+    return {kind: 'none'};
+  }
+  return {kind: 'ask', counts, names_ignored: parsed.names_ignored, manual_deletes_ignored: parsed.manual_deletes_ignored,
+    exclusions_failure: parsed.exclusions_failure, pending_returns_failure: parsed.pending_returns_failure};
+}
+
+function inherit_records(source, batch) {
+  if (!_is_plain_object(source)) throw new TypeError('source');
+  for (const k of ['names', 'manual_deletes', 'exclusions', 'pending_returns']) if (!Array.isArray(source[k])) throw new TypeError('source.' + k);
+  if (typeof source.exclusions_unsynced !== 'boolean') throw new TypeError('source.exclusions_unsynced');
+  const state = copy_features(batch).state;
+  const names = [];
+  const names_not_applied = [];
+  for (const e of source.names) {
+    let hit;
+    if (e.target === 'new') {
+      hit = state.some((f) => {
+        const p = f.properties;
+        return p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant') && _lon(f) === e.lon && _lat(f) === e.lat;
+      });
+    } else {
+      hit = state.some((f) => {
+        const p = f.properties;
+        if (p.summit_code !== e.summit_code) return false;
+        if (e.action === 'band_change') return p.feature_type === 'peak' && p.category === 'band_change';
+        return _is_normal_delete_point(p);
+      });
+    }
+    if (hit) names.push(e);
+    else names_not_applied.push(e.target === 'new'
+      ? {target: 'new', lon: e.lon, lat: e.lat, summit_code: null, action: null}
+      : {target: 'existing', lon: null, lat: null, summit_code: e.summit_code, action: e.action});
+  }
+  const manual_deletes = [];
+  const manual_deletes_not_applied = [];
+  for (const m of source.manual_deletes) {
+    const n = state.filter((f) => _is_manual_delete_shape(f.properties) && f.properties.summit_code === m.summit_code).length;
+    if (n === 1) manual_deletes.push({summit_code: m.summit_code, decision: '', note_draft: m.note_draft, previous_decision: m.decision === 'delete' ? 'delete' : ''});
+    else manual_deletes_not_applied.push(m.summit_code);
+  }
+  return {
+    record: {names, manual_deletes, exclusions: source.exclusions.slice(), exclusion_note_drafts: [], pending_returns: source.pending_returns.slice(), exclusions_unsynced: source.exclusions_unsynced},
+    names_not_applied,
+    manual_deletes_not_applied,
+  };
+}
+
+function summarize_storage_entry(key, value) {
+  if (typeof key !== 'string' || key.indexOf('findsummits:') !== 0 || typeof value !== 'string') throw new TypeError('summarize_storage_entry');
+  const rest = key.slice('findsummits:'.length);
+  const colon = rest.indexOf(':');
+  const version = colon < 0 ? rest : rest.slice(0, colon);
+  const length = value.length;
+  if (version !== '1' || colon < 0) return {version, generated_at: null, counts: null, length};
+  const generated_at = rest.slice(colon + 1);
+  const p = parse_storage_value(value, generated_at);
+  const counts = p.rejected ? null : {names: p.record.names.length, manual_deletes: p.record.manual_deletes.length, exclusions: p.record.exclusions.length, pending_returns: p.record.pending_returns.length};
+  return {version, generated_at, counts, length};
+}
+
+// ===== 群「除外判断ファイル」=====
+
+const _conditions_keys = {
+  add: ['match_status', 'peak_lon', 'peak_lat', 'peak_elev', 'prominence', 'points', 'child_delete_codes'],
+  band_change: ['match_status', 'summit_lon', 'summit_lat', 'sota_alt_m', 'peak_lon', 'peak_lat', 'peak_elev', 'prominence', 'points'],
+  delete: ['match_status', 'summit_lon', 'summit_lat', 'sota_alt_m', 'parent_summit_code', 'parent_lon', 'parent_lat', 'parent_elev', 'parent_prominence'],
+};
+const _exclusion_record_keys = ['target', 'lon', 'lat', 'summit_code', 'action', 'note', 'decided_generated_at', 'conditions'];
+const _pending_return_keys = ['target', 'lon', 'lat', 'summit_code', 'action', 'decided_generated_at', 'conditions'];
+
+function _value_or_null(o, key) {
+  return _has(o, key) && o[key] !== undefined ? o[key] : null;
+}
+
+function _canonical_exclusion_record(r) {
+  const out = {};
+  for (const k of _exclusion_record_keys) out[k] = _value_or_null(r, k);
+  const c = out.conditions;
+  if (_is_plain_object(c) && _has(_conditions_keys, out.action)) {
+    const nc = {};
+    for (const k of _conditions_keys[out.action]) nc[k] = _value_or_null(c, k);
+    const cd = nc.child_delete_codes;
+    if (Array.isArray(cd) && cd.every((x) => typeof x === 'string')) {
+      const u = [];
+      for (const x of cd) if (!u.includes(x)) u.push(x);
+      nc.child_delete_codes = u.sort(compare_code_points);
+    }
+    out.conditions = nc;
+  }
+  return out;
+}
+
+function _canonical_pending_return(r) {
+  const out = {};
+  for (const k of _pending_return_keys) out[k] = _value_or_null(r, k);
+  const c = out.conditions;
+  if (_is_plain_object(c)) {
+    let apps = _value_or_null(c, 'applications');
+    const origin = _value_or_null(c, 'origin');
+    if (Array.isArray(apps) && apps.every(_is_plain_object)) {
+      const u = [];
+      for (const a of apps) {
+        const k = {};
+        for (const key of _pending_app_keys) k[key] = _value_or_null(a, key);
+        if (!u.some((x) => _same_app(x, k))) u.push(k);
+      }
+      apps = u.sort(_compare_pending_applications);
+    }
+    out.conditions = {applications: apps, origin};
+  }
+  return out;
+}
+
+function _cmp_str(a, b) {
+  const sa = typeof a === 'string';
+  const sb = typeof b === 'string';
+  if (sa && sb) return compare_code_points(a, b);
+  if (sa) return 1;
+  if (sb) return -1;
+  return 0;
+}
+
+function _cmp_num(a, b) {
+  const na = typeof a === 'number';
+  const nb = typeof b === 'number';
+  if (na && nb) return a < b ? -1 : a > b ? 1 : 0;
+  if (na) return 1;
+  if (nb) return -1;
+  return 0;
+}
+
+function _compare_pending_applications(a, b) {
+  const order = (x) => (x === 'add' ? 0 : x === 'change' ? 1 : x === 'delete' ? 2 : 3);
+  let c = _cmp_str(a.applied_on, b.applied_on);
+  if (c !== 0) return c;
+  if (order(a.action) !== order(b.action)) return order(a.action) < order(b.action) ? -1 : 1;
+  if (a.action === 'add') {
+    c = _cmp_num(a.lat, b.lat) || _cmp_num(a.lon, b.lon);
+  } else {
+    c = _cmp_str(a.summit_code, b.summit_code);
+  }
+  if (c !== 0) return c;
+  c = _cmp_str(a.applicant, b.applicant);
+  if (c !== 0) return c;
+  return _cmp_str(a.summit_code, b.summit_code) || _cmp_num(a.lat, b.lat) || _cmp_num(a.lon, b.lon) || _cmp_num(a.new_points, b.new_points);
+}
+
+function compare_code_points(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') throw new TypeError('compare_code_points');
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ca = a.codePointAt(i);
+    const cb = b.codePointAt(j);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    i += ca > 0xffff ? 2 : 1;
+    j += cb > 0xffff ? 2 : 1;
+  }
+  const ra = a.length - i;
+  const rb = b.length - j;
+  if (ra === rb) return 0;
+  return ra < rb ? -1 : 1;
+}
+
+function _failure(kind, path) {
+  return {kind, path};
+}
+
+function _check_key_set(o, keys, path) {
+  for (const k of keys) if (!_has(o, k)) return _failure('missing_key', path.concat([k]));
+  for (const k of Object.keys(o)) if (!keys.includes(k)) return _failure('extra_key', path.concat([k]));
+  return null;
+}
+
+function _check_number(v, key, path, nullable) {
+  if (nullable && v === null) return null;
+  if (!_is_number(v)) return _failure('bad_value', path.concat([key]));
+  if ((key === 'lon' || key.endsWith('_lon')) && (v < -180 || v > 180)) return _failure('bad_value', path.concat([key]));
+  if ((key === 'lat' || key.endsWith('_lat')) && (v < -90 || v > 90)) return _failure('bad_value', path.concat([key]));
+  return null;
+}
+
+function _check_record_key_part(o, path) {
+  if (o.target !== 'new' && o.target !== 'existing') return _failure('bad_value', path.concat(['target']));
+  if (o.target === 'new' ? o.action !== 'add' : (o.action !== 'band_change' && o.action !== 'delete')) return _failure('bad_value', path.concat(['action']));
+  if (o.target === 'new') {
+    return _check_number(o.lon, 'lon', path, false) || _check_number(o.lat, 'lat', path, false) ||
+      (o.summit_code === null ? null : _failure('bad_value', path.concat(['summit_code'])));
+  }
+  if (o.lon !== null) return _failure('bad_value', path.concat(['lon']));
+  if (o.lat !== null) return _failure('bad_value', path.concat(['lat']));
+  if (typeof o.summit_code !== 'string' || o.summit_code === '') return _failure('bad_value', path.concat(['summit_code']));
+  return null;
+}
+
+function _check_duplicates(value, name) {
+  for (let j = 1; j < value.length; j++) {
+    for (let i = 0; i < j; i++) {
+      const a = value[i];
+      const b = value[j];
+      if (a.target === b.target && a.lon === b.lon && a.lat === b.lat && a.summit_code === b.summit_code && a.action === b.action) {
+        return {kind: 'duplicate_key', path: [name, j], first: i};
+      }
+    }
+  }
+  return null;
+}
+
+function _check_exclusion_records(value, name) {
+  if (!Array.isArray(value)) return _failure('bad_value', [name]);
+  for (let i = 0; i < value.length; i++) {
+    const r = value[i];
+    const path = [name, i];
+    if (!_is_plain_object(r)) return _failure('bad_value', path);
+    const f = _check_key_set(r, _exclusion_record_keys, path) || _check_record_key_part(r, path);
+    if (f) return f;
+    if (typeof r.note !== 'string') return _failure('bad_value', path.concat(['note']));
+    if (typeof r.decided_generated_at !== 'string') return _failure('bad_value', path.concat(['decided_generated_at']));
+    const c = r.conditions;
+    const cp = path.concat(['conditions']);
+    if (!_is_plain_object(c)) return _failure('bad_value', cp);
+    const keys = _conditions_keys[r.action];
+    const ks = _check_key_set(c, keys, cp);
+    if (ks) return ks;
+    for (const k of keys) {
+      const v = c[k];
+      if (k === 'match_status') {
+        const ok = r.action === 'add' ? (v === 'new' || v === 'dominant') : r.action === 'band_change' ? v === 'matched' : v === 'delete';
+        if (!ok) return _failure('bad_value', cp.concat([k]));
+      } else if (k === 'child_delete_codes') {
+        if (!Array.isArray(v)) return _failure('bad_value', cp.concat([k]));
+        for (let x = 0; x < v.length; x++) {
+          if (typeof v[x] !== 'string' || v.slice(0, x).includes(v[x])) return _failure('bad_value', cp.concat([k, x]));
+        }
+      } else if (k === 'parent_summit_code') {
+        if (!(v === null || (typeof v === 'string' && v !== ''))) return _failure('bad_value', cp.concat([k]));
+      } else {
+        const nf = _check_number(v, k, cp, k === 'prominence' || k === 'parent_prominence');
+        if (nf) return nf;
+      }
+    }
+  }
+  return _check_duplicates(value, name);
+}
+
+function _check_pending_returns(value, name) {
+  if (!Array.isArray(value)) return _failure('bad_value', [name]);
+  for (let i = 0; i < value.length; i++) {
+    const r = value[i];
+    const path = [name, i];
+    if (!_is_plain_object(r)) return _failure('bad_value', path);
+    const f = _check_key_set(r, _pending_return_keys, path) || _check_record_key_part(r, path);
+    if (f) return f;
+    if (typeof r.decided_generated_at !== 'string') return _failure('bad_value', path.concat(['decided_generated_at']));
+    const c = r.conditions;
+    const cp = path.concat(['conditions']);
+    if (!_is_plain_object(c)) return _failure('bad_value', cp);
+    const ks = _check_key_set(c, ['applications', 'origin'], cp);
+    if (ks) return ks;
+    const ap = cp.concat(['applications']);
+    if (!Array.isArray(c.applications)) return _failure('bad_value', ap);
+    for (let k = 0; k < c.applications.length; k++) {
+      const a = c.applications[k];
+      const p = ap.concat([k]);
+      if (!_is_plain_object(a)) return _failure('bad_value', p);
+      const aks = _check_key_set(a, _pending_app_keys, p);
+      if (aks) return aks;
+      if (a.action !== 'add' && a.action !== 'change' && a.action !== 'delete') return _failure('bad_value', p.concat(['action']));
+      if (typeof a.summit_code !== 'string' || (a.action === 'add' && a.summit_code !== '')) return _failure('bad_value', p.concat(['summit_code']));
+      for (const key of ['lat', 'lon', 'new_points']) {
+        const nf = _check_number(a[key], key, p, true);
+        if (nf) return nf;
+      }
+      if (typeof a.applicant !== 'string') return _failure('bad_value', p.concat(['applicant']));
+      if (typeof a.applied_on !== 'string') return _failure('bad_value', p.concat(['applied_on']));
+    }
+    if (c.origin !== 'normal' && c.origin !== 'manual_delete') return _failure('bad_value', cp.concat(['origin']));
+  }
+  return _check_duplicates(value, name);
+}
+
+function build_exclusion_file(exclusions, pending_returns, metadata) {
+  if (!Array.isArray(exclusions) || !Array.isArray(pending_returns) || !_is_plain_object(metadata)) throw new TypeError('build_exclusion_file');
+  for (const k of ['attribution', 'source_url', 'license_url']) if (typeof metadata[k] !== 'string') throw new TypeError('metadata.' + k);
+  const records = exclusions.map(_canonical_exclusion_record).sort(_compare_record_keys);
+  const prs = pending_returns.map(_canonical_pending_return).sort(_compare_record_keys);
+  const top = {schema_version: 2, attribution: metadata.attribution, source_url: metadata.source_url, license_url: metadata.license_url, records, pending_returns: prs};
+  return new TextEncoder().encode(JSON.stringify(top, null, 2) + '\n');
+}
+
+function parse_exclusion_file(bytes) {
+  if (Object.prototype.toString.call(bytes) !== '[object Uint8Array]') throw new TypeError('bytes');
+  let text;
+  try {
+    text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  } catch (e) {
+    return {ok: false, failure: _failure('not_utf8', [])};
+  }
+  let top;
+  try {
+    top = JSON.parse(text);
+  } catch (e) {
+    return {ok: false, failure: _failure('not_json', [])};
+  }
+  if (!_is_plain_object(top)) return {ok: false, failure: _failure('bad_value', [])};
+  if (!_has(top, 'schema_version')) return {ok: false, failure: _failure('missing_key', ['schema_version'])};
+  if (top.schema_version !== 1 && top.schema_version !== 2) return {ok: false, failure: _failure('unsupported_version', ['schema_version'])};
+  const keys = ['schema_version', 'attribution', 'source_url', 'license_url', 'records'];
+  if (top.schema_version === 2) keys.push('pending_returns');
+  const fail = _check_key_set(top, keys, []);
+  if (fail) return {ok: false, failure: fail};
+  for (const k of ['attribution', 'source_url', 'license_url']) if (typeof top[k] !== 'string') return {ok: false, failure: _failure('bad_value', [k])};
+  const rf = _check_exclusion_records(top.records, 'records');
+  if (rf) return {ok: false, failure: rf};
+  if (top.schema_version === 2) {
+    const pf = _check_pending_returns(top.pending_returns, 'pending_returns');
+    if (pf) return {ok: false, failure: pf};
+  }
+  const exclusions = top.records.map((r) => {
+    const c = _canonical_exclusion_record(r);
+    c.note = c.note.trim();
+    return c;
+  });
+  const pending_returns = top.schema_version === 2 ? top.pending_returns.map(_canonical_pending_return) : [];
+  return {ok: true, exclusions, pending_returns};
+}
+
+function diff_exclusion_ledgers(current, next, batch, record) {
+  const ok = (o) => _is_plain_object(o) && Array.isArray(o.exclusions) && Array.isArray(o.pending_returns);
+  if (!ok(current) || !ok(next)) throw new TypeError('diff_exclusion_ledgers');
+  const diff = (cur, nxt, canon) => {
+    const added = nxt.filter((n) => !cur.some((c) => _same_record_key(c, n)));
+    const removed = cur.filter((c) => !nxt.some((n) => _same_record_key(c, n)));
+    const changed = [];
+    for (const n of nxt) {
+      const c = cur.find((x) => _same_record_key(x, n));
+      if (c && JSON.stringify(canon(c)) !== JSON.stringify(canon(n))) changed.push({before: c, after: n});
+    }
+    added.sort(_compare_record_keys);
+    removed.sort(_compare_record_keys);
+    changed.sort((a, b) => _compare_record_keys(a.after, b.after));
+    return {added, changed, removed};
+  };
+  const nr = {names: record.names, manual_deletes: record.manual_deletes, exclusions: next.exclusions, exclusion_note_drafts: record.exclusion_note_drafts, pending_returns: next.pending_returns, exclusions_unsynced: record.exclusions_unsynced};
+  const d = derive_current_state(batch, nr);
+  const count = (arr) => ({applied: arr.filter((e) => e.status === 'applied').length, not_applied: arr.filter((e) => e.status === 'not_applied').length});
+  return {
+    exclusions: diff(current.exclusions, next.exclusions, _canonical_exclusion_record),
+    pending_returns: diff(current.pending_returns, next.pending_returns, _canonical_pending_return),
+    counts: {exclusions: count(d.ledger), pending_returns: count(d.pending_returns)},
+  };
+}
+
 // ===== 群「3.9 と同じ決まり」=====
 
 const _mesh_code_re = /^[0-9]{4}$/;
@@ -950,6 +1501,353 @@ function add_export_libraries() {
   _export_lib_state.sheetjs = 'error';
   _export_lib_state.jszip = 'error';
   _refresh_export_controls();
+}
+
+// ===== 群「保存と引き継ぎ（画面の要素）」=====
+
+function _commit_record(record, focus = null) {
+  _record = record;
+  write_storage(_current_key, build_storage_value(record, _generated_at));
+  _redraw_state(focus);
+}
+
+function _count_status(arr) {
+  return {applied: arr.filter((e) => e.status === 'applied').length, not_applied: arr.filter((e) => e.status === 'not_applied').length};
+}
+
+function _header_marks() {
+  return {unsynced: _record.exclusions_unsynced, ledger: _count_status(_derived.ledger), pending_returns: _count_status(_derived.pending_returns)};
+}
+
+function _redraw_state(focus = null) {
+  _derived = derive_current_state(_batch, _record);
+  const p = focus !== null ? focus : _popup_feature;
+  _all_features = _derived.state;
+  render_header(format_metadata(_batch.metadata), _header_marks());
+  if (_map !== null) draw_features(_derived.state);
+  else apply_filters({kind: 'apply'});
+  if (focus !== null) apply_filters({kind: 'reveal', index: focus});
+  if (!document.getElementById('work-panel').hidden) _render_work_panel();
+  if (p !== null && _map !== null) {
+    const fl = _feature_layers.find((x) => x.index === p);
+    if (fl && _map.hasLayer(fl.layer)) fl.layer.openPopup();
+  }
+}
+
+function _check_writable() {
+  if (!_readonly) return true;
+  notify('result', {text: '別の画面で記録が変わったので、読み直すまで受け付けない'});
+  return false;
+}
+
+function _record_label(r) {
+  const names = {add: '追加', band_change: 'バンド変更', delete: '削除'};
+  if (r.target === 'existing') return r.summit_code + ' の' + names[r.action];
+  return '新設 緯度 ' + String(r.lat) + '・経度 ' + String(r.lon) + ' の追加';
+}
+
+function _ignored_reason_text(reason) {
+  return reason === 'invalid' ? '形が違う' : '重なる';
+}
+
+function _ignored_name_text(item) {
+  const id = item.target === null ? (item.index + 1) + ' 番目' : _record_label(item);
+  return '名前と根拠の要素を外した（' + _ignored_reason_text(item.reason) + '）: ' + id;
+}
+
+function _ignored_manual_delete_text(item) {
+  const id = item.summit_code === null ? (item.index + 1) + ' 番目' : item.summit_code;
+  return '担当者指定削除の要素を外した（' + _ignored_reason_text(item.reason) + '）: ' + id;
+}
+
+function _failure_text(f) {
+  const kinds = {not_utf8: 'UTF-8 として読めない', not_json: 'JSON として読めない', unsupported_version: '対応していない版', missing_key: 'キーが無い', extra_key: '余分なキー', bad_value: '値が決まりに合わない', duplicate_key: '識別キーが重なる'};
+  const text = kinds[f.kind];
+  if (f.path.length === 0) return text;
+  let place = String(f.path[0]);
+  for (const x of f.path.slice(1)) place += typeof x === 'string' ? '.' + x : '[' + x + ']';
+  if (f.kind === 'duplicate_key') return text + '（' + place + '。' + f.path[0] + '[' + f.first + '] と同じ識別キー）';
+  return text + '（' + place + '）';
+}
+
+function _notify_parse_result(p) {
+  if (p.rejected) {
+    notify('result', {text: '保存した今回の記録が壊れていたので採らず、空の記録で続ける。除外台帳と申請に戻した記録は除外判断ファイルから戻せる'});
+    return;
+  }
+  for (const item of p.names_ignored) notify('result', {text: _ignored_name_text(item)});
+  for (const item of p.manual_deletes_ignored) notify('result', {text: _ignored_manual_delete_text(item)});
+  if (p.exclusions_failure !== null) {
+    notify('result', {text: '保存した除外台帳は検証に外れたので採らず、空の台帳にした。理由: ' + _failure_text(p.exclusions_failure) + '。除外判断ファイルから戻せる'});
+  }
+  if (p.pending_returns_failure !== null) {
+    notify('result', {text: '保存した申請に戻した記録は検証に外れたので採らず、空にした。理由: ' + _failure_text(p.pending_returns_failure) + '。除外判断ファイルから戻せる'});
+  }
+}
+
+function _ui_notify_inherit_result(ir) {
+  for (const n of ir.names_not_applied) notify('result', {text: '名前と根拠を引き継がなかった（今回の解析結果に対象が無い）: ' + _record_label(n)});
+  for (const code of ir.manual_deletes_not_applied) notify('result', {text: '担当者指定削除を引き継がなかった（今回は適格でない）: ' + code});
+  const l = _count_status(_derived.ledger);
+  const r = _count_status(_derived.pending_returns);
+  notify('result', {text: '引き継いだ記録: 除外台帳 適用 ' + l.applied + '・未適用 ' + l.not_applied + '、申請に戻した記録 適用 ' + r.applied + '・未適用 ' + r.not_applied});
+}
+
+function _ui_notify_derived_notices() {
+  for (const n of _derived.notices) {
+    if (n.kind === 'manual_delete_not_applied') {
+      const why = n.found === 0 ? '見つからないか適格でない' : '同じコードが 2 つ以上ある';
+      notify('result', {text: '担当者指定削除を当てなかった（' + n.summit_code + ': ' + why + '）'});
+    } else if (n.kind === 'name_edit_not_applied') {
+      notify('result', {text: '名前と根拠を当てなかった（対象が見つからない）: ' + _record_label(n)});
+    }
+  }
+}
+
+function read_storage(key) {
+  if (typeof key !== 'string' && key !== null) throw new TypeError('key');
+  try {
+    const ls = window.localStorage;
+    if (typeof key === 'string') {
+      const value = ls.getItem(key);
+      return value === null ? {state: 'missing'} : {state: 'ok', value};
+    }
+    const keys = [];
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (k !== null && k.indexOf('findsummits:') === 0) keys.push(k);
+    }
+    keys.sort(compare_code_points);
+    return {state: 'ok', keys};
+  } catch (e) {
+    return {state: 'unavailable'};
+  }
+}
+
+function _is_quota_error(e) {
+  return typeof e === 'object' && e !== null && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+}
+
+function write_storage(key, value) {
+  if (typeof key !== 'string' || typeof value !== 'string') throw new TypeError('write_storage');
+  if (_storage_unreadable) {
+    notify('status', {key: 'unsaved', text: '未保存', action: null});
+    return 'unavailable';
+  }
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (e) {
+    if (_is_quota_error(e)) {
+      notify('status', {key: 'unsaved', text: '未保存', action: {label: 'キーの一覧', on_click: show_storage_keys}});
+      return 'failed';
+    }
+    notify('status', {key: 'unsaved', text: '未保存', action: null});
+    return 'unavailable';
+  }
+  notify('status', {key: 'unsaved', text: null, action: null});
+  return 'ok';
+}
+
+function _ui_overlay_box(title, lines) {
+  const box = document.createElement('div');
+  box.className = 'overlay-box';
+  box.setAttribute('role', 'alertdialog');
+  box.setAttribute('aria-modal', 'true');
+  const h = document.createElement('h2');
+  h.className = 'overlay-title';
+  h.textContent = title;
+  box.appendChild(h);
+  const ul = document.createElement('ul');
+  ul.className = 'overlay-lines';
+  for (const line of lines) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    ul.appendChild(li);
+  }
+  box.appendChild(ul);
+  return box;
+}
+
+function _ui_overlay_button(box, action, label, on_click) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'overlay-button';
+  b.dataset.action = action;
+  b.textContent = label;
+  b.addEventListener('click', on_click);
+  box.appendChild(b);
+  return b;
+}
+
+function confirm_inherit(source_generated_at, prompt) {
+  if (typeof source_generated_at !== 'string' || typeof prompt !== 'object' || prompt === null || (prompt.kind !== 'broken' && prompt.kind !== 'ask')) {
+    throw new TypeError('confirm_inherit');
+  }
+  if (_readonly) return Promise.resolve('closed');
+  return new Promise((resolve) => {
+    const when = _format_generated_at(source_generated_at);
+    _show_overlay((close) => {
+      if (prompt.kind === 'broken') {
+        const box = _ui_overlay_box('前回の入力内容を引き継げません（解析日時: ' + when + '）', ['前回の世代の値が壊れていて引き継げない。今回は空の記録で始める。前回の値は消さない']);
+        _ui_overlay_button(box, 'close', '閉じる', () => { close(); resolve('no_inherit'); });
+        return box;
+      }
+      const c = prompt.counts;
+      const lines = ['名前と根拠: ' + c.names + ' 件', '担当者指定削除: ' + c.manual_deletes + ' 件（判断は選び直す）', '除外台帳: ' + c.exclusions + ' 件（引き継ぐ対象）', '申請に戻した記録: ' + c.pending_returns + ' 件（引き継ぐ対象）'];
+      for (const item of prompt.names_ignored) lines.push(_ignored_name_text(item));
+      for (const item of prompt.manual_deletes_ignored) lines.push(_ignored_manual_delete_text(item));
+      if (prompt.exclusions_failure !== null) lines.push('保存した除外台帳は検証に外れたので引き継がない。理由: ' + _failure_text(prompt.exclusions_failure) + '。除外判断ファイルから戻せる');
+      if (prompt.pending_returns_failure !== null) lines.push('保存した申請に戻した記録は検証に外れたので引き継がない。理由: ' + _failure_text(prompt.pending_returns_failure) + '。除外判断ファイルから戻せる');
+      const box = _ui_overlay_box('前回の入力内容が残っています（解析日時: ' + when + '）。引き継ぎますか？', lines);
+      _ui_overlay_button(box, 'inherit', '引き継ぐ', () => { close(); resolve('inherit'); });
+      _ui_overlay_button(box, 'no_inherit', '引き継がない', () => { close(); resolve('no_inherit'); });
+      return box;
+    }, () => resolve('closed'));
+  });
+}
+
+function show_storage_keys() {
+  _show_overlay((close) => {
+    const box = document.createElement('div');
+    box.className = 'overlay-box';
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-modal', 'true');
+    const h = document.createElement('h2');
+    h.className = 'overlay-title';
+    h.textContent = '保存したキーの一覧';
+    box.appendChild(h);
+    _fill_storage_keys(box);
+    void close;
+    return box;
+  }, () => {});
+}
+
+function _ui_storage_list_back(box) {
+  box.querySelector('.overlay-title').textContent = '保存したキーの一覧';
+  _fill_storage_keys(box);
+}
+
+function _fill_storage_keys(box) {
+  const title = box.querySelector('.overlay-title');
+  while (title.nextSibling) box.removeChild(title.nextSibling);
+  const all = read_storage(null);
+  const add_lines = (lines) => {
+    const ul = document.createElement('ul');
+    ul.className = 'overlay-lines';
+    for (const line of lines) {
+      const li = document.createElement('li');
+      li.textContent = line;
+      ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  };
+  if (all.state !== 'ok') {
+    add_lines(['ブラウザの保存を使えない']);
+  } else if (all.keys.length === 0) {
+    add_lines(['保存したキーは無い']);
+  } else {
+    const table = document.createElement('table');
+    table.className = 'storage-keys';
+    const head = document.createElement('tr');
+    for (const t of ['版', '解析日時', '記録の件数', '値の文字数', '操作']) {
+      const th = document.createElement('th');
+      th.textContent = t;
+      head.appendChild(th);
+    }
+    table.appendChild(head);
+    for (const key of all.keys) {
+      const v = read_storage(key);
+      if (v.state !== 'ok') continue;
+      const s = summarize_storage_entry(key, v.value);
+      const tr = document.createElement('tr');
+      tr.dataset.key = key;
+      const counts = s.counts === null ? '不明' : '名前と根拠 ' + s.counts.names + '・担当者指定削除 ' + s.counts.manual_deletes + '・除外台帳 ' + s.counts.exclusions + '・申請に戻した記録 ' + s.counts.pending_returns;
+      for (const t of [s.version, s.generated_at === null ? '不明' : _format_generated_at(s.generated_at), counts, String(s.length)]) {
+        const td = document.createElement('td');
+        td.textContent = t;
+        tr.appendChild(td);
+      }
+      const op = document.createElement('td');
+      if (key === _current_key) {
+        op.textContent = '今回の記録';
+      } else {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'overlay-button';
+        b.dataset.action = 'delete';
+        b.textContent = '消す';
+        b.addEventListener('click', () => _ui_confirm_delete_key(box, key));
+        op.appendChild(b);
+      }
+      tr.appendChild(op);
+      table.appendChild(tr);
+    }
+    box.appendChild(table);
+  }
+  _ui_overlay_button(box, 'close', '閉じる', () => { if (_overlay_close) _overlay_close(); });
+}
+
+function _ui_confirm_delete_key(box, key) {
+  const title = box.querySelector('.overlay-title');
+  title.textContent = 'このキーを消しますか';
+  while (title.nextSibling) box.removeChild(title.nextSibling);
+  const ul = document.createElement('ul');
+  ul.className = 'overlay-lines';
+  const li = document.createElement('li');
+  li.textContent = key;
+  ul.appendChild(li);
+  box.appendChild(ul);
+  _ui_overlay_button(box, 'confirm_delete', '消す', () => {
+    if (!_check_writable()) {
+      _ui_storage_list_back(box);
+      return;
+    }
+    try {
+      window.localStorage.removeItem(key);
+    } catch (e) {
+      notify('result', {text: key + ' を消せなかった'});
+      _ui_storage_list_back(box);
+      return;
+    }
+    let saved = false;
+    if (_record !== null) saved = write_storage(_current_key, build_storage_value(_record, _generated_at)) === 'ok';
+    notify('result', {text: saved ? key + ' を消して、今回の記録を保存した' : key + ' を消した'});
+    _ui_storage_list_back(box);
+  });
+  _ui_overlay_button(box, 'cancel_delete', 'やめる', () => _ui_storage_list_back(box));
+}
+
+function watch_other_tabs(key) {
+  if (typeof key !== 'string') throw new TypeError('key');
+  if (_storage_listener !== null) window.removeEventListener('storage', _storage_listener);
+  _storage_listener = (ev) => {
+    if (ev.key !== null && ev.key !== key) return;
+    if (_readonly) return;
+    _readonly = true;
+    const n = _discard_confirm_overlays();
+    notify('status', {key: 'changed_elsewhere', text: '別の画面で記録が変わった', action: {label: '読み直す', on_click: _reload_from_storage}});
+    if (n > 0) notify('result', {text: '別の画面で記録が変わったので、開いていた確認を確定せずに閉じた'});
+  };
+  window.addEventListener('storage', _storage_listener);
+}
+
+function _reload_from_storage() {
+  const cur = read_storage(_current_key);
+  if (cur.state === 'unavailable') {
+    notify('result', {text: 'ブラウザの保存を読めないので、読み直せない'});
+    return;
+  }
+  if (cur.state === 'missing') {
+    _record = _ui_empty_record();
+    notify('result', {text: '別の画面で今回の記録が消されていたので、空の記録で続ける'});
+  } else {
+    const p = parse_storage_value(cur.value, _generated_at);
+    _record = p.record;
+    _notify_parse_result(p);
+  }
+  _readonly = false;
+  notify('status', {key: 'changed_elsewhere', text: null, action: null});
+  _redraw_state();
 }
 
 function _refresh_export_controls() {
