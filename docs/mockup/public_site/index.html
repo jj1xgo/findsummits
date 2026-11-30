@@ -2997,8 +2997,8 @@ function render_header(texts, marks) {
   if (marks !== null && !(obj(marks) && typeof marks.unsynced === 'boolean' && pair(marks.ledger) && pair(marks.pending_returns))) throw new TypeError('marks');
   const meta = document.getElementById('meta');
   const dl = _ui_el('dl', {class: 'meta-list'});
-  // 仮: M-08。前のモックに寄せて 1 行目に基準日と地理院タイル更新日、2 行目に解析日時と findsummits の版。見出しは jj1xgo の 2026-11-30 の指示（LLD 9.2.4 は「ソフトウェアの版」）
-  const rows = [['サミットリスト基準日', texts.summitslist_date], ['地理院タイル更新日（提供元）', texts.gsi_tile_latest_date], ['解析日時', texts.generated_at], ['解析に使った findsummits', texts.software_version]];
+  // 仮: M-08。前のモックに寄せて 1 行目に基準日と地理院タイル更新日、2 行目に解析日時と findsummits の版。見出し「ソフトウェアVer.」は jj1xgo の 2026-11-30 の指示（LLD 9.2.4 は「ソフトウェアの版」）
+  const rows = [['サミットリスト基準日', texts.summitslist_date], ['地理院タイル更新日（提供元）', texts.gsi_tile_latest_date], ['解析日時', texts.generated_at], ['ソフトウェアVer.', texts.software_version]];
   for (const [h, v] of rows) dl.append(_ui_el('dt', null, h), _ui_el('dd', null, v));
   const dd = _ui_el('dd');
   if (u.note !== null) dd.textContent = u.note;
