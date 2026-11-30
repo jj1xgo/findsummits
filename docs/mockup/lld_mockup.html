@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<!-- LLD 9.1・9.2 に沿って組んだ画面のモック。正は LLD。COD で public/index.html を作るときの参考で、findsummits#198 の置き換えで役目を終える。出力の群は未実装。 -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>findsummits viewer</title>
+<link id="leaflet-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<style id="findsummits-style">
+body { margin: 0; font-family: sans-serif; font-size: 13px; }
+#app { display: flex; flex-direction: column; height: 100vh; }
+#header { display: flex; align-items: center; gap: 16px; padding: 6px 12px; border-bottom: 1px solid #ccc; flex-shrink: 0; }
+#main { display: flex; flex: 1; min-height: 0; }
+#map-wrap { position: relative; flex: 1; }
+#map { position: absolute; inset: 0; }
+.map-unavailable { margin: 0; padding: 24px; color: #c62828; font-size: 14px; }
+#map-message { position: absolute; top: 40%; left: 50%; transform: translateX(-50%); max-width: 480px; padding: 12px 16px; background: #fff; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); z-index: 1500; }
+.map-message p { margin: 4px 0; font-size: 13px; }
+#export-control { position: absolute; top: 10px; right: 10px; z-index: 1000; }
+.leaflet-top.leaflet-right { top: 44px; }
+#export-toggle { width: auto; height: 30px; padding: 0 8px; background: #fff; border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); font-size: 12px; cursor: pointer; }
+#export-list { margin-top: 4px; background: #fff; border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); padding: 6px 10px; min-width: 130px; }
+.export-row { display: flex; align-items: center; gap: 6px; }
+.export-btn { padding: 5px 10px; margin: 2px 0; font-size: 12px; cursor: pointer; border: 1px solid #ccc; background: #f5f5f5; border-radius: 2px; text-align: left; white-space: nowrap; }
+.export-btn:hover { background: #e0e0e0; }
+.lib-mark { font-size: 11px; white-space: nowrap; }
+.lib-mark[data-state="ok"] { color: #2e7d32; }
+.lib-mark[data-state="loading"] { color: #666; }
+.lib-mark[data-state="unavailable"] { color: #c62828; }
+#status-marks { display: flex; gap: 6px; }
+.status-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; white-space: nowrap; }
+#data-marks { display: flex; flex-wrap: wrap; gap: 6px; }
+#data-marks[hidden] { display: none; }
+.data-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; white-space: nowrap; }
+.site-channel { padding: 2px 8px; border-radius: 3px; border: 1px solid #ccc; background: #f5f5f5; color: #555; font-size: 12px; white-space: nowrap; }
+.site-channel[data-channel="release"] { background: #e8f5e9; border-color: #2e7d32; color: #2e7d32; }
+.site-channel[data-channel="dev"] { background: #fff3e0; border-color: #e65100; color: #e65100; }
+.site-channel[data-channel="unknown"] { background: #ffebee; border-color: #c62828; color: #c62828; }
+#toasts { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 2500; }
+.toast { display: flex; gap: 8px; align-items: center; background: #fff; border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); padding: 6px 10px; max-width: 480px; }
+#overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 3000; }
+#overlay[hidden] { display: none; }
+.overlay-box { background: #fff; border-radius: 6px; padding: 16px 20px; max-width: 560px; max-height: 80vh; overflow: auto; }
+.overlay-button { margin: 8px 8px 0 0; padding: 4px 12px; font-size: 13px; cursor: pointer; }
+.storage-keys { border-collapse: collapse; font-size: 12px; }
+.storage-keys th, .storage-keys td { border: 1px solid #ccc; padding: 2px 6px; text-align: left; }
+#meta { color: #666; font-size: 12px; }
+.meta-list { display: grid; grid-template-columns: max-content auto; row-gap: 2px; column-gap: 6px; align-items: baseline; margin: 0; }
+.meta-list dt, .meta-list dd { margin: 0; }
+.meta-update strong { color: #000; }
+#search-wrapper { position: relative; }
+#search { width: 280px; padding: 4px 8px; font-size: 12px; border: 1px solid #bbb; border-radius: 4px; }
+#search:focus { border-color: #4D7A20; outline: none; box-shadow: 0 0 0 2px rgba(77,122,32,0.15); }
+#suggest { position: absolute; top: calc(100% + 3px); left: 0; width: 360px; max-height: 240px; overflow-y: auto; background: #fff; border: 1px solid #bbb; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 2000; }
+#suggest[hidden] { display: none; }
+.suggest-item { padding: 5px 10px; font-size: 12px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+.suggest-item:hover, .suggest-item.active { background: #f0f7e6; }
+.suggest-code { font-weight: bold; color: #333; white-space: nowrap; }
+.suggest-name { color: #555; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest-elev { color: #888; font-size: 11px; white-space: nowrap; }
+.suggest-empty { padding: 5px 10px; font-size: 12px; color: #888; }
+#filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.filter-label { font-size: 12px; color: #555; white-space: nowrap; }
+#filters label { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+#filters input[type="checkbox"] { cursor: pointer; width: 13px; height: 13px; accent-color: currentColor; }
+.cat-count { color: #999; font-size: 11px; }
+.filter-cat[data-cat="add"] { color: #4D7A20; }
+.filter-cat[data-cat="band_change"] { color: #DC5D04; }
+.filter-cat[data-cat="no_change"] { color: #888; }
+.filter-cat[data-cat="delete"] { color: #C8101E; }
+.filter-cat[data-cat="review"] { color: #7B2FBE; }
+.filter-flag { color: #333; }
+.popup { min-width: 220px; }
+.popup-title { display: flex; align-items: center; gap: 4px; font-weight: bold; margin-bottom: 6px; }
+.popup-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; margin-left: 4px; color: #fff; background: #555; font-weight: normal; }
+.popup-row { margin: 3px 0; }
+.popup-label { display: inline-block; width: 96px; color: #555; vertical-align: top; }
+.popup-value { white-space: pre-wrap; }
+.popup-input { width: 130px; padding: 2px 4px; font-size: 12px; border: 1px solid #aaa; border-radius: 2px; }
+.popup-textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 3px 4px; font-size: 11px; font-family: sans-serif; border: 1px solid #aaa; border-radius: 2px; resize: vertical; box-sizing: border-box; }
+.popup-hint { font-size: 11px; color: #888; margin-top: 4px; }
+.popup-note { font-size: 11px; color: #7B2FBE; margin-top: 4px; }
+.popup-status { margin-top: 6px; padding-top: 4px; border-top: 1px solid #ddd; }
+.popup-manual-title { font-weight: bold; margin-top: 4px; }
+.popup-rationale { margin: 2px 0; padding: 3px 4px; background: #f5f5f5; font-size: 11px; white-space: pre-wrap; }
+.popup-act, .popup-reset { margin-top: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 2px; }
+.popup-jump { display: block; width: 100%; margin-top: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; border: 1px solid #4D7A20; background: #f0f7e6; border-radius: 2px; }
+.popup-jump:hover { background: #dff0c8; }
+.popup-raw { margin-top: 8px; border-top: 1px solid #ddd; padding-top: 4px; }
+.popup-raw summary { font-size: 11px; color: #888; cursor: pointer; }
+.popup-raw-row { font-size: 11px; font-family: monospace; color: #555; margin: 1px 0; }
+.popup-raw-row span { color: #333; font-weight: bold; }
+#panel-toggle { padding: 4px 12px; font-size: 13px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 3px; }
+#work-panel { box-sizing: border-box; width: 360px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #ccc; padding: 8px 12px; }
+.wp-section { margin-bottom: 12px; }
+.wp-section h2 { margin: 0 0 4px; font-size: 13px; }
+.wp-list, .wp-updates { margin: 4px 0; padding-left: 16px; }
+.wp-item { margin: 4px 0; font-size: 12px; }
+.wp-status, .wp-reason { margin-left: 6px; color: #555; }
+.wp-cond, .wp-note, .wp-file, .wp-source, .wp-count { font-size: 11px; color: #555; }
+.wp-notices { border-collapse: collapse; font-size: 11px; }
+.wp-notices th, .wp-notices td { border: 1px solid #ddd; padding: 1px 4px; }
+.wp-button, .wp-delete { margin: 2px 4px 2px 0; padding: 2px 8px; font-size: 12px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 2px; }
+</style>
+<script id="leaflet-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+</head>
+<body>
+<div id="app">
+<header id="header">
+<h1 id="title">findsummits viewer</h1>
+<div id="meta"></div>
+<div id="search-wrapper"></div>
+<div id="filters"></div>
+<div id="status-marks"></div>
+<button id="panel-toggle" type="button">作業パネル</button>
+</header>
+<div id="main">
+<div id="map-wrap">
+<div id="map"></div>
+<div id="export-control"></div>
+</div>
+<aside id="work-panel" hidden>
+<section id="notice-history-section">
+<h2>知らせの履歴</h2>
+<ol id="notice-history"></ol>
+</section>
+</aside>
+</div>
+<div id="toasts"></div>
+<input id="exclusion-file" type="file" accept=".json,application/json" hidden>
+</div>
+<div id="overlay" hidden></div>
+<script src="merged_viewer_data.js"></script>
+<script id="findsummits-calc">
+// trace: LLD-index_calc
+'use strict';
+
+// ===== 9.1.2 の定数 =====
+
+// ===== 群「起動」=====
+
+function decide_open_mode(data, protocol) {
+  if (data !== undefined) return 'working';
+  if (protocol === 'http:' || protocol === 'https:') return 'public';
+  return 'neither';
+}
+</script>
+<script id="findsummits-screen">
+// trace: LLD-index_screen
+'use strict';
+
+// ===== 9.2.1 の定数 =====
+const _public_fetch_timeout_ms = 30000;
+
+// ===== 9.2.1 の画面の状態（41。この順） =====
+let _export_lib_state = {sheetjs: null, jszip: null};
+let _export_open = false;
+let _export_busy = false;
+let _overlay_queue = [];
+let _overlay_open = false;
+let _overlay_return_focus = null;
+let _overlay_close = null;
+let _overlay_on_discard = null;
+let _batch = null;
+let _generated_at = null;
+let _current_key = null;
+let _record = null;
+let _readonly = false;
+let _storage_unreadable = false;
+let _storage_listener = null;
+let _map = null;
+let _renderers = null;
+let _base_layers = null;
+let _overlay_layers = null;
+let _tile_failure_notified = new Set();
+let _tile_check_queue = new Map();
+let _all_features = [];
+let _category_groups = null;
+let _delete_zone_groups = null;
+let _tile_queue_state = null;
+let _tile_requests = new Map();
+let _contour_record = null;
+let _benchmark_state = {z: null, tiles: new Map()};
+let _mesh_frames = null;
+let _mesh_labels = null;
+let _mesh_label_timer = null;
+let _delete_zone_scratch = null;
+let _triangle_marker_class = null;
+let _delete_zone_renderer_class = null;
+let _contour_layer_class = null;
+let _view_mode = 'working';
+let _derived = null;
+let _filter_state = {categories: {add: true, band_change: true, no_change: true, delete: true, review: true}, include_excluded: true, include_pending: true, enabled: false, unavailable: []};
+let _feature_layers = [];
+let _search_timer = null;
+let _popup_feature = null;
+
+// LLD に名前が無い補助（9.2.1 の名前の空間: `_ui_` で始める）
+function _ui_empty_record() {
+  return {names: [], manual_deletes: [], exclusions: [], exclusion_note_drafts: [], pending_returns: [], exclusions_unsynced: false};
+}
+
+// ===== 群「起動（画面の要素）」=====
+
+function start_page() {
+  const data = window.FINDSUMMITS_DATA;
+  const mode = decide_open_mode(data, location.protocol);
+  if (mode === 'working') {
+    if (_is_viewer_batch(data)) start_working(data);
+    else _show_data_unreadable();
+  } else if (mode === 'public') {
+    start_public();
+  } else {
+    _show_data_unreadable();
+  }
+}
+
+function _ui_is_object(v) {
+  return typeof v === 'object' && v !== null;
+}
+
+function _is_viewer_batch(v) {
+  if (!_ui_is_object(v)) return false;
+  if (!Array.isArray(v.features)) return false;
+  if (!_ui_is_object(v.metadata) || Array.isArray(v.metadata)) return false;
+  if (typeof v.metadata.generated_at !== 'string') return false;
+  for (const f of v.features) {
+    if (!_ui_is_object(f) || !_ui_is_object(f.geometry)) return false;
+  }
+  try {
+    copy_features(v);
+  } catch (e) {
+    if (e instanceof TypeError) return false;
+    throw e;
+  }
+  return true;
+}
+
+function _show_data_unreadable() {
+  const map = document.getElementById('map');
+  const p = document.createElement('p');
+  p.className = 'map-unavailable';
+  p.textContent = 'データファイルを読み込めません。merged_viewer.html と同じディレクトリに merged_viewer_data.js を置いてください。';
+  map.replaceChildren(p);
+  show_search('unavailable');
+  apply_filters({kind: 'setup', leaflet: 'unavailable', public_files: null});
+  document.getElementById('panel-toggle').disabled = true;
+}
+
+function check_libraries(names) {
+  const allowed = ['leaflet', 'sheetjs', 'jszip'];
+  if (!Array.isArray(names)) throw new TypeError('names');
+  const seen = new Set();
+  for (const n of names) {
+    if (!allowed.includes(n) || seen.has(n)) throw new TypeError('names');
+    seen.add(n);
+  }
+  const out = {};
+  for (const n of names) {
+    if (n === 'leaflet') {
+      let ok = false;
+      if (typeof L === 'object' && L !== null) {
+        const link = document.getElementById('leaflet-css');
+        try {
+          ok = link !== null && link.sheet !== null && link.sheet.cssRules.length > 0;
+        } catch (e) {
+          ok = false;
+        }
+      }
+      out.leaflet = ok ? 'ok' : 'unavailable';
+    } else {
+      const s = _export_lib_state[n];
+      if (s === null || s === 'error') out[n] = 'unavailable';
+      else if (s === 'loading') out[n] = 'loading';
+      else if (n === 'sheetjs') out[n] = (typeof XLSX === 'object' && XLSX !== null) ? 'ok' : 'unavailable';
+      else out[n] = (typeof JSZip === 'function') ? 'ok' : 'unavailable';
+    }
+  }
+  return out;
+}
+
+async function start_working(data) {
+  // 1. 状態を入れる
+  _batch = data;
+  _generated_at = data.metadata.generated_at;
+  _current_key = storage_key(_generated_at);
+  _record = _ui_empty_record();
+  _view_mode = 'working';
+  // 2・3
+  watch_other_tabs(_current_key);
+  add_export_libraries();
+  // 4. 記録を決める
+  let record = null;
+  let write = false;
+  let unreadable = false;
+  let p = null;
+  let ir = null;
+  const mark_unreadable = () => {
+    record = _ui_empty_record();
+    _storage_unreadable = true;
+    write = false;
+    unreadable = true;
+    notify('status', {key: 'unsaved', text: '未保存', action: null});
+  };
+  const cur = read_storage(_current_key);
+  if (cur.state === 'unavailable') {
+    mark_unreadable();
+  } else if (cur.state === 'ok') {
+    p = parse_storage_value(cur.value, _generated_at);
+    record = p.record;
+    write = false;
+  } else {
+    const keys = read_storage(null);
+    if (keys.state !== 'ok') {
+      mark_unreadable();
+    } else {
+      const src = select_inherit_source(keys.keys, _generated_at);
+      let parsed = null;
+      let skip_prompt = false;
+      if (src.current_exists) {
+        skip_prompt = true;
+        const again = read_storage(_current_key);
+        if (again.state === 'ok') {
+          p = parse_storage_value(again.value, _generated_at);
+          record = p.record;
+          write = false;
+        } else if (again.state === 'unavailable') {
+          mark_unreadable();
+        } else {
+          record = _ui_empty_record();
+          write = false;
+        }
+      } else if (src.key !== null) {
+        const v = read_storage(src.key);
+        if (v.state === 'ok') parsed = parse_storage_value(v.value, src.generated_at);
+        else if (v.state === 'unavailable') {
+          mark_unreadable();
+          skip_prompt = true;
+        }
+      }
+      if (!skip_prompt) {
+        const prompt = decide_inherit_prompt(parsed);
+        if (prompt.kind === 'none') {
+          record = _ui_empty_record();
+          write = true;
+        } else {
+          const answer = await confirm_inherit(src.generated_at, prompt);
+          if (answer === 'inherit') {
+            ir = inherit_records(parsed.record, _batch);
+            record = ir.record;
+            write = true;
+          } else if (answer === 'no_inherit') {
+            record = _ui_empty_record();
+            write = true;
+          } else {
+            record = _ui_empty_record();
+            write = false;
+          }
+        }
+      }
+    }
+  }
+  // 5
+  _record = record;
+  if (write) write_storage(_current_key, build_storage_value(_record, _generated_at));
+  // 6. 描く
+  const leaflet = check_libraries(['leaflet']).leaflet;
+  init_map(leaflet, 'working');
+  render_export_controls(check_libraries(['sheetjs', 'jszip']));
+  show_search(leaflet);
+  apply_filters({kind: 'setup', leaflet, public_files: null});
+  _redraw_state();
+  // 8. 知らせる
+  if (unreadable) {
+    notify('result', {text: 'ブラウザの保存を読めないので、このページでは閉じるまで保存しない。除外判断ファイルと申請書・申請エビデンスは出せる'});
+  }
+  if (p !== null) _notify_parse_result(p);
+  if (ir !== null) _ui_notify_inherit_result(ir);
+  _ui_notify_derived_notices();
+}
+
+function add_export_libraries() {
+  // 仮: 出力の群は後回し（設計）。LLD の 2（SheetJS・JSZip を CDN から足す）の代わりに、読めなかったことにする。
+  if (_export_lib_state.sheetjs !== null) return;
+  _export_lib_state.sheetjs = 'error';
+  _export_lib_state.jszip = 'error';
+  _refresh_export_controls();
+}
+
+function _refresh_export_controls() {
+  const ctl = document.getElementById('export-control');
+  if (ctl.firstChild !== null) render_export_controls(check_libraries(['sheetjs', 'jszip']));
+  const busy = ctl.dataset.busy;
+  if (busy === 'application' || busy === 'evidence') {
+    const btn = document.getElementById('export-' + busy);
+    if (btn !== null) {
+      btn.disabled = true;
+      btn.textContent = '作成中';
+    }
+  }
+}
+</script>
+<script id="findsummits-start">
+start_page();
+</script>
+</body>
+</html>
