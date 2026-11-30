@@ -11,11 +11,11 @@ window.FINDSUMMITS_DATA = {
   "updatelist_file": "SOTA_update_list.xlsx",
   "updatelist_updates": [
    {
-    "year": "2025",
+    "year": 2025,
     "update": "2025-12-01"
    },
    {
-    "year": "2026",
+    "year": 2026,
     "update": "2026-10-15"
    }
   ],

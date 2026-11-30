@@ -1625,6 +1625,102 @@ function tile_queue(queue, needed, finished) {
   return {queue: {active, waiting}, start, cancel, dropped};
 }
 
+// ===== 群「画面」=====
+
+const _unknown_text = '不明';
+const _updatelist_none_text = '登録変更リストの記録なし';
+const _utc_suffix = ' (UTC)';
+const _date_re = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const _utc_datetime_re = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+const _search_limit = 10;
+const _search_lat_range = [20, 46];
+const _search_lon_range = [122, 154];
+const _latlon_query_re = /^([+-]?[0-9]+\.?[0-9]*)(?:\s*,\s*|\s+)([+-]?[0-9]+\.?[0-9]*)$/;
+
+function _format_generated_at(value) {
+  if (typeof value !== 'string' || value === '') return _unknown_text;
+  if (_utc_datetime_re.test(value)) return value.slice(0, 10) + ' ' + value.slice(11, 19) + _utc_suffix;
+  return value;
+}
+
+function format_metadata(metadata) {
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) throw new TypeError('metadata');
+  const s = metadata.summitslist_date;
+  const g = metadata.gsi_tile_latest_date;
+  const v = metadata.software_version;
+  const u = metadata.updatelist_updates;
+  let updatelist;
+  if (!Array.isArray(u)) {
+    updatelist = {items: [], note: _updatelist_none_text};
+  } else {
+    updatelist = {items: u.map((e) => {
+      const obj = typeof e === 'object' && e !== null;
+      return {
+        year: obj && Number.isInteger(e.year) ? String(e.year) : _unknown_text,
+        update: obj && typeof e.update === 'string' && _date_re.test(e.update) ? e.update : _unknown_text,
+      };
+    }), note: null};
+  }
+  return {
+    summitslist_date: typeof s !== 'string' || s === '' ? _unknown_text : _date_re.test(s) ? s + _utc_suffix : s,
+    gsi_tile_latest_date: typeof g !== 'string' || g === '' ? _unknown_text : _utc_datetime_re.test(g) ? g.slice(0, 10) + _utc_suffix : g,
+    generated_at: _format_generated_at(metadata.generated_at),
+    software_version: typeof v !== 'string' || v === '' || v === 'unknown' ? _unknown_text : v,
+    updatelist,
+  };
+}
+
+function match_search(query, features) {
+  if (typeof query !== 'string') throw new TypeError('query');
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object') throw new TypeError('features');
+  const map = {'＋': '+', '－': '-', '．': '.', '，': ',', '　': ' '};
+  let half = '';
+  for (const ch of query) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0xff10 && cp <= 0xff19) half += String.fromCharCode(cp - 0xff10 + 0x30);
+    else half += Object.prototype.hasOwnProperty.call(map, ch) ? map[ch] : ch;
+  }
+  const t = half.trim();
+  if (t === '') return {kind: 'empty'};
+  const m = t.match(_latlon_query_re);
+  if (m) {
+    const lat = Number(m[1]);
+    const lon = Number(m[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      const inside = lat >= _search_lat_range[0] && lat <= _search_lat_range[1] && lon >= _search_lon_range[0] && lon <= _search_lon_range[1];
+      return {kind: 'latlon', lat, lon, inside};
+    }
+  }
+  const q = query.trim().toLowerCase();
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const peak_codes = new Set(features.filter((f) => f.properties.feature_type === 'peak' && typeof f.properties.summit_code === 'string' && f.properties.summit_code !== '').map((f) => f.properties.summit_code));
+  const head = [];
+  const rest = [];
+  features.forEach((f, i) => {
+    const p = f.properties;
+    if (p.feature_type !== 'peak' && p.feature_type !== 'summit') return;
+    if (p.feature_type === 'summit' && typeof p.summit_code === 'string' && p.summit_code !== '' && peak_codes.has(p.summit_code)) return;
+    const vals = [str(p.summit_code), str(p.summit_name_jp), str(p.summit_name)].map((x) => x.toLowerCase());
+    if (!vals.some((x) => x.includes(q))) return;
+    (vals.some((x) => x.startsWith(q)) ? head : rest).push(i);
+  });
+  const cmp = (a, b) => {
+    const pa = features[a].properties;
+    const pb = features[b].properties;
+    for (const k of ['summit_code', 'summit_name_jp', 'summit_name']) {
+      const x = str(pa[k]);
+      const y = str(pb[k]);
+      if (x === y) continue;
+      if (x === '') return 1;
+      if (y === '') return -1;
+      return compare_code_points(x, y);
+    }
+    return a - b;
+  };
+  return {kind: 'text', indices: head.sort(cmp).concat(rest.sort(cmp)).slice(0, _search_limit)};
+}
+
 // ===== 群「3.9 と同じ決まり」=====
 
 const _mesh_code_re = /^[0-9]{4}$/;
@@ -2070,11 +2166,12 @@ function confirm_inherit(source_generated_at, prompt) {
   if (_readonly) return Promise.resolve('closed');
   return new Promise((resolve) => {
     const when = _format_generated_at(source_generated_at);
-    _show_overlay((close) => {
+    _show_overlay((parent, close) => {
       if (prompt.kind === 'broken') {
         const box = _ui_overlay_box('前回の入力内容を引き継げません（解析日時: ' + when + '）', ['前回の世代の値が壊れていて引き継げない。今回は空の記録で始める。前回の値は消さない']);
         _ui_overlay_button(box, 'close', '閉じる', () => { close(); resolve('no_inherit'); });
-        return box;
+        parent.appendChild(box);
+        return;
       }
       const c = prompt.counts;
       const lines = ['名前と根拠: ' + c.names + ' 件', '担当者指定削除: ' + c.manual_deletes + ' 件（判断は選び直す）', '除外台帳: ' + c.exclusions + ' 件（引き継ぐ対象）', '申請に戻した記録: ' + c.pending_returns + ' 件（引き継ぐ対象）'];
@@ -2085,13 +2182,13 @@ function confirm_inherit(source_generated_at, prompt) {
       const box = _ui_overlay_box('前回の入力内容が残っています（解析日時: ' + when + '）。引き継ぎますか？', lines);
       _ui_overlay_button(box, 'inherit', '引き継ぐ', () => { close(); resolve('inherit'); });
       _ui_overlay_button(box, 'no_inherit', '引き継がない', () => { close(); resolve('no_inherit'); });
-      return box;
+      parent.appendChild(box);
     }, () => resolve('closed'));
   });
 }
 
 function show_storage_keys() {
-  _show_overlay((close) => {
+  _show_overlay((parent) => {
     const box = document.createElement('div');
     box.className = 'overlay-box';
     box.setAttribute('role', 'alertdialog');
@@ -2100,9 +2197,8 @@ function show_storage_keys() {
     h.className = 'overlay-title';
     h.textContent = '保存したキーの一覧';
     box.appendChild(h);
+    parent.appendChild(box);
     _fill_storage_keys(box);
-    void close;
-    return box;
   }, () => {});
 }
 
@@ -2770,6 +2866,865 @@ async function fetch_tile(url, layer, signal) {
   } catch (e) {
     return signal.aborted ? {kind: 'cancelled'} : {kind: 'failed'};
   }
+}
+
+// ===== 群「画面（画面の要素）」=====
+
+const _ui_category_names = {add: '追加', band_change: '変更あり', no_change: '変更なし', delete: '削除', review: '要確認'};
+
+function _ui_el(tag, attrs, text) {
+  const e = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function _ui_is_count(v) {
+  return Number.isInteger(v) && v >= 0;
+}
+
+function render_header(texts, marks) {
+  const obj = (v) => v !== null && typeof v === 'object';
+  if (!obj(texts)) throw new TypeError('texts');
+  for (const k of ['summitslist_date', 'gsi_tile_latest_date', 'generated_at', 'software_version']) if (typeof texts[k] !== 'string') throw new TypeError('texts.' + k);
+  const u = texts.updatelist;
+  if (!obj(u) || !Array.isArray(u.items) || !u.items.every((x) => obj(x) && typeof x.year === 'string' && typeof x.update === 'string') || !(u.note === null || typeof u.note === 'string')) throw new TypeError('texts.updatelist');
+  const pair = (p) => obj(p) && _ui_is_count(p.applied) && _ui_is_count(p.not_applied);
+  if (marks !== null && !(obj(marks) && typeof marks.unsynced === 'boolean' && pair(marks.ledger) && pair(marks.pending_returns))) throw new TypeError('marks');
+  const meta = document.getElementById('meta');
+  const dl = _ui_el('dl', {class: 'meta-list'});
+  const rows = [['サミットリスト基準日', texts.summitslist_date], ['地理院タイル更新日（提供元）', texts.gsi_tile_latest_date], ['解析日時', texts.generated_at], ['ソフトウェアの版', texts.software_version]];
+  for (const [h, v] of rows) dl.append(_ui_el('dt', null, h), _ui_el('dd', null, v));
+  const dd = _ui_el('dd');
+  if (u.note !== null) dd.textContent = u.note;
+  else if (u.items.length === 0) dd.textContent = '年の表なし';
+  else {
+    for (const it of u.items) {
+      const d = _ui_el('div', {class: 'meta-update'}, it.year + ': ');
+      d.appendChild(_ui_el('strong', null, it.update));
+      dd.appendChild(d);
+    }
+  }
+  dl.append(_ui_el('dt', null, '登録変更リスト'), dd);
+  meta.replaceChildren(dl);
+  if (marks === null) return;
+  const toggle = document.getElementById('panel-toggle');
+  toggle.setAttribute('aria-controls', 'work-panel');
+  if (!toggle.hasAttribute('aria-expanded')) toggle.setAttribute('aria-expanded', 'false');
+  if (toggle.dataset.bound !== '1') {
+    toggle.dataset.bound = '1';
+    toggle.addEventListener('click', () => open_work_panel());
+  }
+  notify('status', {key: 'unsynced', text: marks.unsynced ? '判断ファイルに未反映' : null, action: null});
+  const mark = (key, p, label) => {
+    if (p.applied + p.not_applied === 0) notify('status', {key, text: null, action: null});
+    else notify('status', {key, text: label + ' 適用中 ' + p.applied + '・未適用 ' + p.not_applied, action: {label: '一覧', on_click: _show_work_panel}});
+  };
+  mark('ledger', marks.ledger, '除外台帳');
+  mark('pending_returns', marks.pending_returns, '申請に戻した記録');
+}
+
+function _show_work_panel() {
+  if (document.getElementById('work-panel').hidden) open_work_panel();
+}
+
+function _close_suggest() {
+  if (_search_timer !== null) {
+    clearTimeout(_search_timer);
+    _search_timer = null;
+  }
+  const s = document.getElementById('suggest');
+  if (s) {
+    s.replaceChildren();
+    s.hidden = true;
+  }
+}
+
+function _run_search() {
+  _search_timer = null;
+  const input = document.getElementById('search');
+  if (!input) return undefined;
+  const r = match_search(input.value, _all_features);
+  const sug = document.getElementById('suggest');
+  if (r.kind === 'empty' || r.kind === 'latlon') {
+    _close_suggest();
+    return r;
+  }
+  sug.replaceChildren();
+  if (r.indices.length === 0) sug.appendChild(_ui_el('div', {class: 'suggest-empty'}, '該当するサミットがありません'));
+  for (const i of r.indices) {
+    const p = _all_features[i].properties;
+    const item = _ui_el('div', {'class': 'suggest-item', 'role': 'option', 'data-index': String(i)});
+    const name = [p.summit_name_jp, p.summit_name].filter((x) => typeof x === 'string' && x !== '').join(' / ');
+    const elev = p.feature_type === 'peak' ? p.peak_elev : p.sota_alt_m;
+    item.append(_ui_el('span', {class: 'suggest-code'}, typeof p.summit_code === 'string' ? p.summit_code : ''),
+      _ui_el('span', {class: 'suggest-name'}, name),
+      _ui_el('span', {class: 'suggest-elev'}, elev === undefined || elev === null ? '' : elev + 'm'));
+    item.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      _ui_confirm_feature(i);
+    });
+    sug.appendChild(item);
+  }
+  sug.hidden = false;
+  return r;
+}
+
+function _ui_confirm_feature(i) {
+  if (_map === null) return;
+  const f = _all_features[i];
+  const p = f.properties;
+  document.getElementById('search').value = p.summit_name_jp || p.summit_name || p.summit_code || '';
+  _close_suggest();
+  apply_filters({kind: 'reveal', index: i});
+  _map.setView([f.geometry.coordinates[1], f.geometry.coordinates[0]], Math.max(_map.getZoom(), 14), {animate: false});
+  const fl = _feature_layers.find((x) => x.index === i);
+  if (fl) fl.layer.openPopup();
+}
+
+function show_search(leaflet) {
+  if (!['loading', 'ok', 'unavailable'].includes(leaflet)) throw new TypeError('leaflet');
+  const wrap = document.getElementById('search-wrapper');
+  const input = _ui_el('input', {id: 'search', type: 'search', autocomplete: 'off', placeholder: 'コード / 山岳名 / 緯度,経度'});
+  const sug = _ui_el('div', {id: 'suggest', role: 'listbox'});
+  sug.hidden = true;
+  wrap.replaceChildren(input, sug);
+  if (leaflet !== 'ok') {
+    input.disabled = true;
+    return;
+  }
+  input.addEventListener('input', () => {
+    _close_suggest();
+    _search_timer = setTimeout(_run_search, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    const items = Array.from(document.querySelectorAll('#suggest .suggest-item'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (items.length === 0) return;
+      e.preventDefault();
+      const cur = items.findIndex((x) => x.classList.contains('active'));
+      let next;
+      if (cur < 0) next = 0;
+      else next = e.key === 'ArrowDown' ? Math.min(cur + 1, items.length - 1) : Math.max(cur - 1, 0);
+      if (cur >= 0) {
+        items[cur].classList.remove('active');
+        items[cur].removeAttribute('aria-selected');
+      }
+      items[next].classList.add('active');
+      items[next].setAttribute('aria-selected', 'true');
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      let r;
+      if (_search_timer !== null) {
+        clearTimeout(_search_timer);
+        r = _run_search();
+      } else {
+        r = match_search(input.value, _all_features);
+      }
+      if (r === undefined) return;
+      if (r.kind === 'latlon') {
+        if (_map === null) return;
+        if (r.inside) {
+          _close_suggest();
+          _map.setView([r.lat, r.lon], 14, {animate: false});
+        } else {
+          notify('result', {text: '緯度経度が範囲の外です（緯度 20〜46・経度 122〜154）'});
+        }
+        return;
+      }
+      const now = Array.from(document.querySelectorAll('#suggest .suggest-item'));
+      if (now.length === 0) return;
+      const active = now.find((x) => x.classList.contains('active')) || now[0];
+      _ui_confirm_feature(Number(active.dataset.index));
+    } else if (e.key === 'Escape') {
+      _close_suggest();
+    }
+  });
+  if (document.documentElement.dataset.suggestBound !== '1') {
+    document.documentElement.dataset.suggestBound = '1';
+    document.addEventListener('mousedown', (e) => {
+      const w = document.getElementById('search-wrapper');
+      if (w && !w.contains(e.target)) _close_suggest();
+    });
+  }
+}
+
+function _ui_is_excluded(p) {
+  return p.application_exclusion === 'manual' || p.application_exclusion === 'parent_add';
+}
+
+function _ui_is_pending_out(p) {
+  return p.pending_match === 'same' && p.pending_return === false;
+}
+
+function apply_filters(change) {
+  const kinds = ['setup', 'toggle', 'reveal', 'apply'];
+  if (change === null || typeof change !== 'object' || !kinds.includes(change.kind)) throw new TypeError('change');
+  if (change.kind === 'setup') {
+    const pf = change.public_files;
+    const combined_ok = pf !== null && typeof pf === 'object' && ['complete', 'partial', 'none'].includes(pf.overall) && Array.isArray(pf.missing) && pf.missing.every((m) => m !== null && typeof m === 'object' && typeof m.name === 'string');
+    if (!['loading', 'ok', 'unavailable'].includes(change.leaflet) || !(pf === null || pf === 'pending' || combined_ok)) throw new TypeError('change.setup');
+  } else if (change.kind === 'toggle') {
+    if (![..._ui_category_order, 'excluded', 'pending'].includes(change.target) || typeof change.on !== 'boolean') throw new TypeError('change.toggle');
+  } else if (change.kind === 'reveal') {
+    if (!Number.isInteger(change.index) || change.index < 0 || change.index >= _all_features.length) throw new TypeError('change.reveal');
+  }
+  const st = _filter_state;
+  if (change.kind === 'setup') {
+    const pf = change.public_files;
+    st.enabled = change.leaflet === 'ok' && (pf === null || (pf !== 'pending' && pf.overall !== 'none'));
+    st.unavailable = pf !== null && pf !== 'pending' && pf.overall === 'partial' ? pf.missing.map((m) => m.name) : [];
+    for (const c of st.unavailable) st.categories[c] = false;
+    const box = document.getElementById('filters');
+    box.replaceChildren(_ui_el('span', {class: 'filter-label'}, '表示:'));
+    for (const c of _ui_category_order) {
+      const label = _ui_el('label', {'class': 'filter-cat', 'data-cat': c});
+      const cb = _ui_el('input', {'type': 'checkbox', 'data-cat': c});
+      cb.disabled = !st.enabled || st.unavailable.includes(c);
+      cb.addEventListener('change', () => apply_filters({kind: 'toggle', target: c, on: cb.checked}));
+      const count = _ui_el('span', {class: 'cat-count'});
+      if (st.unavailable.includes(c)) count.textContent = 'データなし';
+      label.append(cb, _ui_el('span', {class: 'filter-name'}, _ui_category_names[c]), count);
+      box.appendChild(label);
+    }
+    for (const [flag, name] of [['excluded', '除外を含む'], ['pending', '申請済みを含む']]) {
+      const label = _ui_el('label', {'class': 'filter-flag', 'data-flag': flag});
+      const cb = _ui_el('input', {'type': 'checkbox', 'data-flag': flag});
+      cb.disabled = !st.enabled;
+      cb.addEventListener('change', () => apply_filters({kind: 'toggle', target: flag, on: cb.checked}));
+      label.append(cb, _ui_el('span', {class: 'filter-name'}, name));
+      box.appendChild(label);
+    }
+    const search = document.getElementById('search');
+    if (search) search.disabled = !st.enabled;
+  } else if (change.kind === 'toggle') {
+    if (!st.enabled || st.unavailable.includes(change.target)) return;
+    if (change.target === 'excluded') st.include_excluded = change.on;
+    else if (change.target === 'pending') st.include_pending = change.on;
+    else st.categories[change.target] = change.on;
+  } else if (change.kind === 'reveal') {
+    if (!st.enabled) return;
+    const p = _all_features[change.index].properties;
+    if (_ui_category_order.includes(p.category) && !st.unavailable.includes(p.category)) st.categories[p.category] = true;
+    if (_ui_is_excluded(p)) st.include_excluded = true;
+    if (_ui_is_pending_out(p)) st.include_pending = true;
+  }
+  // apply
+  const box = document.getElementById('filters');
+  const has_controls = box.querySelector('input') !== null;
+  if (has_controls) {
+    for (const cb of box.querySelectorAll('input[data-cat]')) cb.checked = st.categories[cb.dataset.cat];
+    box.querySelector('input[data-flag="excluded"]').checked = st.include_excluded;
+    box.querySelector('input[data-flag="pending"]').checked = st.include_pending;
+  }
+  if (_map !== null) {
+    for (const c of _ui_category_order) {
+      const on = st.categories[c];
+      if (on) {
+        if (!_map.hasLayer(_category_groups[c])) _category_groups[c].addTo(_map);
+        if (!_overlay_layers.delete_zone.hasLayer(_delete_zone_groups[c])) _overlay_layers.delete_zone.addLayer(_delete_zone_groups[c]);
+      } else {
+        _map.removeLayer(_category_groups[c]);
+        _overlay_layers.delete_zone.removeLayer(_delete_zone_groups[c]);
+      }
+    }
+    for (const fl of _feature_layers) {
+      const p = _all_features[fl.index].properties;
+      const group = (fl.group === 'category' ? _category_groups : _delete_zone_groups)[p.category];
+      if (!group) continue;
+      const hide = (!st.include_excluded && _ui_is_excluded(p)) || (!st.include_pending && _ui_is_pending_out(p));
+      if (hide) group.removeLayer(fl.layer);
+      else if (!group.hasLayer(fl.layer)) {
+        if (typeof fl.layer.setRadius === 'function') fl.layer.setRadius(marker_radius(_map.getZoom()));
+        group.addLayer(fl.layer);
+      }
+    }
+  }
+  if (!has_controls) return;
+  const counts = {add: 0, band_change: 0, no_change: 0, delete: 0, review: 0};
+  const peak_codes = new Set(_all_features.filter((f) => f.properties.feature_type === 'peak' && typeof f.properties.summit_code === 'string' && f.properties.summit_code !== '').map((f) => f.properties.summit_code));
+  for (const f of _all_features) {
+    const p = f.properties;
+    if (p.feature_type !== 'peak' && p.feature_type !== 'summit') continue;
+    if (p.feature_type === 'summit' && typeof p.summit_code === 'string' && p.summit_code !== '' && peak_codes.has(p.summit_code)) continue;
+    if (Object.prototype.hasOwnProperty.call(counts, p.category)) counts[p.category]++;
+  }
+  for (const label of box.querySelectorAll('label.filter-cat')) {
+    const c = label.dataset.cat;
+    label.querySelector('.cat-count').textContent = st.unavailable.includes(c) ? 'データなし' : '（' + counts[c] + '）';
+  }
+}
+
+function render_export_controls(state) {
+  const libs = ['loading', 'ok', 'unavailable'];
+  if (state === null || typeof state !== 'object' || !libs.includes(state.sheetjs) || !libs.includes(state.jszip)) throw new TypeError('state');
+  const ctl = document.getElementById('export-control');
+  const active = document.activeElement;
+  const focus_id = active && ctl.contains(active) && active.id ? active.id : null;
+  const mark_state = state.sheetjs === 'unavailable' || state.jszip === 'unavailable' ? 'unavailable' : state.sheetjs === 'loading' || state.jszip === 'loading' ? 'loading' : 'ok';
+  const text = {loading: '読み込み中', ok: '使える', unavailable: '使えない'};
+  const toggle = _ui_el('button', {'id': 'export-toggle', 'type': 'button', 'aria-expanded': String(_export_open), 'aria-controls': 'export-list'}, 'エクスポート');
+  const list = _ui_el('div', {id: 'export-list'});
+  list.hidden = !_export_open;
+  for (const [id, label, kind] of [['export-application', '申請書', 'application'], ['export-evidence', '申請エビデンス', 'evidence']]) {
+    const row = _ui_el('div', {class: 'export-row'});
+    const btn = _ui_el('button', {id, type: 'button', class: 'export-btn'}, label);
+    btn.addEventListener('click', () => run_export(kind));
+    const mark = _ui_el('span', {'class': 'lib-mark', 'data-state': mark_state, 'title': 'SheetJS: ' + text[state.sheetjs] + '、JSZip: ' + text[state.jszip]}, text[mark_state]);
+    row.append(btn, mark);
+    list.appendChild(row);
+  }
+  toggle.addEventListener('click', () => {
+    _export_open = !_export_open;
+    toggle.setAttribute('aria-expanded', String(_export_open));
+    list.hidden = !_export_open;
+  });
+  ctl.replaceChildren(toggle, list);
+  if (focus_id !== null) {
+    const f = document.getElementById(focus_id);
+    if (f) f.focus();
+  }
+}
+
+const _ui_category_colors = {add: '#4D7A20', band_change: '#DC5D04', no_change: '#888', delete: '#C8101E', review: '#7B2FBE'};
+const _ui_review_reason_text = {multiple_summits_in_az: 'AZ の中に複数のサミットがある', ambiguous_parent: '主ピークが決まらない', unmatched: 'どのピークのゾーンにも含まれない'};
+
+function _ui_val(p, key, fmt) {
+  if (!Object.prototype.hasOwnProperty.call(p, key) || p[key] === undefined) return '−';
+  const v = p[key];
+  if (v === null) return '未定義';
+  if (fmt === 'm') return typeof v === 'number' ? v + 'm' : '−';
+  if (fmt === 'pt') return typeof v === 'number' ? v + 'pt' : '−';
+  if (typeof v === 'string') return v === '' ? '−' : v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  return '−';
+}
+
+function _ui_coord(f, i) {
+  const g = f.geometry;
+  if (!g || g.type !== 'Point' || !Array.isArray(g.coordinates) || !Number.isFinite(g.coordinates[i])) return '−';
+  return g.coordinates[i].toFixed(5);
+}
+
+function _ui_row(box, label, value) {
+  const row = _ui_el('div', {class: 'popup-row'});
+  row.append(_ui_el('span', {class: 'popup-label'}, label), _ui_el('span', {class: 'popup-value'}, value));
+  box.appendChild(row);
+  return row;
+}
+
+function _ui_note(box, text) {
+  box.appendChild(_ui_el('div', {class: 'popup-note'}, text));
+}
+
+function _ui_partner(from, type) {
+  const p = from.properties;
+  const code = typeof p.summit_code === 'string' ? p.summit_code : '';
+  const group = typeof p.review_group_id === 'string' ? p.review_group_id : '';
+  if (code === '' && group === '') return -1;
+  return _all_features.findIndex((f) => f.properties.feature_type === type &&
+    (code !== '' ? f.properties.summit_code === code : f.properties.review_group_id === group));
+}
+
+function _ui_group_codes(group, reason) {
+  return _all_features.filter((f) => f.properties.feature_type === 'summit' && f.properties.review_group_id === group && (reason === null || f.properties.review_reason === reason)).map((f) => f.properties.summit_code);
+}
+
+function _ui_parent_pending_delete(index) {
+  const p = _all_features[index].properties;
+  if (!_is_normal_delete_point(p) || p.application_exclusion !== '' || _ui_is_pending_out(p)) return null;
+  const parent = _all_features.findIndex((f) => {
+    const q = f.properties;
+    return q.feature_type === 'peak' && q.category === 'add' && q.summit_code !== '' && q.summit_code === p.dominant_peak_code &&
+      q.pending_match === 'same' && q.pending_return === false && q.application_exclusion === '';
+  });
+  return parent < 0 ? null : {parent_index: parent};
+}
+
+function _ui_last_same_applied_on(p) {
+  const apps = Array.isArray(p.pending_applications) ? p.pending_applications.filter((a) => a !== null && typeof a === 'object' && a.match === 'same') : [];
+  const last = apps[apps.length - 1];
+  return last && typeof last.applied_on === 'string' ? last.applied_on : '−';
+}
+
+function _ui_edit(index, op, focus, field, original) {
+  if (!_check_writable()) {
+    if (field) field.value = original;
+    return;
+  }
+  _commit_record(apply_edit(_record, op), focus);
+}
+
+function build_popup(feature, mode) {
+  if (feature === null || typeof feature !== 'object' || feature.properties === null || typeof feature.properties !== 'object' || (mode !== 'working' && mode !== 'public')) throw new TypeError('build_popup');
+  const index = _all_features.indexOf(feature);
+  if (index < 0) throw new TypeError('feature');
+  const p = feature.properties;
+  const t = p.feature_type;
+  const held_peak = t === 'peak' && p.match_status === 'ambiguous';
+  const box = _ui_el('div', {class: 'popup'});
+  // 3. 題
+  const title = _ui_el('div', {class: 'popup-title'});
+  if (t === 'peak' || t === 'key_col' || t === 'summit') {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    const shape = document.createElementNS(ns, t === 'summit' ? 'circle' : 'polygon');
+    if (t === 'summit') {
+      shape.setAttribute('cx', '6');
+      shape.setAttribute('cy', '6');
+      shape.setAttribute('r', '5');
+    } else {
+      shape.setAttribute('points', t === 'peak' ? '6,1 11,11 1,11' : '1,1 11,1 6,11');
+    }
+    shape.setAttribute('fill', band_color(p));
+    shape.setAttribute('stroke', '#333');
+    shape.setAttribute('stroke-width', '1');
+    svg.appendChild(shape);
+    title.appendChild(svg);
+  }
+  let name;
+  if (held_peak) name = '要確認ピーク';
+  else if (t === 'peak' || t === 'summit') name = typeof p.summit_code === 'string' && p.summit_code !== '' ? p.summit_code : '要確認ピーク';
+  else if (t === 'key_col') name = 'Keyコル';
+  else if (t === 'peak_col_link') name = 'ピークとKeyコルの線';
+  else if (t === 'coord_diff') name = '座標差の線';
+  else name = '−';
+  title.appendChild(_ui_el('span', {class: 'popup-name'}, name));
+  const badge = _ui_el('span', {'class': 'popup-badge', 'data-cat': String(p.category)}, _ui_category_names[p.category] || String(p.category));
+  if (_ui_category_colors[p.category]) badge.style.background = _ui_category_colors[p.category];
+  title.appendChild(badge);
+  box.appendChild(title);
+  // 4. 行
+  if (held_peak) {
+    _ui_row(box, '緯度', _ui_coord(feature, 1));
+    _ui_row(box, '経度', _ui_coord(feature, 0));
+    _ui_note(box, '申請保留中（要確認）');
+    const in_az = _ui_group_codes(p.review_group_id, 'multiple_summits_in_az');
+    const out_az = _ui_group_codes(p.review_group_id, 'ambiguous_parent');
+    _ui_row(box, 'AZ の中のコード', in_az.length ? in_az.join('、') : 'なし');
+    _ui_row(box, 'AZ の外の保留コード', out_az.length ? out_az.join('、') : 'なし');
+  } else if (t === 'peak') {
+    _ui_row(box, 'コード', _ui_val(p, 'summit_code'));
+    _ui_row(box, '緯度', _ui_coord(feature, 1));
+    _ui_row(box, '経度', _ui_coord(feature, 0));
+    _ui_row(box, '標高', _ui_val(p, 'peak_elev', 'm'));
+    _ui_row(box, 'ポイント', _ui_val(p, 'points', 'pt'));
+    _ui_row(box, 'プロミネンス', _ui_val(p, 'prominence', 'm'));
+    const kc = _ui_partner(feature, 'key_col');
+    _ui_row(box, 'Keyコル標高', kc < 0 ? '海面（0m）' : _ui_val(_all_features[kc].properties, 'col_elev', 'm'));
+    if (!(mode === 'working' && p.category === 'add')) {
+      _ui_row(box, '山岳名JP', _ui_val(p, 'summit_name_jp'));
+      _ui_row(box, '山岳名EN', _ui_val(p, 'summit_name'));
+      if (mode === 'public') _ui_row(box, '根拠', _ui_val(p, 'rationale'));
+    }
+  } else if (t === 'key_col') {
+    _ui_row(box, '標高', _ui_val(p, 'col_elev', 'm'));
+    const pk = _ui_partner(feature, 'peak');
+    if (pk >= 0 && _all_features[pk].properties.match_status === 'ambiguous') {
+      _ui_row(box, '対応するピーク', '要確認ピーク（' + _ui_coord(_all_features[pk], 1) + ', ' + _ui_coord(_all_features[pk], 0) + '）');
+      const codes = _ui_group_codes(_all_features[pk].properties.review_group_id, null);
+      _ui_row(box, '組の登録', codes.length ? codes.join('、') : 'なし');
+    } else {
+      _ui_row(box, '対応するピーク', pk >= 0 ? _ui_val(_all_features[pk].properties, 'summit_code') : _ui_val(p, 'summit_code'));
+    }
+    _ui_row(box, '緯度', _ui_coord(feature, 1));
+    _ui_row(box, '経度', _ui_coord(feature, 0));
+  } else if (t === 'summit') {
+    _ui_row(box, 'コード', _ui_val(p, 'summit_code'));
+    _ui_row(box, '山岳名JP', _ui_val(p, 'summit_name_jp'));
+    _ui_row(box, '山岳名EN', _ui_val(p, 'summit_name'));
+    _ui_row(box, '登録の標高', _ui_val(p, 'sota_alt_m', 'm'));
+    _ui_row(box, 'ポイント', _ui_val(p, 'sota_points', 'pt'));
+    _ui_row(box, 'match_status', _ui_val(p, 'match_status'));
+    if (typeof p.review_group_id === 'string' && p.review_group_id !== '') _ui_row(box, '保留の理由', _ui_review_reason_text[p.review_reason] || '−');
+    if (p.review_reason === 'unmatched') _ui_note(box, 'どのピークのゾーンにも含まれません');
+  }
+  // 5. 状態の項目
+  if (_ui_is_excluded(p)) {
+    const st = _ui_el('div', {class: 'popup-status'});
+    _ui_row(st, '除外中', p.application_exclusion === 'manual' ? '申請から除外（担当者判断）' : '親の追加の除外により保留（parent_add）');
+    _ui_row(st, '除外理由', typeof p.exclusion_note === 'string' && p.exclusion_note !== '' ? p.exclusion_note : '除外理由未記入');
+    box.appendChild(st);
+  }
+  if (p.pending_match === 'same' || p.pending_match === 'different' || p.pending_return === true) {
+    const st = _ui_el('div', {class: 'popup-status'});
+    _ui_row(st, '申請の状態', p.pending_return === true ? '申請に戻した' : p.pending_match === 'same' ? '申請済み' : '申請あり（内容が違う）');
+    if (p.pending_match === 'different' && p.pending_return !== true) _ui_note(st, '同じ対象に内容の違う申請がある');
+    if (typeof p.pending_note === 'string' && p.pending_note !== '') _ui_row(st, '申請の注記', p.pending_note);
+    if (mode === 'working' && Array.isArray(p.pending_applications)) {
+      const names = p.pending_applications.filter((a) => a !== null && typeof a === 'object' && typeof a.applicant === 'string' && a.applicant !== '').map((a) => a.applicant);
+      if (names.length) _ui_row(st, '申請者', names.join('、'));
+    }
+    const row = _ui_el('div', {class: 'popup-row'});
+    const link = _ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, '山岳データ登録変更リスト（ジオサミットでひとこえ）');
+    const val = _ui_el('span', {class: 'popup-value'});
+    val.appendChild(link);
+    row.append(_ui_el('span', {class: 'popup-label'}, '出典'), val);
+    st.appendChild(row);
+    box.appendChild(st);
+  }
+  const ppd = mode === 'working' ? (_derived && _derived.parent_pending_deletes.find((x) => x.index === index)) : _ui_parent_pending_delete(index);
+  if (ppd) _ui_note(box, '親の追加は申請済み（' + _ui_last_same_applied_on(_all_features[ppd.parent_index].properties) + '）。この削除の根拠の文は申請書に無い追加を指す');
+  const md = mode === 'working' ? _record.manual_deletes.find((m) => m.summit_code === p.summit_code) : null;
+  if (md && md.previous_decision === 'delete') _ui_note(box, '前の世代で削除申請に含めていた');
+  if (mode === 'public' && t === 'summit' && p.review_decision === 'delete') {
+    const st = _ui_el('div', {class: 'popup-status'});
+    st.appendChild(_ui_el('div', {class: 'popup-manual-title'}, '担当者判断による削除申請'));
+    _ui_row(st, '判断の根拠', typeof p.review_note === 'string' && p.review_note !== '' ? p.review_note : '根拠未記入');
+    _ui_row(st, '元の理由', _ui_review_reason_text[p.review_reason] || '−');
+    box.appendChild(st);
+  }
+  // 6. 編集の操作
+  if (mode === 'working') _ui_popup_edits(box, feature, index);
+  // 7. 移動の操作
+  const jumps = [];
+  const missing = mode === 'public' ? _filter_state.unavailable.slice() : null;
+  if (t === 'peak' && _ui_partner(feature, 'key_col') >= 0) jumps.push(['Keyコルへ移動', 'key_col', null]);
+  if (held_peak) for (const code of _ui_group_codes(p.review_group_id, null)) jumps.push([code + ' へ', 'group_member', code]);
+  if (t === 'key_col') jumps.push(['ピークへ移動', 'peak', null]);
+  if (t === 'summit' && p.application_exclusion === 'parent_add') jumps.push(['親の追加候補へ', 'parent_add', null]);
+  if (t === 'summit' && typeof p.review_group_id === 'string' && p.review_group_id !== '') {
+    for (const code of _ui_group_codes(p.review_group_id, null)) if (code !== p.summit_code) jumps.push([code + ' へ', 'group_member', code]);
+  }
+  for (const [label, kind, code] of jumps) {
+    const b = _ui_el('button', {type: 'button', class: 'popup-jump'}, label);
+    b.addEventListener('click', () => jump_to(kind, feature, code, missing));
+    box.appendChild(b);
+  }
+  // 9. 全データ
+  const raw = _ui_el('details', {class: 'popup-raw'});
+  raw.appendChild(_ui_el('summary', null, '全データ'));
+  for (const k of Object.keys(p)) {
+    const row = _ui_el('div', {class: 'popup-raw-row'});
+    row.append(_ui_el('span', null, k), document.createTextNode(': ' + (typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k]))));
+    raw.appendChild(row);
+  }
+  box.appendChild(raw);
+  return box;
+}
+
+function _ui_popup_edits(box, feature, index) {
+  const p = feature.properties;
+  const lon = feature.geometry.coordinates[0];
+  const lat = feature.geometry.coordinates[1];
+  const new_peak = p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant');
+  const existing = (p.feature_type === 'peak' && p.category === 'band_change') || _is_normal_delete_point(p);
+  const name_rec = new_peak
+    ? _record.names.find((n) => n.target === 'new' && n.lon === lon && n.lat === lat)
+    : existing ? _record.names.find((n) => n.target === 'existing' && n.summit_code === p.summit_code && n.action === p.category) : undefined;
+  const field_row = (label, field, value, multiline, base_op) => {
+    const row = _ui_el('div', {class: 'popup-row popup-edit-row'});
+    row.appendChild(_ui_el('span', {class: 'popup-label'}, label));
+    const input = multiline ? _ui_el('textarea', {'class': 'popup-textarea', 'data-field': field, 'placeholder': '根拠未記入'}) : _ui_el('input', {'class': 'popup-input', 'data-field': field});
+    input.value = typeof value === 'string' ? value : '';
+    const original = input.value;
+    input.addEventListener('change', () => _ui_edit(index, Object.assign({}, base_op, {kind: 'name_set', field, value: input.value}), null, input, original));
+    row.appendChild(input);
+    const edited = name_rec && (field === 'rationale' && name_rec.target === 'existing' ? true : name_rec[field] !== null && name_rec[field] !== undefined);
+    if (edited) {
+      const reset = _ui_el('button', {type: 'button', class: 'popup-reset'}, '初期値に戻す');
+      reset.addEventListener('click', () => _ui_edit(index, Object.assign({}, base_op, {kind: 'name_reset', field}), null));
+      row.appendChild(reset);
+    }
+    box.appendChild(row);
+  };
+  if (new_peak) {
+    const base = {target: 'new', lon, lat};
+    field_row('山岳名JP', 'summit_name_jp', p.summit_name_jp, false, base);
+    field_row('山岳名EN', 'summit_name', p.summit_name, false, base);
+    field_row('根拠', 'rationale', p.rationale, true, base);
+  } else if (existing) {
+    field_row('根拠', 'rationale', p.rationale, true, {target: 'existing', summit_code: p.summit_code, action: p.category});
+  }
+  const button = (label, cls, op, focus, field, original) => {
+    const b = _ui_el('button', {type: 'button', class: cls}, label);
+    b.addEventListener('click', () => _ui_edit(index, typeof op === 'function' ? op() : op, focus, field, original));
+    box.appendChild(b);
+  };
+  const cand = _derived.candidates.find((c) => c.index === index);
+  if (cand) {
+    if (p.application_exclusion === 'manual') {
+      button('除外を解除', 'popup-act', {kind: 'exclusion_remove', key: cand.key, keep_note_draft: true}, null);
+    } else if (p.application_exclusion !== 'parent_add') {
+      const draft = _record.exclusion_note_drafts.find((d) => _same_record_key(d.record_key, cand.key));
+      const ta = _ui_el('textarea', {'class': 'popup-textarea', 'data-field': 'exclusion_note', 'placeholder': '除外理由未記入'});
+      ta.value = draft ? draft.note_draft : '';
+      const original = ta.value;
+      box.appendChild(ta);
+      box.appendChild(_ui_el('div', {class: 'popup-hint'}, '除外理由は公開用のエビデンスに含まれます'));
+      button('申請から除外', 'popup-act', () => ({kind: 'exclude', key: cand.key, conditions: cand.conditions, note: ta.value, generated_at: _generated_at}), index, ta, original);
+    }
+  }
+  const pc = _derived.pending_candidates.find((c) => c.index === index);
+  if (pc) {
+    if (p.pending_return === true) button('申請済みに戻す', 'popup-act', {kind: 'pending_return_remove', key: pc.key}, index);
+    else button('申請に戻す', 'popup-act', {kind: 'pending_return_set', key: pc.key, conditions: pc.conditions, generated_at: _generated_at}, null);
+  }
+  const src = _batch.features[index];
+  const eligible = src && _is_manual_delete_shape(src.properties) && src.properties.summit_code === p.summit_code &&
+    _batch.features.filter((f) => _is_manual_delete_shape(f.properties) && f.properties.summit_code === p.summit_code).length === 1;
+  if (eligible) {
+    const rec = _record.manual_deletes.find((m) => m.summit_code === p.summit_code);
+    if (!rec || rec.decision !== 'delete') {
+      button('削除申請に含める', 'popup-act', {kind: 'manual_delete_decide', summit_code: p.summit_code, decision: 'delete'}, index);
+    } else {
+      box.appendChild(_ui_el('div', {class: 'popup-manual-title'}, '担当者判断による削除申請'));
+      box.appendChild(_ui_el('div', {class: 'popup-rationale'}, typeof p.rationale === 'string' ? p.rationale : ''));
+      const ta = _ui_el('textarea', {'class': 'popup-textarea', 'data-field': 'note_draft', 'placeholder': '根拠未記入'});
+      ta.value = rec.note_draft;
+      const original = ta.value;
+      ta.addEventListener('change', () => _ui_edit(index, {kind: 'manual_delete_note', summit_code: p.summit_code, note_draft: ta.value}, null, ta, original));
+      box.appendChild(ta);
+      button('要確認に戻す', 'popup-act', {kind: 'manual_delete_decide', summit_code: p.summit_code, decision: ''}, index);
+    }
+  }
+}
+
+function jump_to(kind, from, member_code, missing) {
+  if (!['key_col', 'peak', 'parent_add', 'group_member'].includes(kind) || !_all_features.includes(from) ||
+      (kind === 'group_member' && !(typeof member_code === 'string' && member_code !== '')) ||
+      !(missing === null || (Array.isArray(missing) && missing.every((x) => typeof x === 'string')))) throw new TypeError('jump_to');
+  if (_map === null) return;
+  let to = -1;
+  const p = from.properties;
+  if (kind === 'key_col' || kind === 'peak') to = _ui_partner(from, kind);
+  else if (kind === 'parent_add') {
+    if (typeof p.dominant_peak_code === 'string' && p.dominant_peak_code !== '') to = _all_features.findIndex((f) => f.properties.feature_type === 'peak' && f.properties.category === 'add' && f.properties.summit_code === p.dominant_peak_code);
+  } else if (typeof p.review_group_id === 'string' && p.review_group_id !== '') {
+    to = _all_features.findIndex((f) => f.properties.feature_type === 'summit' && f.properties.review_group_id === p.review_group_id && f.properties.summit_code === member_code);
+  }
+  if (to < 0) {
+    let text = '移り先が見つかりません';
+    if (Array.isArray(missing) && missing.length) text += '。読めなかった本（' + missing.join('、') + '）にあるかもしれません';
+    notify('result', {text});
+    return;
+  }
+  apply_filters({kind: 'reveal', index: to});
+  const c = _all_features[to].geometry.coordinates;
+  _map.setView([c[1], c[0]], Math.max(_map.getZoom(), 13), {animate: false});
+  const fl = _feature_layers.find((x) => x.index === to);
+  if (fl) fl.layer.openPopup();
+}
+
+const _ui_status_keys = ['unsaved', 'unsynced', 'changed_elsewhere', 'ledger', 'pending_returns'];
+
+function notify(layer, content) {
+  if (!['status', 'result', 'stop'].includes(layer)) throw new TypeError('layer');
+  const nonempty = (v) => typeof v === 'string' && v !== '';
+  if (content === null || typeof content !== 'object') throw new TypeError('content');
+  if (layer === 'status') {
+    const a = content.action;
+    if (!_ui_status_keys.includes(content.key) || !(content.text === null || nonempty(content.text)) ||
+        !(a === null || (typeof a === 'object' && nonempty(a.label) && typeof a.on_click === 'function'))) throw new TypeError('content');
+    const marks = document.getElementById('status-marks');
+    const old = marks.querySelector('[data-key="' + content.key + '"]');
+    if (old) old.remove();
+    if (content.text === null) return;
+    const span = _ui_el('span', {'class': 'status-mark', 'data-key': content.key});
+    span.appendChild(_ui_el('span', {class: 'status-text'}, content.text));
+    if (a !== null) {
+      const b = _ui_el('button', {type: 'button', class: 'status-action'}, a.label);
+      b.addEventListener('click', () => a.on_click());
+      span.appendChild(b);
+    }
+    const order = _ui_status_keys.indexOf(content.key);
+    const next = Array.from(marks.children).find((c) => _ui_status_keys.indexOf(c.dataset.key) > order);
+    marks.insertBefore(span, next || null);
+    return;
+  }
+  if (layer === 'result') {
+    if (!nonempty(content.text)) throw new TypeError('content');
+    const toasts = document.getElementById('toasts');
+    const toast = _ui_el('div', {class: 'toast', role: 'status'});
+    toast.appendChild(_ui_el('span', {class: 'toast-text'}, content.text));
+    const close = _ui_el('button', {'type': 'button', 'class': 'toast-close', 'aria-label': '閉じる'}, '×');
+    close.addEventListener('click', () => toast.remove());
+    toast.appendChild(close);
+    toasts.appendChild(toast);
+    while (toasts.querySelectorAll('.toast').length > 5) toasts.querySelector('.toast').remove();
+    const hist = document.getElementById('notice-history');
+    if (hist) hist.appendChild(_ui_el('li', null, content.text));
+    return;
+  }
+  if (!nonempty(content.title) || !Array.isArray(content.lines) || !content.lines.every((x) => typeof x === 'string')) throw new TypeError('content');
+  _show_overlay((parent, close) => {
+    const box = _ui_overlay_box(content.title, content.lines);
+    const b = _ui_el('button', {type: 'button', class: 'overlay-close'}, '閉じる');
+    b.addEventListener('click', () => close());
+    box.appendChild(b);
+    parent.appendChild(box);
+  });
+}
+
+function _show_overlay(build, on_discard = null) {
+  if (on_discard !== null && typeof on_discard !== 'function') throw new TypeError('on_discard');
+  if (_overlay_open) {
+    _overlay_queue.push({build, on_discard});
+    return;
+  }
+  if (_overlay_return_focus === null) _overlay_return_focus = document.activeElement;
+  const overlay = document.getElementById('overlay');
+  const app = document.getElementById('app');
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    overlay.replaceChildren();
+    overlay.hidden = true;
+    app.removeAttribute('inert');
+    _overlay_open = false;
+    _overlay_close = null;
+    _overlay_on_discard = null;
+    if (_overlay_queue.length > 0) {
+      const nx = _overlay_queue.shift();
+      _show_overlay(nx.build, nx.on_discard);
+      return;
+    }
+    const back = _overlay_return_focus;
+    _overlay_return_focus = null;
+    if (back && document.contains(back)) back.focus();
+    else if (back && back.id && document.getElementById(back.id)) document.getElementById(back.id).focus();
+  };
+  _overlay_open = true;
+  _overlay_on_discard = on_discard;
+  _overlay_close = close;
+  overlay.replaceChildren();
+  overlay.hidden = false;
+  app.setAttribute('inert', '');
+  try {
+    build(overlay, close);
+  } catch (e) {
+    close();
+    throw e;
+  }
+  const first = overlay.firstElementChild;
+  if (first) {
+    first.setAttribute('tabindex', '-1');
+    first.focus();
+  }
+}
+
+function _discard_confirm_overlays() {
+  let n = 0;
+  const keep = [];
+  const removed = [];
+  for (const item of _overlay_queue) (item.on_discard !== null ? removed : keep).push(item);
+  _overlay_queue = keep;
+  for (const item of removed) {
+    item.on_discard();
+    n++;
+  }
+  if (_overlay_open && _overlay_on_discard !== null) {
+    const f = _overlay_on_discard;
+    _overlay_close();
+    f();
+    n++;
+  }
+  return n;
+}
+
+function open_work_panel() {
+  const panel = document.getElementById('work-panel');
+  panel.hidden = !panel.hidden;
+  document.getElementById('panel-toggle').setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+  if (!panel.hidden) _render_work_panel();
+  if (_map !== null) _map.invalidateSize();
+}
+
+function _render_work_panel() {
+  const panel = document.getElementById('work-panel');
+  const hist = document.getElementById('notice-history-section');
+  while (panel.firstChild && panel.firstChild !== hist) panel.removeChild(panel.firstChild);
+  const section = (id, title) => {
+    const s = _ui_el('section', {id, class: 'wp-section'});
+    s.appendChild(_ui_el('h2', null, title));
+    panel.insertBefore(s, hist);
+    return s;
+  };
+  const reasons = {target_missing: '対象不在', not_target: '対象外', not_unique: '一意でない', conditions_changed: '条件変化', action_changed: 'アクション変化'};
+  const list = (s, entries, remove_op, with_note) => {
+    const c = _count_status(entries);
+    s.appendChild(_ui_el('div', {class: 'wp-count'}, '適用中 ' + c.applied + '・未適用 ' + c.not_applied));
+    const ul = _ui_el('ul', {class: 'wp-list'});
+    for (const e of entries) {
+      const li = _ui_el('li', {'class': 'wp-item', 'data-status': e.status});
+      li.append(_ui_el('span', {class: 'wp-label'}, _record_label(e.record)), _ui_el('span', {class: 'wp-status'}, e.status === 'applied' ? '適用中' : '未適用'));
+      if (e.status === 'not_applied') {
+        li.appendChild(_ui_el('span', {class: 'wp-reason'}, reasons[e.reason]));
+        const cond = e.record.conditions !== null && typeof e.record.conditions === 'object' ? Object.keys(e.record.conditions).map((k) => k + ': ' + JSON.stringify(e.record.conditions[k])).join('、') : '';
+        li.appendChild(_ui_el('div', {class: 'wp-cond'}, cond));
+        if (with_note && e.applicable === true) li.appendChild(_ui_el('div', {class: 'wp-note'}, '前回の除外は未適用。今回は申請対象'));
+      }
+      const del = _ui_el('button', {type: 'button', class: 'wp-delete'}, '削除');
+      del.addEventListener('click', () => {
+        if (!_check_writable()) return;
+        _commit_record(apply_edit(_record, remove_op(_key_of(e.record))));
+      });
+      li.appendChild(del);
+      ul.appendChild(li);
+    }
+    s.appendChild(ul);
+  };
+  list(section('wp-ledger', '除外台帳'), _derived.ledger, (key) => ({kind: 'exclusion_remove', key, keep_note_draft: false}), true);
+  list(section('wp-pending-returns', '申請に戻した記録'), _derived.pending_returns, (key) => ({kind: 'pending_return_remove', key}), false);
+  const ul_sec = section('wp-updatelist', '登録変更リスト');
+  const md = _batch.metadata;
+  if (!Array.isArray(md.updatelist_updates)) {
+    ul_sec.appendChild(_ui_el('div', {class: 'wp-note'}, '登録変更リストの記録なし'));
+  } else {
+    if (typeof md.updatelist_file === 'string') ul_sec.appendChild(_ui_el('div', {class: 'wp-file'}, 'ファイル: ' + md.updatelist_file));
+    const items = format_metadata(md).updatelist.items;
+    if (items.length) {
+      const ul = _ui_el('ul', {class: 'wp-updates'});
+      for (const it of items) {
+        const li = _ui_el('li', {class: 'meta-update'}, it.year + ': ');
+        li.appendChild(_ui_el('strong', null, it.update));
+        ul.appendChild(li);
+      }
+      ul_sec.appendChild(ul);
+    }
+    const src = _ui_el('div', {class: 'wp-source'}, '出典: ');
+    src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, 'https://little-ctc.com/sota_hp/'));
+    ul_sec.appendChild(src);
+    const notices = Array.isArray(md.updatelist_notices) ? md.updatelist_notices : [];
+    if (notices.length === 0) {
+      ul_sec.appendChild(_ui_el('div', {class: 'wp-note'}, '知らせる行はありません'));
+    } else {
+      const table = _ui_el('table', {class: 'wp-notices'});
+      const head = _ui_el('tr');
+      for (const h of ['種類', '理由', '年の表', '行', 'アクション', '山岳 ID・県名', '申請者', '申請日', '問題の値']) head.appendChild(_ui_el('th', null, h));
+      table.appendChild(head);
+      for (const n of notices) {
+        const tr = _ui_el('tr');
+        for (const k of ['kind', 'reason', 'year', 'row', 'action', 'target', 'applicant', 'applied_on', 'value']) {
+          const v = n !== null && typeof n === 'object' ? n[k] : undefined;
+          tr.appendChild(_ui_el('td', null, v === null || v === undefined ? '' : String(v)));
+        }
+        table.appendChild(tr);
+      }
+      ul_sec.appendChild(table);
+    }
+  }
+  const ex = section('wp-exclusion-file', '除外判断');
+  const save = _ui_el('button', {type: 'button', class: 'wp-button'}, '除外判断を保存');
+  save.addEventListener('click', () => save_exclusion_file());
+  const load = _ui_el('button', {type: 'button', class: 'wp-button'}, '除外判断を読み込む');
+  load.addEventListener('click', () => load_exclusion_file());
+  ex.append(save, load);
+  const sto = section('wp-storage', '前回データの破棄');
+  const keys = _ui_el('button', {type: 'button', class: 'wp-button'}, 'キーの一覧');
+  keys.addEventListener('click', () => show_storage_keys());
+  sto.appendChild(keys);
+}
+
+// ===== 群「出力（画面の要素）」（後回し。仮の形）=====
+
+function run_export(kind) {
+  // 仮: 出力の群は後回し（設計）。LLD の run_export の代わりに、作らないことだけを知らせる。
+  void kind;
+  notify('result', {text: 'このモックでは出力を作りません'});
 }
 
 function _refresh_export_controls() {
