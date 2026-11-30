@@ -101,6 +101,18 @@ body { margin: 0; font-family: sans-serif; font-size: 13px; }
 .wp-notices { border-collapse: collapse; font-size: 11px; }
 .wp-notices th, .wp-notices td { border: 1px solid #ddd; padding: 1px 4px; }
 .wp-button, .wp-delete { margin: 2px 4px 2px 0; padding: 2px 8px; font-size: 12px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 2px; }
+/* 仮: M-04。LLD 9.2.1 の表に無い。前のモック（viewer_mockup.html）に寄せて、ヘッダーを低く収める */
+#title { margin: 0; font-size: 14px; font-weight: bold; white-space: nowrap; }
+#meta { flex-shrink: 0; }
+.meta-list { grid-template-columns: max-content max-content max-content max-content; }
+.meta-list dd { white-space: nowrap; }
+.meta-update { display: inline; margin-right: 8px; }
+#header { flex-wrap: wrap; row-gap: 4px; }
+#search-wrapper { flex-shrink: 0; }
+#filters { display: grid; grid-template-columns: repeat(4, max-content); flex-shrink: 0; }
+#panel-toggle { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
+#status-marks { order: 10; flex-basis: 100%; flex-wrap: wrap; }
+#status-marks:empty { display: none; }
 </style>
 <script id="leaflet-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 </head>
