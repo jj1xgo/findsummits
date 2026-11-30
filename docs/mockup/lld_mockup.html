@@ -3739,6 +3739,96 @@ function _render_work_panel() {
   sto.appendChild(keys);
 }
 
+// ===== 群「除外判断ファイル（画面の要素）」=====
+
+function _download(name, bytes, type) {
+  const url = URL.createObjectURL(new Blob([bytes], {type}));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function _ui_record_with(changes) {
+  const r = _record;
+  const out = {names: r.names, manual_deletes: r.manual_deletes, exclusions: r.exclusions, exclusion_note_drafts: r.exclusion_note_drafts, pending_returns: r.pending_returns, exclusions_unsynced: r.exclusions_unsynced};
+  return Object.assign(out, changes);
+}
+
+function save_exclusion_file() {
+  _download('exclusion_decisions.json', build_exclusion_file(_record.exclusions, _record.pending_returns, _batch.metadata), 'application/json');
+  notify('result', {text: '除外判断ファイル exclusion_decisions.json のダウンロードを始めた'});
+  if (!_readonly && _record.exclusions_unsynced) _commit_record(_ui_record_with({exclusions_unsynced: false}));
+}
+
+function load_exclusion_file() {
+  if (!_check_writable()) return;
+  const input = document.getElementById('exclusion-file');
+  input.value = '';
+  input.onchange = _on_exclusion_file_chosen;
+  input.click();
+}
+
+async function _on_exclusion_file_chosen() {
+  const input = document.getElementById('exclusion-file');
+  const file = input.files[0];
+  if (!file) return;
+  const name = file.name;
+  input.value = '';
+  const unreadable = (reason) => {
+    _show_overlay((parent, close) => {
+      const box = _ui_overlay_box('除外判断ファイルを読み込めません', [name, reason, '除外台帳と申請に戻した記録は変えていない']);
+      _ui_overlay_button(box, 'close', '閉じる', () => close());
+      parent.appendChild(box);
+    });
+  };
+  let buf;
+  try {
+    buf = await file.arrayBuffer();
+  } catch (e) {
+    unreadable('ファイルを読めない');
+    return;
+  }
+  if (_readonly) {
+    _check_writable();
+    return;
+  }
+  const result = parse_exclusion_file(new Uint8Array(buf));
+  if (!result.ok) {
+    unreadable(_failure_text(result.failure));
+    return;
+  }
+  _show_overlay((parent, close) => {
+    const d = diff_exclusion_ledgers({exclusions: _record.exclusions, pending_returns: _record.pending_returns}, result, _batch, _record);
+    const lines = [];
+    const part = (label, diff, counts) => {
+      lines.push(label + ': 足す ' + diff.added.length + '・変える ' + diff.changed.length + '・消す ' + diff.removed.length);
+      for (const r of diff.added) lines.push('足す: ' + _record_label(r));
+      for (const c of diff.changed) lines.push('変える: ' + _record_label(c.after));
+      for (const r of diff.removed) lines.push('消す: ' + _record_label(r));
+      lines.push('置き換えた後の' + label + ': 適用 ' + counts.applied + '・未適用 ' + counts.not_applied);
+    };
+    part('除外台帳', d.exclusions, d.counts.exclusions);
+    part('申請に戻した記録', d.pending_returns, d.counts.pending_returns);
+    const box = _ui_overlay_box('除外判断ファイルを読み込みますか（' + name + '）', lines);
+    _ui_overlay_button(box, 'replace', '置き換える', () => {
+      if (!_check_writable()) {
+        close();
+        return;
+      }
+      _commit_record(_ui_record_with({exclusions: result.exclusions, pending_returns: result.pending_returns, exclusions_unsynced: false}));
+      close();
+      notify('result', {text: '除外判断ファイル ' + name + ' を読み込んだ'});
+    });
+    _ui_overlay_button(box, 'save_current', '今の判断を保存', () => save_exclusion_file());
+    _ui_overlay_button(box, 'cancel', 'やめる', () => close());
+    parent.appendChild(box);
+  }, () => {});
+}
+
 // ===== 群「出力（画面の要素）」（後回し。仮の形）=====
 
 function run_export(kind) {
