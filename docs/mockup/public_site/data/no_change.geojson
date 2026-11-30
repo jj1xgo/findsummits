@@ -1,0 +1,157 @@
+{
+ "type": "FeatureCollection",
+ "metadata": {
+  "summitslist_date": "2026-11-01",
+  "generated_at": "2026-11-30T00:00:00Z",
+  "gsi_tile_latest_date": "2026-10-01",
+  "software_version": "820c3e6",
+  "attribution": "地理院タイル（標高タイル）を加工して作成",
+  "source_url": "https://maps.gsi.go.jp/development/ichiran.html",
+  "license_url": "https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html",
+  "updatelist_file": "SOTA_update_list.xlsx",
+  "updatelist_updates": [
+   {
+    "year": 2025,
+    "update": "2025-12-01"
+   },
+   {
+    "year": 2026,
+    "update": "2026-10-15"
+   }
+  ]
+ },
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.66,
+     36.38
+    ]
+   },
+   "properties": {
+    "feature_type": "peak",
+    "summit_name": "Sampleyama",
+    "summit_name_jp": "サンプル山",
+    "rationale": "",
+    "stability": "confirmed",
+    "key_col_resolved": true,
+    "analysis_count": 2,
+    "expected_count": 2,
+    "municipality": "松本市",
+    "region_name": "長野県",
+    "dominant_peak_code": "",
+    "dominant_peak_dist_m": null,
+    "match_status": "matched",
+    "category": "no_change",
+    "summit_code": "JA/NN-002",
+    "peak_elev": 1500.0,
+    "prominence": 180.0,
+    "points": 6,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       137.652,
+       36.372
+      ],
+      [
+       137.668,
+       36.372
+      ],
+      [
+       137.668,
+       36.388
+      ],
+      [
+       137.652,
+       36.388
+      ],
+      [
+       137.652,
+       36.372
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "activation_zone",
+    "category": "no_change",
+    "summit_code": "JA/NN-002",
+    "area_complete": true,
+    "points": 6,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       137.655,
+       36.375
+      ],
+      [
+       137.665,
+       36.375
+      ],
+      [
+       137.665,
+       36.385
+      ],
+      [
+       137.655,
+       36.385
+      ],
+      [
+       137.655,
+       36.375
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "delete_zone",
+    "category": "no_change",
+    "summit_code": "JA/NN-002",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  }
+ ]
+}

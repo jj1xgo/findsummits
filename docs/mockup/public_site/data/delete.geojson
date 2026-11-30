@@ -1,0 +1,90 @@
+{
+ "type": "FeatureCollection",
+ "metadata": {
+  "summitslist_date": "2026-11-01",
+  "generated_at": "2026-11-30T00:00:00Z",
+  "gsi_tile_latest_date": "2026-10-01",
+  "software_version": "820c3e6",
+  "attribution": "地理院タイル（標高タイル）を加工して作成",
+  "source_url": "https://maps.gsi.go.jp/development/ichiran.html",
+  "license_url": "https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html",
+  "updatelist_file": "SOTA_update_list.xlsx",
+  "updatelist_updates": [
+   {
+    "year": 2025,
+    "update": "2025-12-01"
+   },
+   {
+    "year": 2026,
+    "update": "2026-10-15"
+   }
+  ]
+ },
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.6779,
+     36.2994
+    ]
+   },
+   "properties": {
+    "feature_type": "summit",
+    "summit_name": "Kieruyama",
+    "summit_name_jp": "消える山",
+    "rationale": "削除の根拠（例）",
+    "dominant_peak_code": "JA/NN-A01",
+    "municipality": "松本市",
+    "region_name": "長野県",
+    "match_status": "delete",
+    "category": "delete",
+    "summit_code": "JA/NN-003",
+    "sota_alt_m": 2600,
+    "sota_points": 10,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      137.6479,
+      36.2894
+     ],
+     [
+      137.6779,
+      36.2994
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "coord_diff",
+    "category": "delete",
+    "summit_code": "JA/NN-A01",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  }
+ ]
+}

@@ -1,0 +1,276 @@
+{
+ "type": "FeatureCollection",
+ "metadata": {
+  "summitslist_date": "2026-11-01",
+  "generated_at": "2026-11-30T00:00:00Z",
+  "gsi_tile_latest_date": "2026-10-01",
+  "software_version": "820c3e6",
+  "attribution": "地理院タイル（標高タイル）を加工して作成",
+  "source_url": "https://maps.gsi.go.jp/development/ichiran.html",
+  "license_url": "https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html",
+  "updatelist_file": "SOTA_update_list.xlsx",
+  "updatelist_updates": [
+   {
+    "year": 2025,
+    "update": "2025-12-01"
+   },
+   {
+    "year": 2026,
+    "update": "2026-10-15"
+   }
+  ]
+ },
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.7,
+     36.4
+    ]
+   },
+   "properties": {
+    "feature_type": "peak",
+    "summit_name": "Mockdake",
+    "summit_name_jp": "モック岳",
+    "rationale": "",
+    "stability": "confirmed",
+    "key_col_resolved": true,
+    "analysis_count": 2,
+    "expected_count": 2,
+    "municipality": "松本市",
+    "region_name": "長野県",
+    "dominant_peak_code": "",
+    "dominant_peak_dist_m": null,
+    "match_status": "matched",
+    "category": "band_change",
+    "summit_code": "JA/NN-001",
+    "peak_elev": 2010.0,
+    "prominence": 320.0,
+    "points": 10,
+    "sota_points": 8,
+    "is_band_change_candidate": true,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+     [
+      [
+       [
+        137.696,
+        36.396
+       ],
+       [
+        137.704,
+        36.396
+       ],
+       [
+        137.704,
+        36.404
+       ],
+       [
+        137.696,
+        36.404
+       ],
+       [
+        137.696,
+        36.396
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        137.709,
+        36.403
+       ],
+       [
+        137.715,
+        36.403
+       ],
+       [
+        137.715,
+        36.409
+       ],
+       [
+        137.709,
+        36.409
+       ],
+       [
+        137.709,
+        36.403
+       ]
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "activation_zone",
+    "category": "band_change",
+    "summit_code": "JA/NN-001",
+    "area_complete": true,
+    "points": 10,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+     [
+      [
+       [
+        137.691,
+        36.391
+       ],
+       [
+        137.709,
+        36.391
+       ],
+       [
+        137.709,
+        36.409
+       ],
+       [
+        137.691,
+        36.409
+       ],
+       [
+        137.691,
+        36.391
+       ]
+      ]
+     ],
+     [
+      [
+       [
+        137.706,
+        36.4
+       ],
+       [
+        137.718,
+        36.4
+       ],
+       [
+        137.718,
+        36.412
+       ],
+       [
+        137.706,
+        36.412
+       ],
+       [
+        137.706,
+        36.4
+       ]
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "delete_zone",
+    "category": "band_change",
+    "summit_code": "JA/NN-001",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.701,
+     36.401
+    ]
+   },
+   "properties": {
+    "feature_type": "summit",
+    "summit_name": "Mockdake",
+    "summit_name_jp": "モック岳",
+    "rationale": "",
+    "dominant_peak_code": "",
+    "municipality": "松本市",
+    "region_name": "長野県",
+    "match_status": "matched",
+    "category": "band_change",
+    "summit_code": "JA/NN-001",
+    "sota_alt_m": 1995,
+    "sota_points": 8,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      137.7,
+      36.4
+     ],
+     [
+      137.701,
+      36.401
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "coord_diff",
+    "category": "band_change",
+    "summit_code": "JA/NN-001",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  }
+ ]
+}

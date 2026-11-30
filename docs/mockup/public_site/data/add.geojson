@@ -1,0 +1,340 @@
+{
+ "type": "FeatureCollection",
+ "metadata": {
+  "summitslist_date": "2026-11-01",
+  "generated_at": "2026-11-30T00:00:00Z",
+  "gsi_tile_latest_date": "2026-10-01",
+  "software_version": "820c3e6",
+  "attribution": "地理院タイル（標高タイル）を加工して作成",
+  "source_url": "https://maps.gsi.go.jp/development/ichiran.html",
+  "license_url": "https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html",
+  "updatelist_file": "SOTA_update_list.xlsx",
+  "updatelist_updates": [
+   {
+    "year": 2025,
+    "update": "2025-12-01"
+   },
+   {
+    "year": 2026,
+    "update": "2026-10-15"
+   }
+  ]
+ },
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.6479,
+     36.2894
+    ]
+   },
+   "properties": {
+    "feature_type": "peak",
+    "summit_name": "",
+    "summit_name_jp": "",
+    "rationale": "国土地理院標高タイルで解析\n36.28940,137.64790",
+    "stability": "confirmed",
+    "key_col_resolved": true,
+    "analysis_count": 2,
+    "expected_count": 2,
+    "municipality": "松本市",
+    "region_name": "長野県",
+    "dominant_peak_code": "",
+    "dominant_peak_dist_m": null,
+    "match_status": "new",
+    "category": "add",
+    "summit_code": "JA/NN-A01",
+    "peak_elev": 2702.4,
+    "prominence": 212.0,
+    "points": 10,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       137.6419,
+       36.2834
+      ],
+      [
+       137.6539,
+       36.2834
+      ],
+      [
+       137.6539,
+       36.2954
+      ],
+      [
+       137.6419,
+       36.2954
+      ],
+      [
+       137.6419,
+       36.2834
+      ]
+     ],
+     [
+      [
+       137.6497,
+       36.2882
+      ],
+      [
+       137.6497,
+       36.2906
+      ],
+      [
+       137.6521,
+       36.2906
+      ],
+      [
+       137.6521,
+       36.2882
+      ],
+      [
+       137.6497,
+       36.2882
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "activation_zone",
+    "category": "add",
+    "summit_code": "JA/NN-A01",
+    "area_complete": true,
+    "points": 10,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       137.6359,
+       36.2774
+      ],
+      [
+       137.6599,
+       36.2774
+      ],
+      [
+       137.6599,
+       36.3014
+      ],
+      [
+       137.6359,
+       36.3014
+      ],
+      [
+       137.6359,
+       36.2774
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "delete_zone",
+    "category": "add",
+    "summit_code": "JA/NN-A01",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.6279,
+     36.2744
+    ]
+   },
+   "properties": {
+    "feature_type": "key_col",
+    "category": "add",
+    "summit_code": "JA/NN-A01",
+    "col_elev": 2490.4,
+    "points": 10,
+    "col_margin_px": 40,
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      137.6479,
+      36.2894
+     ],
+     [
+      137.6279,
+      36.2744
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "peak_col_link",
+    "category": "add",
+    "summit_code": "JA/NN-A01",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_match": "",
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     137.5979,
+     36.3194
+    ]
+   },
+   "properties": {
+    "feature_type": "peak",
+    "summit_name": "",
+    "summit_name_jp": "",
+    "rationale": "国土地理院標高タイルで解析",
+    "stability": "confirmed",
+    "key_col_resolved": true,
+    "analysis_count": 2,
+    "expected_count": 2,
+    "municipality": "松本市",
+    "region_name": "長野県",
+    "dominant_peak_code": "",
+    "dominant_peak_dist_m": null,
+    "match_status": "new",
+    "category": "add",
+    "summit_code": "JA/NN-A02",
+    "peak_elev": 2410.0,
+    "prominence": 160.0,
+    "points": 8,
+    "pending_match": "same",
+    "pending_note": "2026-10 の登録変更リストに同じ追加の申請",
+    "pending_applications": [
+     {
+      "action": "add",
+      "summit_code": "",
+      "lat": 36.3194,
+      "lon": 137.5979,
+      "new_points": 8,
+      "applicant": "",
+      "applied_on": "2026-10-15",
+      "years": [
+       "2026"
+      ],
+      "new_alt_m": 2410,
+      "match": "same"
+     }
+    ],
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       137.5939,
+       36.3154
+      ],
+      [
+       137.6019,
+       36.3154
+      ],
+      [
+       137.6019,
+       36.3234
+      ],
+      [
+       137.5939,
+       36.3234
+      ],
+      [
+       137.5939,
+       36.3154
+      ]
+     ]
+    ]
+   },
+   "properties": {
+    "feature_type": "activation_zone",
+    "category": "add",
+    "summit_code": "JA/NN-A02",
+    "area_complete": true,
+    "points": 8,
+    "pending_match": "same",
+    "application_exclusion": "",
+    "exclusion_note": "",
+    "pending_applications": [],
+    "pending_note": "",
+    "pending_return": false,
+    "review_reason": "",
+    "review_group_id": "",
+    "review_decision": "",
+    "review_note": ""
+   }
+  }
+ ]
+}

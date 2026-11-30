@@ -1736,6 +1736,95 @@ function match_search(query, features) {
   return {kind: 'text', indices: head.sort(cmp).concat(rest.sort(cmp)).slice(0, _search_limit)};
 }
 
+// ===== 群「公開用」=====
+
+const _public_file_names = ['add', 'delete', 'band_change', 'no_change', 'review'];
+const _site_channels = [['release', 'main'], ['dev', 'devel']];
+const _commit_id_re = /^[0-9a-f]{40}$/;
+
+function _is_json_object(value) {
+  return !(value === null || typeof value !== 'object' || Array.isArray(value));
+}
+
+function _check_fetch_outcome(outcome) {
+  if (!_is_json_object(outcome)) throw new TypeError('outcome');
+  if (typeof outcome.failed !== 'boolean') throw new TypeError('outcome.failed');
+  if (outcome.failed) {
+    if (outcome.status !== null || outcome.body !== null) throw new TypeError('outcome');
+    return;
+  }
+  if (typeof outcome.status !== 'number' || typeof outcome.body !== 'string') throw new TypeError('outcome');
+  if (!Number.isInteger(outcome.status) || outcome.status < 100 || outcome.status > 599) throw new RangeError('outcome.status');
+}
+
+function _check_public_results(results) {
+  if (!Array.isArray(results)) throw new TypeError('results');
+  for (const r of results) {
+    if (!_is_json_object(r) || !['loaded', 'unavailable', 'unreadable'].includes(r.kind)) throw new TypeError('results');
+    if (r.kind === 'loaded' && (!_is_json_object(r.data) || !Array.isArray(r.data.features) || !_is_json_object(r.data.metadata))) throw new TypeError('results');
+  }
+  if (results.length !== 5) throw new RangeError('results');
+}
+
+function classify_public_file(outcome) {
+  _check_fetch_outcome(outcome);
+  if (outcome.failed || outcome.status < 200 || outcome.status > 299) return {kind: 'unavailable'};
+  let d;
+  try {
+    d = JSON.parse(outcome.body);
+  } catch (e) {
+    return {kind: 'unreadable'};
+  }
+  if (!_is_json_object(d) || d.type !== 'FeatureCollection' || !Array.isArray(d.features) || !_is_json_object(d.metadata) ||
+      d.features.some((f) => !_is_json_object(f) || !_is_json_object(f.geometry) || !_is_json_object(f.properties))) return {kind: 'unreadable'};
+  return {kind: 'loaded', data: d};
+}
+
+function combine_public_files(results) {
+  _check_public_results(results);
+  const features = [];
+  const missing = [];
+  results.forEach((r, i) => {
+    if (r.kind === 'loaded') for (const f of r.data.features) features.push(f);
+    else missing.push({name: _public_file_names[i], kind: r.kind});
+  });
+  const n = results.filter((r) => r.kind === 'loaded').length;
+  return {overall: n === 5 ? 'complete' : n === 0 ? 'none' : 'partial', missing, features};
+}
+
+function check_generated_at_mix(results) {
+  _check_public_results(results);
+  const values = [];
+  const raw = [];
+  results.forEach((r, i) => {
+    if (r.kind !== 'loaded') return;
+    const g = r.data.metadata.generated_at;
+    raw.push(g);
+    values.push({name: _public_file_names[i], generated_at: _format_generated_at(g)});
+  });
+  const mixed = raw.length >= 2 && (raw.some((g) => typeof g !== 'string') || raw.some((g) => g !== raw[0]));
+  return {mixed, values};
+}
+
+function pick_metadata_file(results) {
+  _check_public_results(results);
+  const i = results.findIndex((r) => r.kind === 'loaded');
+  return i < 0 ? null : {name: _public_file_names[i], metadata: results[i].data.metadata};
+}
+
+function accept_site_json(outcome) {
+  _check_fetch_outcome(outcome);
+  if (outcome.failed || outcome.status < 200 || outcome.status > 299) return {channel: 'unknown'};
+  let d;
+  try {
+    d = JSON.parse(outcome.body);
+  } catch (e) {
+    return {channel: 'unknown'};
+  }
+  if (!_is_json_object(d) || !_site_channels.some(([c, b]) => d.channel === c && d.branch === b) || typeof d.commit !== 'string' || !_commit_id_re.test(d.commit)) return {channel: 'unknown'};
+  return {channel: d.channel, branch: d.branch, commit: d.commit};
+}
+
 // ===== 群「3.9 と同じ決まり」=====
 
 const _mesh_code_re = /^[0-9]{4}$/;
@@ -3827,6 +3916,109 @@ async function _on_exclusion_file_chosen() {
     _ui_overlay_button(box, 'cancel', 'やめる', () => close());
     parent.appendChild(box);
   }, () => {});
+}
+
+// ===== 群「公開用（画面の要素）」=====
+
+async function _fetch_outcome(path) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), _public_fetch_timeout_ms);
+  const aborted = new Promise((resolve, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error('aborted')));
+  });
+  const work = async () => {
+    const res = await fetch(new URL(path, location.href).href, {cache: 'no-cache', signal: controller.signal});
+    const body = await res.text();
+    return {failed: false, status: res.status, body};
+  };
+  try {
+    return await Promise.race([work(), aborted]);
+  } catch (e) {
+    return {failed: true, status: null, body: null};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function start_public() {
+  _view_mode = 'public';
+  for (const id of ['panel-toggle', 'work-panel', 'export-control', 'overlay', 'exclusion-file']) {
+    const e = document.getElementById(id);
+    if (e) e.remove();
+  }
+  const marks = _ui_el('div', {id: 'data-marks'});
+  marks.hidden = true;
+  document.getElementById('status-marks').replaceWith(marks);
+  document.getElementById('title').after(_ui_el('span', {id: 'site-channel', class: 'site-channel'}));
+  const msg = _ui_el('div', {id: 'map-message', class: 'map-message', role: 'status'});
+  msg.hidden = true;
+  document.getElementById('map-wrap').appendChild(msg);
+  const leaflet = check_libraries(['leaflet']).leaflet;
+  init_map(leaflet, 'public');
+  show_search(leaflet);
+  msg.replaceChildren(_ui_el('p', null, '公開用データを読み込んでいます'));
+  msg.hidden = false;
+  render_public_status(null, null);
+  apply_filters({kind: 'setup', leaflet, public_files: 'pending'});
+  let site = null;
+  let files = null;
+  const results = new Array(5);
+  const site_done = _fetch_outcome('site.json').then((o) => {
+    site = accept_site_json(o);
+    render_public_status(site, files);
+  });
+  const files_done = Promise.all(_public_file_names.map((name, i) => _fetch_outcome('data/' + name + '.geojson').then((o) => {
+    results[i] = classify_public_file(o);
+  }))).then(() => {
+    const combined = combine_public_files(results);
+    files = {combined, mix: check_generated_at_mix(results), meta: pick_metadata_file(results)};
+    _all_features = combined.features;
+    if (files.meta !== null) render_header(format_metadata(files.meta.metadata), null);
+    else document.getElementById('meta').replaceChildren();
+    msg.replaceChildren();
+    msg.hidden = true;
+    render_public_status(site, files);
+    apply_filters({kind: 'setup', leaflet, public_files: combined});
+    if (leaflet === 'ok' && combined.overall !== 'none') draw_features(combined.features);
+  });
+  await Promise.all([site_done, files_done]);
+}
+
+function render_public_status(site, files) {
+  const obj = (v) => v !== null && typeof v === 'object';
+  if (!(site === null || obj(site)) || (obj(site) && !['release', 'dev', 'unknown'].includes(site.channel)) ||
+      (obj(site) && (site.channel === 'release' || site.channel === 'dev') && typeof site.commit !== 'string') ||
+      !(files === null || obj(files)) ||
+      (obj(files) && (!['complete', 'partial', 'none'].includes(files.combined.overall) || typeof files.mix.mixed !== 'boolean'))) throw new TypeError('render_public_status');
+  const ch = document.getElementById('site-channel');
+  if (site === null) {
+    ch.textContent = '区分を確かめています';
+    ch.dataset.channel = 'checking';
+  } else if (site.channel === 'release') {
+    ch.textContent = 'リリース版（main・' + site.commit.slice(0, 7) + '）';
+    ch.dataset.channel = 'release';
+  } else if (site.channel === 'dev') {
+    ch.textContent = '開発版（devel・' + site.commit.slice(0, 7) + '）';
+    ch.dataset.channel = 'dev';
+  } else {
+    ch.textContent = '区分不明';
+    ch.dataset.channel = 'unknown';
+  }
+  const marks = document.getElementById('data-marks');
+  marks.replaceChildren();
+  if (files !== null && files.combined.overall === 'partial') {
+    marks.appendChild(_ui_el('span', {class: 'data-mark'}, '読めなかった本: ' + files.combined.missing.map((m) => m.name + '（' + (m.kind === 'unavailable' ? '取れない' : '読めない') + '）').join('、')));
+  }
+  if (files !== null && files.mix.mixed) {
+    marks.appendChild(_ui_el('span', {class: 'data-mark'}, '異なる解析結果が混在: ' + files.mix.values.map((v) => v.name + ' ' + v.generated_at).join('、')));
+  }
+  marks.hidden = marks.childElementCount === 0;
+  if (files !== null && files.combined.overall === 'none') {
+    const msg = document.getElementById('map-message');
+    msg.replaceChildren(_ui_el('p', null, '公開用データを読み込めません'));
+    if (site !== null && site.channel === 'unknown') msg.appendChild(_ui_el('p', null, '作業用ビューアを HTTP で開いて、データファイルを置き忘れていませんか。'));
+    msg.hidden = false;
+  }
 }
 
 // ===== 群「出力（画面の要素）」（後回し。仮の形）=====

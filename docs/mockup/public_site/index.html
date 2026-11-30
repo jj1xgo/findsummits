@@ -1,0 +1,4049 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<!-- LLD 9.1・9.2 に沿って組んだ画面のモック。正は LLD。COD で public/index.html を作るときの参考で、findsummits#198 の置き換えで役目を終える。出力の群は未実装。 -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>findsummits viewer</title>
+<link id="leaflet-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<style id="findsummits-style">
+body { margin: 0; font-family: sans-serif; font-size: 13px; }
+#app { display: flex; flex-direction: column; height: 100vh; }
+#header { display: flex; align-items: center; gap: 16px; padding: 6px 12px; border-bottom: 1px solid #ccc; flex-shrink: 0; }
+#main { display: flex; flex: 1; min-height: 0; }
+#map-wrap { position: relative; flex: 1; }
+#map { position: absolute; inset: 0; }
+.map-unavailable { margin: 0; padding: 24px; color: #c62828; font-size: 14px; }
+#map-message { position: absolute; top: 40%; left: 50%; transform: translateX(-50%); max-width: 480px; padding: 12px 16px; background: #fff; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); z-index: 1500; }
+.map-message p { margin: 4px 0; font-size: 13px; }
+#export-control { position: absolute; top: 10px; right: 10px; z-index: 1000; }
+.leaflet-top.leaflet-right { top: 44px; }
+#export-toggle { width: auto; height: 30px; padding: 0 8px; background: #fff; border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); font-size: 12px; cursor: pointer; }
+#export-list { margin-top: 4px; background: #fff; border-radius: 4px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); padding: 6px 10px; min-width: 130px; }
+.export-row { display: flex; align-items: center; gap: 6px; }
+.export-btn { padding: 5px 10px; margin: 2px 0; font-size: 12px; cursor: pointer; border: 1px solid #ccc; background: #f5f5f5; border-radius: 2px; text-align: left; white-space: nowrap; }
+.export-btn:hover { background: #e0e0e0; }
+.lib-mark { font-size: 11px; white-space: nowrap; }
+.lib-mark[data-state="ok"] { color: #2e7d32; }
+.lib-mark[data-state="loading"] { color: #666; }
+.lib-mark[data-state="unavailable"] { color: #c62828; }
+#status-marks { display: flex; gap: 6px; }
+.status-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; white-space: nowrap; }
+#data-marks { display: flex; flex-wrap: wrap; gap: 6px; }
+#data-marks[hidden] { display: none; }
+.data-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; white-space: nowrap; }
+.site-channel { padding: 2px 8px; border-radius: 3px; border: 1px solid #ccc; background: #f5f5f5; color: #555; font-size: 12px; white-space: nowrap; }
+.site-channel[data-channel="release"] { background: #e8f5e9; border-color: #2e7d32; color: #2e7d32; }
+.site-channel[data-channel="dev"] { background: #fff3e0; border-color: #e65100; color: #e65100; }
+.site-channel[data-channel="unknown"] { background: #ffebee; border-color: #c62828; color: #c62828; }
+#toasts { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 2500; }
+.toast { display: flex; gap: 8px; align-items: center; background: #fff; border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); padding: 6px 10px; max-width: 480px; }
+#overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 3000; }
+#overlay[hidden] { display: none; }
+.overlay-box { background: #fff; border-radius: 6px; padding: 16px 20px; max-width: 560px; max-height: 80vh; overflow: auto; }
+.overlay-button { margin: 8px 8px 0 0; padding: 4px 12px; font-size: 13px; cursor: pointer; }
+.storage-keys { border-collapse: collapse; font-size: 12px; }
+.storage-keys th, .storage-keys td { border: 1px solid #ccc; padding: 2px 6px; text-align: left; }
+#meta { color: #666; font-size: 12px; }
+.meta-list { display: grid; grid-template-columns: max-content auto; row-gap: 2px; column-gap: 6px; align-items: baseline; margin: 0; }
+.meta-list dt, .meta-list dd { margin: 0; }
+.meta-update strong { color: #000; }
+#search-wrapper { position: relative; }
+#search { width: 280px; padding: 4px 8px; font-size: 12px; border: 1px solid #bbb; border-radius: 4px; }
+#search:focus { border-color: #4D7A20; outline: none; box-shadow: 0 0 0 2px rgba(77,122,32,0.15); }
+#suggest { position: absolute; top: calc(100% + 3px); left: 0; width: 360px; max-height: 240px; overflow-y: auto; background: #fff; border: 1px solid #bbb; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 2000; }
+#suggest[hidden] { display: none; }
+.suggest-item { padding: 5px 10px; font-size: 12px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+.suggest-item:hover, .suggest-item.active { background: #f0f7e6; }
+.suggest-code { font-weight: bold; color: #333; white-space: nowrap; }
+.suggest-name { color: #555; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest-elev { color: #888; font-size: 11px; white-space: nowrap; }
+.suggest-empty { padding: 5px 10px; font-size: 12px; color: #888; }
+#filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.filter-label { font-size: 12px; color: #555; white-space: nowrap; }
+#filters label { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+#filters input[type="checkbox"] { cursor: pointer; width: 13px; height: 13px; accent-color: currentColor; }
+.cat-count { color: #999; font-size: 11px; }
+.filter-cat[data-cat="add"] { color: #4D7A20; }
+.filter-cat[data-cat="band_change"] { color: #DC5D04; }
+.filter-cat[data-cat="no_change"] { color: #888; }
+.filter-cat[data-cat="delete"] { color: #C8101E; }
+.filter-cat[data-cat="review"] { color: #7B2FBE; }
+.filter-flag { color: #333; }
+.popup { min-width: 220px; }
+.popup-title { display: flex; align-items: center; gap: 4px; font-weight: bold; margin-bottom: 6px; }
+.popup-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; margin-left: 4px; color: #fff; background: #555; font-weight: normal; }
+.popup-row { margin: 3px 0; }
+.popup-label { display: inline-block; width: 96px; color: #555; vertical-align: top; }
+.popup-value { white-space: pre-wrap; }
+.popup-input { width: 130px; padding: 2px 4px; font-size: 12px; border: 1px solid #aaa; border-radius: 2px; }
+.popup-textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 3px 4px; font-size: 11px; font-family: sans-serif; border: 1px solid #aaa; border-radius: 2px; resize: vertical; box-sizing: border-box; }
+.popup-hint { font-size: 11px; color: #888; margin-top: 4px; }
+.popup-note { font-size: 11px; color: #7B2FBE; margin-top: 4px; }
+.popup-status { margin-top: 6px; padding-top: 4px; border-top: 1px solid #ddd; }
+.popup-manual-title { font-weight: bold; margin-top: 4px; }
+.popup-rationale { margin: 2px 0; padding: 3px 4px; background: #f5f5f5; font-size: 11px; white-space: pre-wrap; }
+.popup-act, .popup-reset { margin-top: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 2px; }
+.popup-jump { display: block; width: 100%; margin-top: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; border: 1px solid #4D7A20; background: #f0f7e6; border-radius: 2px; }
+.popup-jump:hover { background: #dff0c8; }
+.popup-raw { margin-top: 8px; border-top: 1px solid #ddd; padding-top: 4px; }
+.popup-raw summary { font-size: 11px; color: #888; cursor: pointer; }
+.popup-raw-row { font-size: 11px; font-family: monospace; color: #555; margin: 1px 0; }
+.popup-raw-row span { color: #333; font-weight: bold; }
+#panel-toggle { padding: 4px 12px; font-size: 13px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 3px; }
+#work-panel { box-sizing: border-box; width: 360px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #ccc; padding: 8px 12px; }
+.wp-section { margin-bottom: 12px; }
+.wp-section h2 { margin: 0 0 4px; font-size: 13px; }
+.wp-list, .wp-updates { margin: 4px 0; padding-left: 16px; }
+.wp-item { margin: 4px 0; font-size: 12px; }
+.wp-status, .wp-reason { margin-left: 6px; color: #555; }
+.wp-cond, .wp-note, .wp-file, .wp-source, .wp-count { font-size: 11px; color: #555; }
+.wp-notices { border-collapse: collapse; font-size: 11px; }
+.wp-notices th, .wp-notices td { border: 1px solid #ddd; padding: 1px 4px; }
+.wp-button, .wp-delete { margin: 2px 4px 2px 0; padding: 2px 8px; font-size: 12px; cursor: pointer; border: 1px solid #888; background: #f5f5f5; border-radius: 2px; }
+/* 仮: M-04。LLD 9.2.1 の表に無い。前のモック（viewer_mockup.html）に寄せて、ヘッダーを低く収める */
+#title { margin: 0; font-size: 14px; font-weight: bold; white-space: nowrap; }
+#meta { flex-shrink: 0; }
+.meta-list { grid-template-columns: repeat(4, max-content); }
+.meta-list dt.meta-updatelist { grid-column: 5; grid-row: 1 / span 2; }
+.meta-list dd.meta-updatelist { grid-column: 6; grid-row: 1 / span 2; }
+.meta-list:has(.meta-updatelist) { grid-template-columns: repeat(6, max-content); }
+.meta-list dd { white-space: nowrap; }
+.meta-update { display: inline; margin-right: 8px; }
+#header { flex-wrap: wrap; row-gap: 4px; }
+#search-wrapper { flex-shrink: 0; }
+#filters { display: grid; grid-template-columns: repeat(4, max-content); flex-shrink: 0; }
+#panel-toggle { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
+#status-marks { flex-wrap: wrap; min-width: 0; flex: 0 1 auto; }
+#status-marks:empty { display: none; }
+</style>
+<script id="leaflet-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+</head>
+<body>
+<div id="app">
+<header id="header">
+<h1 id="title">findsummits viewer</h1>
+<div id="meta"></div>
+<div id="search-wrapper"></div>
+<div id="filters"></div>
+<div id="status-marks"></div>
+<button id="panel-toggle" type="button">作業パネル</button>
+</header>
+<div id="main">
+<div id="map-wrap">
+<div id="map"></div>
+<div id="export-control"></div>
+</div>
+<aside id="work-panel" hidden>
+<section id="notice-history-section">
+<h2>知らせの履歴</h2>
+<ol id="notice-history"></ol>
+</section>
+</aside>
+</div>
+<div id="toasts"></div>
+<input id="exclusion-file" type="file" accept=".json,application/json" hidden>
+</div>
+<div id="overlay" hidden></div>
+<script src="merged_viewer_data.js"></script>
+<script id="findsummits-calc">
+// trace: LLD-index_calc
+'use strict';
+
+// ===== 9.1.2 の定数 =====
+
+// ===== 群「起動」=====
+
+function decide_open_mode(data, protocol) {
+  if (data !== undefined) return 'working';
+  if (protocol === 'http:' || protocol === 'https:') return 'public';
+  return 'neither';
+}
+
+// ===== 群「編集の記録と現在の状態」=====
+
+function _has(o, key) {
+  return Object.prototype.hasOwnProperty.call(o, key);
+}
+
+function _set_if_has(props, key, value) {
+  if (_has(props, key)) props[key] = value;
+}
+
+function _same_record_key(a, b) {
+  if (a.target !== b.target || a.action !== b.action) return false;
+  if (a.target === 'new') return a.lon === b.lon && a.lat === b.lat;
+  return a.summit_code === b.summit_code;
+}
+
+function _same_name_target(a, b) {
+  if (a.target !== b.target) return false;
+  if (a.target === 'new') return a.lon === b.lon && a.lat === b.lat;
+  return a.summit_code === b.summit_code && a.action === b.action;
+}
+
+function _key_of(r) {
+  return {target: r.target, lon: r.lon, lat: r.lat, summit_code: r.summit_code, action: r.action};
+}
+
+function _replace_or_push(arr, same, item) {
+  const out = arr.slice();
+  const i = out.findIndex(same);
+  if (i >= 0) out[i] = item;
+  else out.push(item);
+  return out;
+}
+
+function apply_edit(record, op) {
+  if (typeof record !== 'object' || record === null || typeof op !== 'object' || op === null) {
+    throw new TypeError('apply_edit');
+  }
+  const kinds = ['name_set', 'name_reset', 'manual_delete_decide', 'manual_delete_note', 'exclude', 'exclusion_remove', 'pending_return_set', 'pending_return_remove'];
+  if (!kinds.includes(op.kind)) throw new RangeError('op.kind');
+  if (op.kind === 'name_set' || op.kind === 'name_reset') {
+    if (op.target !== 'new' && op.target !== 'existing') throw new RangeError('op.target');
+    const fields = op.target === 'new' ? ['summit_name_jp', 'summit_name', 'rationale'] : ['rationale'];
+    if (!fields.includes(op.field)) throw new RangeError('op.field');
+  }
+  const out = Object.assign({}, record);
+  if (op.kind === 'name_set' || op.kind === 'name_reset') {
+    const probe = op.target === 'new'
+      ? {target: 'new', lon: op.lon, lat: op.lat}
+      : {target: 'existing', summit_code: op.summit_code, action: op.action};
+    const i = record.names.findIndex((n) => _same_name_target(n, probe));
+    if (op.kind === 'name_set') {
+      let item;
+      if (i >= 0) {
+        item = Object.assign({}, record.names[i]);
+        item[op.field] = op.value;
+      } else if (op.target === 'new') {
+        item = {target: 'new', lon: op.lon, lat: op.lat, summit_name_jp: null, summit_name: null, rationale: null};
+        item[op.field] = op.value;
+      } else {
+        item = {target: 'existing', summit_code: op.summit_code, action: op.action, rationale: op.value};
+      }
+      out.names = record.names.slice();
+      if (i >= 0) out.names[i] = item;
+      else out.names.push(item);
+      return out;
+    }
+    if (i < 0) return record;
+    out.names = record.names.slice();
+    if (op.target === 'new') {
+      const item = Object.assign({}, record.names[i]);
+      item[op.field] = null;
+      if (item.summit_name_jp === null && item.summit_name === null && item.rationale === null) out.names.splice(i, 1);
+      else out.names[i] = item;
+    } else {
+      out.names.splice(i, 1);
+    }
+    return out;
+  }
+  if (op.kind === 'manual_delete_decide' || op.kind === 'manual_delete_note') {
+    const i = record.manual_deletes.findIndex((m) => m.summit_code === op.summit_code);
+    let item;
+    if (i >= 0) item = Object.assign({}, record.manual_deletes[i]);
+    else item = {summit_code: op.summit_code, decision: '', note_draft: '', previous_decision: ''};
+    if (op.kind === 'manual_delete_decide') item.decision = op.decision;
+    else item.note_draft = op.note_draft;
+    out.manual_deletes = record.manual_deletes.slice();
+    if (i >= 0) out.manual_deletes[i] = item;
+    else out.manual_deletes.push(item);
+    return out;
+  }
+  if (op.kind === 'exclude') {
+    const k = op.key;
+    const item = {target: k.target, lon: k.lon, lat: k.lat, summit_code: k.summit_code, action: k.action, note: op.note.trim(), decided_generated_at: op.generated_at, conditions: op.conditions};
+    out.exclusions = _replace_or_push(record.exclusions, (r) => _same_record_key(r, k), item);
+    out.exclusions_unsynced = true;
+    return out;
+  }
+  if (op.kind === 'exclusion_remove') {
+    const i = record.exclusions.findIndex((r) => _same_record_key(r, op.key));
+    if (i < 0) return record;
+    const removed = record.exclusions[i];
+    out.exclusions = record.exclusions.slice();
+    out.exclusions.splice(i, 1);
+    out.exclusions_unsynced = true;
+    if (op.keep_note_draft === true) {
+      const draft = {record_key: _key_of(op.key), note_draft: removed.note};
+      out.exclusion_note_drafts = _replace_or_push(record.exclusion_note_drafts, (d) => _same_record_key(d.record_key, op.key), draft);
+    }
+    return out;
+  }
+  if (op.kind === 'pending_return_set') {
+    const k = op.key;
+    const item = {target: k.target, lon: k.lon, lat: k.lat, summit_code: k.summit_code, action: k.action, decided_generated_at: op.generated_at, conditions: op.conditions};
+    out.pending_returns = _replace_or_push(record.pending_returns, (r) => _same_record_key(r, k), item);
+    out.exclusions_unsynced = true;
+    return out;
+  }
+  // pending_return_remove
+  const i = record.pending_returns.findIndex((r) => _same_record_key(r, op.key));
+  if (i < 0) return record;
+  out.pending_returns = record.pending_returns.slice();
+  out.pending_returns.splice(i, 1);
+  out.exclusions_unsynced = true;
+  return out;
+}
+
+function _compare_record_keys(a, b) {
+  if (a.target !== b.target) return a.target === 'existing' ? -1 : 1;
+  if (a.target === 'existing') {
+    if (a.action !== b.action) return compare_code_points(a.action, b.action);
+    return compare_code_points(a.summit_code, b.summit_code);
+  }
+  if (a.lat !== b.lat) return a.lat < b.lat ? -1 : 1;
+  if (a.lon !== b.lon) return a.lon < b.lon ? -1 : 1;
+  return 0;
+}
+
+function derive_current_state(batch, record) {
+  if (typeof record !== 'object' || record === null) throw new TypeError('record');
+  for (const k of ['names', 'manual_deletes', 'exclusions', 'pending_returns']) {
+    if (!Array.isArray(record[k])) throw new TypeError('record.' + k);
+  }
+  const c = copy_features(batch);
+  const m = apply_manual_deletes(c.state, record.manual_deletes);
+  const n = apply_name_edits(m.state, record.names);
+  const x = apply_exclusions(n.state, record.exclusions);
+  const p = apply_pending_returns(x.state, record.pending_returns);
+  const state = p.state;
+  const ledger = x.ledger.map((e) => {
+    let applicable = null;
+    if (e.candidate !== null) {
+      const props = state[x.candidates[e.candidate].index].properties;
+      applicable = props.application_exclusion === '' && !(props.pending_match === 'same' && props.pending_return === false);
+    }
+    return {record: e.record, status: e.status, reason: e.reason, candidate: e.candidate, applicable};
+  }).sort((a, b) => _compare_record_keys(a.record, b.record));
+  const pending_returns = p.pending_returns.slice().sort((a, b) => _compare_record_keys(a.record, b.record));
+  const manual_notices = m.notices.slice().sort((a, b) => compare_code_points(a.summit_code, b.summit_code));
+  const name_notices = n.notices.slice().sort(_compare_record_keys);
+  return {
+    state,
+    ledger,
+    candidates: x.candidates,
+    pending_returns,
+    pending_candidates: p.candidates,
+    parent_pending_deletes: p.parent_pending_deletes,
+    notices: manual_notices.concat(name_notices),
+    errors: c.errors.concat(x.errors),
+  };
+}
+
+function _is_manual_delete_shape(p) {
+  return p.feature_type === 'summit' && p.match_status === 'unmatched' && p.category === 'review' && p.review_reason === 'unmatched' && p.review_group_id === '';
+}
+
+function _is_normal_delete_point(p) {
+  return p.feature_type === 'summit' && p.match_status === 'delete' && p.category === 'delete' && p.review_reason === '';
+}
+
+function copy_features(batch) {
+  if (!Array.isArray(batch.features)) throw new TypeError('batch.features');
+  const state = [];
+  const errors = [];
+  batch.features.forEach((f, index) => {
+    const src = f.properties;
+    if (typeof src !== 'object' || src === null) throw new TypeError('properties');
+    const props = {};
+    for (const k of Object.keys(src)) props[k] = src[k];
+    const out = {};
+    for (const k of Object.keys(f)) out[k] = f[k];
+    out.properties = props;
+    state.push(out);
+    const need = ['application_exclusion', 'exclusion_note', 'pending_applications', 'pending_match', 'pending_note', 'pending_return'];
+    if (_is_manual_delete_shape(src)) need.push('category', 'review_decision', 'review_note', 'rationale');
+    if (src.feature_type === 'peak' && src.category === 'add') need.push('summit_name', 'summit_name_jp', 'rationale');
+    if ((src.feature_type === 'peak' && src.category === 'band_change') || _is_normal_delete_point(src)) need.push('rationale');
+    for (const key of need) {
+      if (!_has(src, key)) {
+        errors.push({
+          kind: 'missing_property',
+          index,
+          feature_type: typeof src.feature_type === 'string' ? src.feature_type : null,
+          summit_code: typeof src.summit_code === 'string' ? src.summit_code : null,
+          property: key,
+        });
+      }
+    }
+  });
+  return {state, errors};
+}
+
+function apply_manual_deletes(state, manual_deletes) {
+  const notices = [];
+  for (const m of manual_deletes) {
+    if (m.decision !== 'delete') continue;
+    const hits = state.filter((f) => _is_manual_delete_shape(f.properties) && f.properties.summit_code === m.summit_code);
+    if (hits.length !== 1) {
+      notices.push({kind: 'manual_delete_not_applied', summit_code: m.summit_code, found: hits.length});
+      continue;
+    }
+    const props = hits[0].properties;
+    const note = m.note_draft.trim();
+    _set_if_has(props, 'category', 'delete');
+    _set_if_has(props, 'review_decision', 'delete');
+    _set_if_has(props, 'review_note', note);
+    _set_if_has(props, 'rationale', '担当者判断による削除申請\n対象：' + m.summit_code + '\n確認内容：' + (note === '' ? '未記入（担当者補記）' : note));
+    const apps = props.pending_applications;
+    if (Array.isArray(apps) && apps.some((a) => a.match === 'held')) {
+      const next = apps.map((a) => {
+        const c = Object.assign({}, a);
+        if (c.match === 'held') {
+          if (c.action === 'delete') c.match = 'same';
+          else if (c.action === 'change') c.match = 'different';
+        }
+        return c;
+      });
+      _set_if_has(props, 'pending_applications', next);
+      _set_if_has(props, 'pending_match', next.some((a) => a.match === 'same') ? 'same' : 'different');
+    }
+  }
+  return {state, notices};
+}
+
+function apply_name_edits(state, names) {
+  const notices = [];
+  for (const e of names) {
+    let hits;
+    if (e.target === 'new') {
+      hits = state.filter((f) => {
+        const p = f.properties;
+        return p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant') &&
+          f.geometry.coordinates[0] === e.lon && f.geometry.coordinates[1] === e.lat;
+      });
+      for (const f of hits) {
+        for (const k of ['summit_name_jp', 'summit_name', 'rationale']) {
+          if (e[k] !== null) _set_if_has(f.properties, k, e[k]);
+        }
+      }
+    } else {
+      hits = state.filter((f) => {
+        const p = f.properties;
+        if (p.summit_code !== e.summit_code) return false;
+        if (e.action === 'band_change') return p.feature_type === 'peak' && p.category === 'band_change';
+        return _is_normal_delete_point(p);
+      });
+      for (const f of hits) _set_if_has(f.properties, 'rationale', e.rationale);
+    }
+    if (hits.length === 0) {
+      notices.push(e.target === 'new'
+        ? {kind: 'name_edit_not_applied', target: 'new', lon: e.lon, lat: e.lat, summit_code: null, action: null}
+        : {kind: 'name_edit_not_applied', target: 'existing', lon: null, lat: null, summit_code: e.summit_code, action: e.action});
+    }
+  }
+  return {state, notices};
+}
+
+function _prop_or_null(props, key) {
+  return _has(props, key) && props[key] !== undefined ? props[key] : null;
+}
+
+function _lon(f) {
+  return f.geometry.coordinates[0];
+}
+
+function _lat(f) {
+  return f.geometry.coordinates[1];
+}
+
+// 行を生む点の位置 → members、と線の数の不一致
+function _row_members(state) {
+  const members = new Map();
+  const errors = [];
+  state.forEach((f, i) => {
+    const p = f.properties;
+    if (p.feature_type === 'peak' && (p.category === 'add' || p.category === 'band_change')) {
+      const code = p.summit_code;
+      const m = [];
+      if (code === '') m.push(i);
+      else state.forEach((g, j) => { if (g.properties.category === p.category && g.properties.summit_code === code) m.push(j); });
+      members.set(i, m);
+    }
+  });
+  // 通常の削除: dominant_peak_code と座標で組に分け、順位で線と結ぶ
+  const groups = [];
+  state.forEach((f, i) => {
+    const p = f.properties;
+    if (!_is_normal_delete_point(p)) return;
+    let g = groups.find((x) => x.parent === p.dominant_peak_code && x.lon === _lon(f) && x.lat === _lat(f));
+    if (!g) {
+      g = {parent: p.dominant_peak_code, lon: _lon(f), lat: _lat(f), points: []};
+      groups.push(g);
+    }
+    g.points.push(i);
+  });
+  for (const g of groups) {
+    const lines = [];
+    if (g.parent !== '') {
+      state.forEach((f, j) => {
+        const p = f.properties;
+        if (p.feature_type !== 'coord_diff' || p.category !== 'delete' || p.summit_code !== g.parent) return;
+        const c = f.geometry.coordinates;
+        const end = c[c.length - 1];
+        if (end[0] === g.lon && end[1] === g.lat) lines.push(j);
+      });
+    }
+    if (lines.length === g.points.length) {
+      g.points.forEach((pi, k) => members.set(pi, [pi, lines[k]].sort((a, b) => a - b)));
+    } else {
+      g.points.forEach((pi) => members.set(pi, [pi]));
+      errors.push({
+        kind: 'coord_diff_count_mismatch',
+        parent_summit_code: g.parent,
+        summit_codes: g.points.map((pi) => state[pi].properties.summit_code),
+        summit_count: g.points.length,
+        line_count: lines.length,
+      });
+    }
+  }
+  return {members, errors};
+}
+
+function _exclusion_candidates(state) {
+  const out = [];
+  state.forEach((f, i) => {
+    const p = f.properties;
+    if (p.feature_type === 'peak' && p.category === 'add') {
+      const children = [];
+      if (p.summit_code !== '') {
+        for (const g of state) {
+          const q = g.properties;
+          if (_is_normal_delete_point(q) && q.dominant_peak_code === p.summit_code && !children.includes(q.summit_code)) children.push(q.summit_code);
+        }
+      }
+      children.sort(compare_code_points);
+      out.push({index: i, key: {target: 'new', lon: _lon(f), lat: _lat(f), summit_code: null, action: 'add'},
+        conditions: {match_status: _prop_or_null(p, 'match_status'), peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points'), child_delete_codes: children}});
+    } else if (p.feature_type === 'peak' && p.category === 'band_change') {
+      const az = p.summit_code === '' ? [] : state.filter((g) => g.properties.feature_type === 'summit' && g.properties.match_status === 'matched' && g.properties.summit_code === p.summit_code);
+      const s = az.length === 1 ? az[0] : null;
+      out.push({index: i, key: {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'band_change'},
+        conditions: {match_status: _prop_or_null(p, 'match_status'), summit_lon: s ? _lon(s) : null, summit_lat: s ? _lat(s) : null, sota_alt_m: s ? _prop_or_null(s.properties, 'sota_alt_m') : null, peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points')}});
+    } else if (_is_normal_delete_point(p)) {
+      const parents = p.dominant_peak_code === '' ? [] : state.filter((g) => g.properties.feature_type === 'peak' && g.properties.summit_code === p.dominant_peak_code);
+      const par = parents.length === 1 ? parents[0] : null;
+      out.push({index: i, key: {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'delete'},
+        conditions: {match_status: _prop_or_null(p, 'match_status'), summit_lon: _lon(f), summit_lat: _lat(f), sota_alt_m: _prop_or_null(p, 'sota_alt_m'),
+          parent_summit_code: par && par.properties.match_status === 'matched' ? par.properties.summit_code : null,
+          parent_lon: par ? _lon(par) : null, parent_lat: par ? _lat(par) : null,
+          parent_elev: par ? _prop_or_null(par.properties, 'peak_elev') : null, parent_prominence: par ? _prop_or_null(par.properties, 'prominence') : null}});
+    }
+  });
+  return out;
+}
+
+function _same_code_set(a, b) {
+  if (!Array.isArray(a)) return false;
+  const sa = new Set(a);
+  const sb = new Set(b);
+  if (sa.size !== sb.size) return false;
+  for (const v of sa) if (!sb.has(v)) return false;
+  return true;
+}
+
+function _conditions_equal(action, have, want) {
+  if (typeof have !== 'object' || have === null) return false;
+  for (const k of Object.keys(want)) {
+    if (k === 'child_delete_codes') {
+      if (!_same_code_set(have[k], want[k])) return false;
+    } else if (have[k] !== want[k]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function apply_exclusions(state, exclusions) {
+  const candidates = _exclusion_candidates(state);
+  const rm = _row_members(state);
+  for (const c of candidates) c.members = rm.members.get(c.index) || [c.index];
+  const ledger = exclusions.map((r) => {
+    let picked;
+    if (r.target === 'new') picked = candidates.filter((c) => c.key.action === 'add' && c.key.lon === r.lon && c.key.lat === r.lat);
+    else picked = candidates.filter((c) => c.key.action !== 'add' && c.key.summit_code === r.summit_code);
+    if (picked.length === 0) {
+      const exists = r.target === 'new'
+        ? state.some((f) => f.properties.feature_type === 'peak' && _lon(f) === r.lon && _lat(f) === r.lat)
+        : state.some((f) => f.properties.summit_code === r.summit_code && (f.properties.feature_type === 'peak' || f.properties.feature_type === 'summit'));
+      return {record: r, status: 'not_applied', reason: exists ? 'not_target' : 'target_missing', candidate: null};
+    }
+    if (picked.length > 1) return {record: r, status: 'not_applied', reason: 'not_unique', candidate: null};
+    const ci = candidates.indexOf(picked[0]);
+    if (picked[0].key.action !== r.action) return {record: r, status: 'not_applied', reason: 'action_changed', candidate: ci};
+    if (!_conditions_equal(r.action, r.conditions, picked[0].conditions)) return {record: r, status: 'not_applied', reason: 'conditions_changed', candidate: ci};
+    return {record: r, status: 'applied', reason: null, candidate: ci};
+  });
+  const manual = new Set();
+  for (const e of ledger) {
+    if (e.status !== 'applied') continue;
+    for (const j of candidates[e.candidate].members) {
+      _set_if_has(state[j].properties, 'application_exclusion', 'manual');
+      _set_if_has(state[j].properties, 'exclusion_note', e.record.note);
+      manual.add(j);
+    }
+  }
+  for (const e of ledger) {
+    if (e.status !== 'applied') continue;
+    const c = candidates[e.candidate];
+    if (c.key.action !== 'add') continue;
+    const parent_code = state[c.index].properties.summit_code;
+    if (parent_code === '') continue;
+    for (const d of candidates) {
+      if (d.key.action !== 'delete') continue;
+      if (state[d.index].properties.dominant_peak_code !== parent_code) continue;
+      if (manual.has(d.index)) continue;
+      for (const j of d.members) {
+        _set_if_has(state[j].properties, 'application_exclusion', 'parent_add');
+        _set_if_has(state[j].properties, 'exclusion_note', '追加候補 ' + parent_code + ' を除外したため削除申請を保留');
+      }
+    }
+  }
+  // 画面へ返す候補は 4 つのキー（index, key, conditions, members）
+  return {state, ledger, candidates, errors: rm.errors};
+}
+
+const _pending_app_keys = ['action', 'summit_code', 'lat', 'lon', 'new_points', 'applicant', 'applied_on'];
+
+function _pending_app_key(a) {
+  const o = {};
+  for (const k of _pending_app_keys) o[k] = _has(a, k) && a[k] !== undefined ? a[k] : null;
+  return o;
+}
+
+function _same_app(a, b) {
+  return _pending_app_keys.every((k) => a[k] === b[k]);
+}
+
+function _pending_applications_of(p) {
+  const apps = Array.isArray(p.pending_applications) ? p.pending_applications : [];
+  const out = [];
+  for (const a of apps) {
+    if (typeof a !== 'object' || a === null || a.match !== 'same') continue;
+    const k = _pending_app_key(a);
+    if (!out.some((x) => _same_app(x, k))) out.push(k);
+  }
+  return out;
+}
+
+function _app_sets_equal(a, b) {
+  if (!Array.isArray(a)) return false;
+  const ok = (x) => typeof x === 'object' && x !== null;
+  if (!a.every(ok) || !b.every(ok)) return false;
+  return a.every((x) => b.some((y) => _same_app(x, y))) && b.every((y) => a.some((x) => _same_app(x, y)));
+}
+
+function apply_pending_returns(state, pending_returns) {
+  const rm = _row_members(state);
+  const candidates = [];
+  state.forEach((f, i) => {
+    const p = f.properties;
+    if (p.pending_match !== 'same') return;
+    let key = null;
+    let origin = 'normal';
+    let members = null;
+    if (p.feature_type === 'summit' && p.match_status === 'unmatched' && p.category === 'delete') {
+      key = {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'delete'};
+      origin = 'manual_delete';
+      members = [i];
+    } else if (p.feature_type === 'peak' && p.category === 'add') {
+      key = {target: 'new', lon: _lon(f), lat: _lat(f), summit_code: null, action: 'add'};
+    } else if (p.feature_type === 'peak' && p.category === 'band_change') {
+      key = {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'band_change'};
+    } else if (_is_normal_delete_point(p)) {
+      key = {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'delete'};
+    }
+    if (key === null) return;
+    if (members === null) members = rm.members.get(i) || [i];
+    candidates.push({index: i, key, conditions: {applications: _pending_applications_of(p), origin}, members});
+  });
+  const entries = pending_returns.map((r) => {
+    const picked = r.target === 'new'
+      ? candidates.filter((c) => c.key.target === 'new' && c.key.lon === r.lon && c.key.lat === r.lat)
+      : candidates.filter((c) => c.key.target === 'existing' && c.key.summit_code === r.summit_code && c.key.action === r.action);
+    if (picked.length === 0) {
+      const same_key = state.some((f) => {
+        const p = f.properties;
+        if (p.pending_match === 'same') return false;
+        if (r.target === 'new') return p.feature_type === 'peak' && p.category === 'add' && _lon(f) === r.lon && _lat(f) === r.lat;
+        if (p.summit_code !== r.summit_code) return false;
+        if (r.action === 'band_change') return p.feature_type === 'peak' && p.category === 'band_change';
+        return _is_normal_delete_point(p) || (p.feature_type === 'summit' && p.match_status === 'unmatched' && p.category === 'delete');
+      });
+      const other = state.some((f) => {
+        const p = f.properties;
+        if (p.category !== 'no_change' && p.category !== 'review') return false;
+        if (r.target === 'new') return p.feature_type === 'peak' && _lon(f) === r.lon && _lat(f) === r.lat;
+        return p.summit_code === r.summit_code && (p.feature_type === 'peak' || p.feature_type === 'summit');
+      });
+      return {record: r, status: 'not_applied', reason: same_key || other ? 'not_target' : 'target_missing', candidate: null};
+    }
+    if (picked.length > 1) return {record: r, status: 'not_applied', reason: 'not_unique', candidate: null};
+    const ci = candidates.indexOf(picked[0]);
+    const c = r.conditions;
+    const same = typeof c === 'object' && c !== null && c.origin === picked[0].conditions.origin && _app_sets_equal(c.applications, picked[0].conditions.applications);
+    if (!same) return {record: r, status: 'not_applied', reason: 'conditions_changed', candidate: ci};
+    return {record: r, status: 'applied', reason: null, candidate: ci};
+  });
+  for (const e of entries) {
+    if (e.status !== 'applied') continue;
+    for (const j of candidates[e.candidate].members) _set_if_has(state[j].properties, 'pending_return', true);
+  }
+  const parent_pending_deletes = [];
+  state.forEach((f, i) => {
+    const p = f.properties;
+    if (!(p.feature_type === 'peak' && p.category === 'add' && p.summit_code !== '' && p.pending_match === 'same' && p.pending_return === false && p.application_exclusion === '')) return;
+    state.forEach((g, j) => {
+      const q = g.properties;
+      if (!_is_normal_delete_point(q) || q.dominant_peak_code !== p.summit_code || q.application_exclusion !== '') return;
+      if (q.pending_match === 'same' && q.pending_return === false) return;
+      parent_pending_deletes.push({index: j, summit_code: q.summit_code, parent_index: i, parent_summit_code: p.summit_code});
+    });
+  });
+  return {state, pending_returns: entries, candidates, parent_pending_deletes};
+}
+
+// ===== 群「保存と引き継ぎ」=====
+
+const _storage_prefix = 'findsummits:1:';
+const _storage_key_re = /^findsummits:1:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+
+function _empty_record() {
+  return {names: [], manual_deletes: [], exclusions: [], exclusion_note_drafts: [], pending_returns: [], exclusions_unsynced: false};
+}
+
+function _is_plain_object(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function storage_key(generated_at) {
+  if (typeof generated_at !== 'string') throw new TypeError('generated_at');
+  return _storage_prefix + generated_at;
+}
+
+function build_storage_value(record, generated_at) {
+  if (!_is_plain_object(record)) throw new TypeError('record');
+  for (const k of ['names', 'manual_deletes', 'exclusions', 'exclusion_note_drafts', 'pending_returns']) {
+    if (!Array.isArray(record[k])) throw new TypeError('record.' + k);
+  }
+  if (typeof record.exclusions_unsynced !== 'boolean') throw new TypeError('record.exclusions_unsynced');
+  if (typeof generated_at !== 'string') throw new TypeError('generated_at');
+  return JSON.stringify({
+    schema_version: 1,
+    generated_at,
+    names: record.names,
+    manual_deletes: record.manual_deletes,
+    exclusions: record.exclusions,
+    exclusion_note_drafts: record.exclusion_note_drafts,
+    pending_returns: record.pending_returns,
+    exclusions_unsynced: record.exclusions_unsynced,
+  });
+}
+
+function _is_number(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function _name_shape(e) {
+  if (!_is_plain_object(e)) return null;
+  if (e.target === 'new') {
+    if (_check_key_set(e, ['target', 'lon', 'lat', 'summit_name_jp', 'summit_name', 'rationale'], []) !== null) return null;
+    if (!_is_number(e.lon) || e.lon < -180 || e.lon > 180 || !_is_number(e.lat) || e.lat < -90 || e.lat > 90) return null;
+    for (const k of ['summit_name_jp', 'summit_name', 'rationale']) if (e[k] !== null && typeof e[k] !== 'string') return null;
+    return 'new';
+  }
+  if (e.target === 'existing') {
+    if (_check_key_set(e, ['target', 'summit_code', 'action', 'rationale'], []) !== null) return null;
+    if (typeof e.summit_code !== 'string' || (e.action !== 'band_change' && e.action !== 'delete') || typeof e.rationale !== 'string') return null;
+    return 'existing';
+  }
+  return null;
+}
+
+function _ignored_name(e, index, reason) {
+  const out = {index, reason, target: null, lon: null, lat: null, summit_code: null, action: null};
+  if (_is_plain_object(e)) {
+    if (e.target === 'new' && _is_number(e.lon) && e.lon >= -180 && e.lon <= 180 && _is_number(e.lat) && e.lat >= -90 && e.lat <= 90) {
+      out.target = 'new';
+      out.lon = e.lon;
+      out.lat = e.lat;
+    } else if (e.target === 'existing' && typeof e.summit_code === 'string' && (e.action === 'band_change' || e.action === 'delete')) {
+      out.target = 'existing';
+      out.summit_code = e.summit_code;
+      out.action = e.action;
+    }
+  }
+  return out;
+}
+
+function parse_storage_value(value, generated_at) {
+  if (typeof value !== 'string' || typeof generated_at !== 'string') throw new TypeError('parse_storage_value');
+  const rejected = {record: _empty_record(), rejected: true, names_ignored: [], manual_deletes_ignored: [], exclusions_failure: null, pending_returns_failure: null};
+  let v;
+  try {
+    v = JSON.parse(value);
+  } catch (e) {
+    return rejected;
+  }
+  if (!_is_plain_object(v)) return rejected;
+  if (v.schema_version !== 1) return rejected;
+  if (typeof v.generated_at !== 'string' || v.generated_at !== generated_at) return rejected;
+  if (!Array.isArray(v.names) || !Array.isArray(v.manual_deletes)) return rejected;
+  for (const k of ['exclusions', 'exclusion_note_drafts']) if (_has(v, k) && !Array.isArray(v[k])) return rejected;
+  if (_has(v, 'exclusions_unsynced') && typeof v.exclusions_unsynced !== 'boolean') return rejected;
+
+  // 2. names（示さずに除いた要素と形の外れた要素は、重なりに数えない）
+  const shaped = v.names.map((e) => _name_shape(e));
+  const dropped = new Set();
+  v.names.forEach((e, i) => {
+    if (shaped[i] === 'new' && e.summit_name_jp === null && e.summit_name === null && e.rationale === null) dropped.add(i);
+  });
+  const names = [];
+  const names_ignored = [];
+  const live = v.names.map((e, i) => i).filter((i) => shaped[i] !== null && !dropped.has(i));
+  v.names.forEach((e, i) => {
+    if (dropped.has(i)) return;
+    if (shaped[i] === null) {
+      names_ignored.push(_ignored_name(e, i, 'invalid'));
+      return;
+    }
+    if (live.some((j) => j !== i && _same_name_target(e, v.names[j]))) {
+      names_ignored.push(_ignored_name(e, i, 'duplicate'));
+      return;
+    }
+    names.push(shaped[i] === 'new'
+      ? {target: 'new', lon: e.lon, lat: e.lat, summit_name_jp: e.summit_name_jp, summit_name: e.summit_name, rationale: e.rationale}
+      : {target: 'existing', summit_code: e.summit_code, action: e.action, rationale: e.rationale});
+  });
+
+  // 3. manual_deletes
+  const md_shape = (e) => _is_plain_object(e) && _check_key_set(e, ['summit_code', 'decision', 'note_draft', 'previous_decision'], []) === null &&
+    typeof e.summit_code === 'string' && (e.decision === 'delete' || e.decision === '') && (e.previous_decision === 'delete' || e.previous_decision === '') && typeof e.note_draft === 'string';
+  const manual_deletes_ignored = [];
+  const md_live = v.manual_deletes.map((e, i) => i).filter((i) => md_shape(v.manual_deletes[i]));
+  const manual_deletes = [];
+  v.manual_deletes.forEach((e, i) => {
+    const code = _is_plain_object(e) && typeof e.summit_code === 'string' ? e.summit_code : null;
+    if (!md_shape(e)) {
+      manual_deletes_ignored.push({index: i, reason: 'invalid', summit_code: code});
+      return;
+    }
+    if (md_live.some((j) => j !== i && v.manual_deletes[j].summit_code === e.summit_code)) {
+      manual_deletes_ignored.push({index: i, reason: 'duplicate', summit_code: code});
+      return;
+    }
+    manual_deletes.push({summit_code: e.summit_code, decision: e.decision, note_draft: e.note_draft, previous_decision: e.previous_decision});
+  });
+
+  // 4. exclusions
+  let exclusions = [];
+  let exclusions_failure = null;
+  if (_has(v, 'exclusions')) {
+    exclusions_failure = _check_exclusion_records(v.exclusions, 'exclusions');
+    if (exclusions_failure === null) exclusions = v.exclusions.map(_canonical_exclusion_record);
+  }
+
+  // 5. exclusion_note_drafts
+  const exclusion_note_drafts = [];
+  if (_has(v, 'exclusion_note_drafts')) {
+    const d_shape = (e) => _is_plain_object(e) && _check_key_set(e, ['record_key', 'note_draft'], []) === null &&
+      _is_plain_object(e.record_key) && _check_key_set(e.record_key, ['target', 'lon', 'lat', 'summit_code', 'action'], []) === null &&
+      _check_record_key_part(e.record_key, []) === null && typeof e.note_draft === 'string';
+    const d = v.exclusion_note_drafts;
+    const d_live = d.map((e, i) => i).filter((i) => d_shape(d[i]));
+    for (const i of d_live) {
+      if (d_live.some((j) => j !== i && _same_record_key(d[i].record_key, d[j].record_key))) continue;
+      exclusion_note_drafts.push({record_key: _key_of(d[i].record_key), note_draft: d[i].note_draft});
+    }
+  }
+
+  // 6. pending_returns
+  let pending_returns = [];
+  let pending_returns_failure = null;
+  if (_has(v, 'pending_returns')) {
+    pending_returns_failure = _check_pending_returns(v.pending_returns, 'pending_returns');
+    if (pending_returns_failure === null) pending_returns = v.pending_returns.map(_canonical_pending_return);
+  }
+
+  // 7・8
+  const exclusions_unsynced = _has(v, 'exclusions_unsynced') ? v.exclusions_unsynced : false;
+  return {
+    record: {names, manual_deletes, exclusions, exclusion_note_drafts, pending_returns, exclusions_unsynced},
+    rejected: false,
+    names_ignored: names_ignored,
+    manual_deletes_ignored,
+    exclusions_failure,
+    pending_returns_failure,
+  };
+}
+
+function select_inherit_source(keys, generated_at) {
+  if (!Array.isArray(keys) || typeof generated_at !== 'string') throw new TypeError('select_inherit_source');
+  for (const k of keys) if (typeof k !== 'string') throw new TypeError('keys');
+  if (keys.includes(storage_key(generated_at))) return {current_exists: true, key: null, generated_at: null};
+  let best = null;
+  for (const k of keys) {
+    if (!_storage_key_re.test(k)) continue;
+    const g = k.slice(_storage_prefix.length);
+    if (compare_code_points(g, generated_at) !== -1) continue;
+    if (best === null || compare_code_points(g, best) === 1) best = g;
+  }
+  if (best === null) return {current_exists: false, key: null, generated_at: null};
+  return {current_exists: false, key: _storage_prefix + best, generated_at: best};
+}
+
+function decide_inherit_prompt(parsed) {
+  if (parsed === null) return {kind: 'none'};
+  if (!_is_plain_object(parsed)) throw new TypeError('parsed');
+  if (parsed.rejected) return {kind: 'broken'};
+  const r = parsed.record;
+  const counts = {names: r.names.length, manual_deletes: r.manual_deletes.length, exclusions: r.exclusions.length, pending_returns: r.pending_returns.length};
+  if (counts.names === 0 && counts.manual_deletes === 0 && counts.exclusions === 0 && counts.pending_returns === 0 &&
+      parsed.names_ignored.length === 0 && parsed.manual_deletes_ignored.length === 0 &&
+      parsed.exclusions_failure === null && parsed.pending_returns_failure === null) {
+    return {kind: 'none'};
+  }
+  return {kind: 'ask', counts, names_ignored: parsed.names_ignored, manual_deletes_ignored: parsed.manual_deletes_ignored,
+    exclusions_failure: parsed.exclusions_failure, pending_returns_failure: parsed.pending_returns_failure};
+}
+
+function inherit_records(source, batch) {
+  if (!_is_plain_object(source)) throw new TypeError('source');
+  for (const k of ['names', 'manual_deletes', 'exclusions', 'pending_returns']) if (!Array.isArray(source[k])) throw new TypeError('source.' + k);
+  if (typeof source.exclusions_unsynced !== 'boolean') throw new TypeError('source.exclusions_unsynced');
+  const state = copy_features(batch).state;
+  const names = [];
+  const names_not_applied = [];
+  for (const e of source.names) {
+    let hit;
+    if (e.target === 'new') {
+      hit = state.some((f) => {
+        const p = f.properties;
+        return p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant') && _lon(f) === e.lon && _lat(f) === e.lat;
+      });
+    } else {
+      hit = state.some((f) => {
+        const p = f.properties;
+        if (p.summit_code !== e.summit_code) return false;
+        if (e.action === 'band_change') return p.feature_type === 'peak' && p.category === 'band_change';
+        return _is_normal_delete_point(p);
+      });
+    }
+    if (hit) names.push(e);
+    else names_not_applied.push(e.target === 'new'
+      ? {target: 'new', lon: e.lon, lat: e.lat, summit_code: null, action: null}
+      : {target: 'existing', lon: null, lat: null, summit_code: e.summit_code, action: e.action});
+  }
+  const manual_deletes = [];
+  const manual_deletes_not_applied = [];
+  for (const m of source.manual_deletes) {
+    const n = state.filter((f) => _is_manual_delete_shape(f.properties) && f.properties.summit_code === m.summit_code).length;
+    if (n === 1) manual_deletes.push({summit_code: m.summit_code, decision: '', note_draft: m.note_draft, previous_decision: m.decision === 'delete' ? 'delete' : ''});
+    else manual_deletes_not_applied.push(m.summit_code);
+  }
+  return {
+    record: {names, manual_deletes, exclusions: source.exclusions.slice(), exclusion_note_drafts: [], pending_returns: source.pending_returns.slice(), exclusions_unsynced: source.exclusions_unsynced},
+    names_not_applied,
+    manual_deletes_not_applied,
+  };
+}
+
+function summarize_storage_entry(key, value) {
+  if (typeof key !== 'string' || key.indexOf('findsummits:') !== 0 || typeof value !== 'string') throw new TypeError('summarize_storage_entry');
+  const rest = key.slice('findsummits:'.length);
+  const colon = rest.indexOf(':');
+  const version = colon < 0 ? rest : rest.slice(0, colon);
+  const length = value.length;
+  if (version !== '1' || colon < 0) return {version, generated_at: null, counts: null, length};
+  const generated_at = rest.slice(colon + 1);
+  const p = parse_storage_value(value, generated_at);
+  const counts = p.rejected ? null : {names: p.record.names.length, manual_deletes: p.record.manual_deletes.length, exclusions: p.record.exclusions.length, pending_returns: p.record.pending_returns.length};
+  return {version, generated_at, counts, length};
+}
+
+// ===== 群「除外判断ファイル」=====
+
+const _conditions_keys = {
+  add: ['match_status', 'peak_lon', 'peak_lat', 'peak_elev', 'prominence', 'points', 'child_delete_codes'],
+  band_change: ['match_status', 'summit_lon', 'summit_lat', 'sota_alt_m', 'peak_lon', 'peak_lat', 'peak_elev', 'prominence', 'points'],
+  delete: ['match_status', 'summit_lon', 'summit_lat', 'sota_alt_m', 'parent_summit_code', 'parent_lon', 'parent_lat', 'parent_elev', 'parent_prominence'],
+};
+const _exclusion_record_keys = ['target', 'lon', 'lat', 'summit_code', 'action', 'note', 'decided_generated_at', 'conditions'];
+const _pending_return_keys = ['target', 'lon', 'lat', 'summit_code', 'action', 'decided_generated_at', 'conditions'];
+
+function _value_or_null(o, key) {
+  return _has(o, key) && o[key] !== undefined ? o[key] : null;
+}
+
+function _canonical_exclusion_record(r) {
+  const out = {};
+  for (const k of _exclusion_record_keys) out[k] = _value_or_null(r, k);
+  const c = out.conditions;
+  if (_is_plain_object(c) && _has(_conditions_keys, out.action)) {
+    const nc = {};
+    for (const k of _conditions_keys[out.action]) nc[k] = _value_or_null(c, k);
+    const cd = nc.child_delete_codes;
+    if (Array.isArray(cd) && cd.every((x) => typeof x === 'string')) {
+      const u = [];
+      for (const x of cd) if (!u.includes(x)) u.push(x);
+      nc.child_delete_codes = u.sort(compare_code_points);
+    }
+    out.conditions = nc;
+  }
+  return out;
+}
+
+function _canonical_pending_return(r) {
+  const out = {};
+  for (const k of _pending_return_keys) out[k] = _value_or_null(r, k);
+  const c = out.conditions;
+  if (_is_plain_object(c)) {
+    let apps = _value_or_null(c, 'applications');
+    const origin = _value_or_null(c, 'origin');
+    if (Array.isArray(apps) && apps.every(_is_plain_object)) {
+      const u = [];
+      for (const a of apps) {
+        const k = {};
+        for (const key of _pending_app_keys) k[key] = _value_or_null(a, key);
+        if (!u.some((x) => _same_app(x, k))) u.push(k);
+      }
+      apps = u.sort(_compare_pending_applications);
+    }
+    out.conditions = {applications: apps, origin};
+  }
+  return out;
+}
+
+function _cmp_str(a, b) {
+  const sa = typeof a === 'string';
+  const sb = typeof b === 'string';
+  if (sa && sb) return compare_code_points(a, b);
+  if (sa) return 1;
+  if (sb) return -1;
+  return 0;
+}
+
+function _cmp_num(a, b) {
+  const na = typeof a === 'number';
+  const nb = typeof b === 'number';
+  if (na && nb) return a < b ? -1 : a > b ? 1 : 0;
+  if (na) return 1;
+  if (nb) return -1;
+  return 0;
+}
+
+function _compare_pending_applications(a, b) {
+  const order = (x) => (x === 'add' ? 0 : x === 'change' ? 1 : x === 'delete' ? 2 : 3);
+  let c = _cmp_str(a.applied_on, b.applied_on);
+  if (c !== 0) return c;
+  if (order(a.action) !== order(b.action)) return order(a.action) < order(b.action) ? -1 : 1;
+  if (a.action === 'add') {
+    c = _cmp_num(a.lat, b.lat) || _cmp_num(a.lon, b.lon);
+  } else {
+    c = _cmp_str(a.summit_code, b.summit_code);
+  }
+  if (c !== 0) return c;
+  c = _cmp_str(a.applicant, b.applicant);
+  if (c !== 0) return c;
+  return _cmp_str(a.summit_code, b.summit_code) || _cmp_num(a.lat, b.lat) || _cmp_num(a.lon, b.lon) || _cmp_num(a.new_points, b.new_points);
+}
+
+function compare_code_points(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') throw new TypeError('compare_code_points');
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ca = a.codePointAt(i);
+    const cb = b.codePointAt(j);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    i += ca > 0xffff ? 2 : 1;
+    j += cb > 0xffff ? 2 : 1;
+  }
+  const ra = a.length - i;
+  const rb = b.length - j;
+  if (ra === rb) return 0;
+  return ra < rb ? -1 : 1;
+}
+
+function _failure(kind, path) {
+  return {kind, path};
+}
+
+function _check_key_set(o, keys, path) {
+  for (const k of keys) if (!_has(o, k)) return _failure('missing_key', path.concat([k]));
+  for (const k of Object.keys(o)) if (!keys.includes(k)) return _failure('extra_key', path.concat([k]));
+  return null;
+}
+
+function _check_number(v, key, path, nullable) {
+  if (nullable && v === null) return null;
+  if (!_is_number(v)) return _failure('bad_value', path.concat([key]));
+  if ((key === 'lon' || key.endsWith('_lon')) && (v < -180 || v > 180)) return _failure('bad_value', path.concat([key]));
+  if ((key === 'lat' || key.endsWith('_lat')) && (v < -90 || v > 90)) return _failure('bad_value', path.concat([key]));
+  return null;
+}
+
+function _check_record_key_part(o, path) {
+  if (o.target !== 'new' && o.target !== 'existing') return _failure('bad_value', path.concat(['target']));
+  if (o.target === 'new' ? o.action !== 'add' : (o.action !== 'band_change' && o.action !== 'delete')) return _failure('bad_value', path.concat(['action']));
+  if (o.target === 'new') {
+    return _check_number(o.lon, 'lon', path, false) || _check_number(o.lat, 'lat', path, false) ||
+      (o.summit_code === null ? null : _failure('bad_value', path.concat(['summit_code'])));
+  }
+  if (o.lon !== null) return _failure('bad_value', path.concat(['lon']));
+  if (o.lat !== null) return _failure('bad_value', path.concat(['lat']));
+  if (typeof o.summit_code !== 'string' || o.summit_code === '') return _failure('bad_value', path.concat(['summit_code']));
+  return null;
+}
+
+function _check_duplicates(value, name) {
+  for (let j = 1; j < value.length; j++) {
+    for (let i = 0; i < j; i++) {
+      const a = value[i];
+      const b = value[j];
+      if (a.target === b.target && a.lon === b.lon && a.lat === b.lat && a.summit_code === b.summit_code && a.action === b.action) {
+        return {kind: 'duplicate_key', path: [name, j], first: i};
+      }
+    }
+  }
+  return null;
+}
+
+function _check_exclusion_records(value, name) {
+  if (!Array.isArray(value)) return _failure('bad_value', [name]);
+  for (let i = 0; i < value.length; i++) {
+    const r = value[i];
+    const path = [name, i];
+    if (!_is_plain_object(r)) return _failure('bad_value', path);
+    const f = _check_key_set(r, _exclusion_record_keys, path) || _check_record_key_part(r, path);
+    if (f) return f;
+    if (typeof r.note !== 'string') return _failure('bad_value', path.concat(['note']));
+    if (typeof r.decided_generated_at !== 'string') return _failure('bad_value', path.concat(['decided_generated_at']));
+    const c = r.conditions;
+    const cp = path.concat(['conditions']);
+    if (!_is_plain_object(c)) return _failure('bad_value', cp);
+    const keys = _conditions_keys[r.action];
+    const ks = _check_key_set(c, keys, cp);
+    if (ks) return ks;
+    for (const k of keys) {
+      const v = c[k];
+      if (k === 'match_status') {
+        const ok = r.action === 'add' ? (v === 'new' || v === 'dominant') : r.action === 'band_change' ? v === 'matched' : v === 'delete';
+        if (!ok) return _failure('bad_value', cp.concat([k]));
+      } else if (k === 'child_delete_codes') {
+        if (!Array.isArray(v)) return _failure('bad_value', cp.concat([k]));
+        for (let x = 0; x < v.length; x++) {
+          if (typeof v[x] !== 'string' || v.slice(0, x).includes(v[x])) return _failure('bad_value', cp.concat([k, x]));
+        }
+      } else if (k === 'parent_summit_code') {
+        if (!(v === null || (typeof v === 'string' && v !== ''))) return _failure('bad_value', cp.concat([k]));
+      } else {
+        const nf = _check_number(v, k, cp, k === 'prominence' || k === 'parent_prominence');
+        if (nf) return nf;
+      }
+    }
+  }
+  return _check_duplicates(value, name);
+}
+
+function _check_pending_returns(value, name) {
+  if (!Array.isArray(value)) return _failure('bad_value', [name]);
+  for (let i = 0; i < value.length; i++) {
+    const r = value[i];
+    const path = [name, i];
+    if (!_is_plain_object(r)) return _failure('bad_value', path);
+    const f = _check_key_set(r, _pending_return_keys, path) || _check_record_key_part(r, path);
+    if (f) return f;
+    if (typeof r.decided_generated_at !== 'string') return _failure('bad_value', path.concat(['decided_generated_at']));
+    const c = r.conditions;
+    const cp = path.concat(['conditions']);
+    if (!_is_plain_object(c)) return _failure('bad_value', cp);
+    const ks = _check_key_set(c, ['applications', 'origin'], cp);
+    if (ks) return ks;
+    const ap = cp.concat(['applications']);
+    if (!Array.isArray(c.applications)) return _failure('bad_value', ap);
+    for (let k = 0; k < c.applications.length; k++) {
+      const a = c.applications[k];
+      const p = ap.concat([k]);
+      if (!_is_plain_object(a)) return _failure('bad_value', p);
+      const aks = _check_key_set(a, _pending_app_keys, p);
+      if (aks) return aks;
+      if (a.action !== 'add' && a.action !== 'change' && a.action !== 'delete') return _failure('bad_value', p.concat(['action']));
+      if (typeof a.summit_code !== 'string' || (a.action === 'add' && a.summit_code !== '')) return _failure('bad_value', p.concat(['summit_code']));
+      for (const key of ['lat', 'lon', 'new_points']) {
+        const nf = _check_number(a[key], key, p, true);
+        if (nf) return nf;
+      }
+      if (typeof a.applicant !== 'string') return _failure('bad_value', p.concat(['applicant']));
+      if (typeof a.applied_on !== 'string') return _failure('bad_value', p.concat(['applied_on']));
+    }
+    if (c.origin !== 'normal' && c.origin !== 'manual_delete') return _failure('bad_value', cp.concat(['origin']));
+  }
+  return _check_duplicates(value, name);
+}
+
+function build_exclusion_file(exclusions, pending_returns, metadata) {
+  if (!Array.isArray(exclusions) || !Array.isArray(pending_returns) || !_is_plain_object(metadata)) throw new TypeError('build_exclusion_file');
+  for (const k of ['attribution', 'source_url', 'license_url']) if (typeof metadata[k] !== 'string') throw new TypeError('metadata.' + k);
+  const records = exclusions.map(_canonical_exclusion_record).sort(_compare_record_keys);
+  const prs = pending_returns.map(_canonical_pending_return).sort(_compare_record_keys);
+  const top = {schema_version: 2, attribution: metadata.attribution, source_url: metadata.source_url, license_url: metadata.license_url, records, pending_returns: prs};
+  return new TextEncoder().encode(JSON.stringify(top, null, 2) + '\n');
+}
+
+function parse_exclusion_file(bytes) {
+  if (Object.prototype.toString.call(bytes) !== '[object Uint8Array]') throw new TypeError('bytes');
+  let text;
+  try {
+    text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  } catch (e) {
+    return {ok: false, failure: _failure('not_utf8', [])};
+  }
+  let top;
+  try {
+    top = JSON.parse(text);
+  } catch (e) {
+    return {ok: false, failure: _failure('not_json', [])};
+  }
+  if (!_is_plain_object(top)) return {ok: false, failure: _failure('bad_value', [])};
+  if (!_has(top, 'schema_version')) return {ok: false, failure: _failure('missing_key', ['schema_version'])};
+  if (top.schema_version !== 1 && top.schema_version !== 2) return {ok: false, failure: _failure('unsupported_version', ['schema_version'])};
+  const keys = ['schema_version', 'attribution', 'source_url', 'license_url', 'records'];
+  if (top.schema_version === 2) keys.push('pending_returns');
+  const fail = _check_key_set(top, keys, []);
+  if (fail) return {ok: false, failure: fail};
+  for (const k of ['attribution', 'source_url', 'license_url']) if (typeof top[k] !== 'string') return {ok: false, failure: _failure('bad_value', [k])};
+  const rf = _check_exclusion_records(top.records, 'records');
+  if (rf) return {ok: false, failure: rf};
+  if (top.schema_version === 2) {
+    const pf = _check_pending_returns(top.pending_returns, 'pending_returns');
+    if (pf) return {ok: false, failure: pf};
+  }
+  const exclusions = top.records.map((r) => {
+    const c = _canonical_exclusion_record(r);
+    c.note = c.note.trim();
+    return c;
+  });
+  const pending_returns = top.schema_version === 2 ? top.pending_returns.map(_canonical_pending_return) : [];
+  return {ok: true, exclusions, pending_returns};
+}
+
+function diff_exclusion_ledgers(current, next, batch, record) {
+  const ok = (o) => _is_plain_object(o) && Array.isArray(o.exclusions) && Array.isArray(o.pending_returns);
+  if (!ok(current) || !ok(next)) throw new TypeError('diff_exclusion_ledgers');
+  const diff = (cur, nxt, canon) => {
+    const added = nxt.filter((n) => !cur.some((c) => _same_record_key(c, n)));
+    const removed = cur.filter((c) => !nxt.some((n) => _same_record_key(c, n)));
+    const changed = [];
+    for (const n of nxt) {
+      const c = cur.find((x) => _same_record_key(x, n));
+      if (c && JSON.stringify(canon(c)) !== JSON.stringify(canon(n))) changed.push({before: c, after: n});
+    }
+    added.sort(_compare_record_keys);
+    removed.sort(_compare_record_keys);
+    changed.sort((a, b) => _compare_record_keys(a.after, b.after));
+    return {added, changed, removed};
+  };
+  const nr = {names: record.names, manual_deletes: record.manual_deletes, exclusions: next.exclusions, exclusion_note_drafts: record.exclusion_note_drafts, pending_returns: next.pending_returns, exclusions_unsynced: record.exclusions_unsynced};
+  const d = derive_current_state(batch, nr);
+  const count = (arr) => ({applied: arr.filter((e) => e.status === 'applied').length, not_applied: arr.filter((e) => e.status === 'not_applied').length});
+  return {
+    exclusions: diff(current.exclusions, next.exclusions, _canonical_exclusion_record),
+    pending_returns: diff(current.pending_returns, next.pending_returns, _canonical_pending_return),
+    counts: {exclusions: count(d.ledger), pending_returns: count(d.pending_returns)},
+  };
+}
+
+// ===== 群「地図の描画」=====
+
+const _png_signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const _contour_tile_base = 'https://cyberjapandata.gsi.go.jp/xyz';
+const _contour_cache_limit = 600;
+const _contour_major_rgba = [160, 64, 32, 75];
+const _contour_minor_rgba = [200, 120, 80, 40];
+const _band_colors = [[1, '#4D7A20'], [2, '#6DA536'], [4, '#AEA727'], [6, '#EFA818'], [8, '#DC5D04'], [10, '#C8101E']];
+const _band_color_other = '#888';
+const _mesh_label_min_zoom = 7;
+const _mesh_label_pad = 0.005;
+const _mercator_lat_limit = 85.0511287798066;
+const _lon_abs_limit = 1000000;
+const _tile_queue_limit = 6;
+
+function _tag(v) {
+  return Object.prototype.toString.call(v);
+}
+
+function _check_zoom(zoom) {
+  if (typeof zoom !== 'number') throw new TypeError('zoom');
+  if (!Number.isInteger(zoom) || zoom < 0 || zoom > 19) throw new RangeError('zoom');
+}
+
+function parse_png_chunks(bytes) {
+  if (_tag(bytes) !== '[object Uint8Array]') throw new TypeError('bytes');
+  if (bytes.length < 8) return {ok: false, reason: 'not_png'};
+  for (let i = 0; i < 8; i++) if (bytes[i] !== _png_signature[i]) return {ok: false, reason: 'not_png'};
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 8;
+  let seen_ihdr = false;
+  let first = true;
+  const idats = [];
+  let iend = false;
+  while (pos < bytes.length) {
+    if (bytes.length - pos < 12) return {ok: false, reason: 'bad_chunk'};
+    const len = dv.getUint32(pos);
+    if (len > bytes.length - pos - 12) return {ok: false, reason: 'bad_chunk'};
+    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+    if ((first && type !== 'IHDR') || (!first && type === 'IHDR')) return {ok: false, reason: 'bad_ihdr'};
+    const body = pos + 8;
+    if (type === 'IHDR') {
+      if (len !== 13 || dv.getUint32(body) !== 256 || dv.getUint32(body + 4) !== 256 || bytes[body + 8] !== 8 || bytes[body + 9] !== 2 ||
+          bytes[body + 10] !== 0 || bytes[body + 11] !== 0 || bytes[body + 12] !== 0) return {ok: false, reason: 'bad_ihdr'};
+      seen_ihdr = true;
+    } else if (type === 'IDAT') {
+      idats.push(bytes.subarray(body, body + len));
+    } else if (type === 'IEND') {
+      iend = true;
+      break;
+    }
+    first = false;
+    pos += 12 + len;
+  }
+  if (!iend) return {ok: false, reason: seen_ihdr ? 'no_iend' : 'bad_ihdr'};
+  if (idats.length === 0) return {ok: false, reason: 'no_idat'};
+  let total = 0;
+  for (const c of idats) total += c.length;
+  const idat = new Uint8Array(total);
+  let off = 0;
+  for (const c of idats) {
+    idat.set(c, off);
+    off += c.length;
+  }
+  return {ok: true, width: 256, height: 256, idat};
+}
+
+function unfilter_png_rows(width, height, raw) {
+  if (typeof width !== 'number' || typeof height !== 'number' || _tag(raw) !== '[object Uint8Array]') throw new TypeError('unfilter_png_rows');
+  if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError('unfilter_png_rows');
+  const stride = width * 3;
+  if (raw.length !== height * (stride + 1)) return {ok: false, reason: 'bad_length'};
+  for (let y = 0; y < height; y++) if (raw[y * (stride + 1)] > 4) return {ok: false, reason: 'bad_filter'};
+  const out = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i++) {
+      const v = raw[y * (stride + 1) + 1 + i];
+      const a = i < 3 ? 0 : out[y * stride + i - 3];
+      const b = y === 0 ? 0 : out[(y - 1) * stride + i];
+      const c = i < 3 || y === 0 ? 0 : out[(y - 1) * stride + i - 3];
+      let pred = 0;
+      if (f === 1) pred = a;
+      else if (f === 2) pred = b;
+      else if (f === 3) pred = (a + b) >> 1;
+      else if (f === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      out[y * stride + i] = (v + pred) & 255;
+    }
+  }
+  return {ok: true, rgb: out};
+}
+
+function decode_elevation(r, g, b) {
+  let v = r * 65536 + g * 256 + b;
+  if (v === 8388608) return NaN;
+  if (v > 8388608) v -= 16777216;
+  return v / 100;
+}
+
+function build_elevation_grid(rgb) {
+  if (_tag(rgb) !== '[object Uint8Array]') throw new TypeError('rgb');
+  if (rgb.length !== 196608) throw new RangeError('rgb');
+  const grid = new Float32Array(65536);
+  for (let i = 0; i < 65536; i++) grid[i] = decode_elevation(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2]);
+  return grid;
+}
+
+function contour_interval(zoom) {
+  _check_zoom(zoom);
+  if (zoom <= 11) return {major: 500, minor: 100};
+  if (zoom <= 13) return {major: 200, minor: 50};
+  if (zoom === 14) return {major: 100, minor: 20};
+  if (zoom <= 16) return {major: 50, minor: 10};
+  return {major: 20, minor: 5};
+}
+
+function classify_contour_pixel(e, right, bottom, major, minor) {
+  if (Number.isNaN(e)) return 'none';
+  const nb = [right, bottom].filter((v) => !Number.isNaN(v));
+  if (nb.some((v) => Math.floor(e / major) !== Math.floor(v / major))) return 'major';
+  if (nb.some((v) => Math.floor(e / minor) !== Math.floor(v / minor))) return 'minor';
+  return 'none';
+}
+
+function contour_tile_plan(z, x, y) {
+  if (typeof z !== 'number' || typeof x !== 'number' || typeof y !== 'number') throw new TypeError('contour_tile_plan');
+  if (!Number.isInteger(z) || z < 0 || z > 19) throw new RangeError('z');
+  const n = 2 ** z;
+  if (!Number.isInteger(x) || x < 0 || x >= n || !Number.isInteger(y) || y < 0 || y >= n) throw new RangeError('x/y');
+  let base;
+  if (z <= 17) base = {z, x, y};
+  else {
+    const l = z - 17;
+    base = {z: 17, x: x >> l, y: y >> l};
+  }
+  const bz = base.z;
+  let list;
+  if (bz <= 14) list = [['dem_png', bz]];
+  else if (bz === 15 || bz === 16) list = [['dem5a_png', 15], ['dem5b_png', 15], ['dem5c_png', 15], ['dem_png', 14]];
+  else list = [['dem1a_png', 17], ['dem5a_png', 15], ['dem5b_png', 15], ['dem5c_png', 15], ['dem_png', 14]];
+  const candidates = list.map(([s, cz]) => {
+    const d = bz - cz;
+    const scale = 2 ** d;
+    return {
+      url: _contour_tile_base + '/' + s + '/' + cz + '/' + (base.x >> d) + '/' + (base.y >> d) + '.png',
+      crop: {x: (base.x & (scale - 1)) * (256 / scale), y: (base.y & (scale - 1)) * (256 / scale), size: 256 / scale},
+      scale,
+    };
+  });
+  let sub = null;
+  if (z > 17) {
+    const s = 2 ** (z - 17);
+    const nn = 256 / s;
+    sub = {x: (x & (s - 1)) * nn, y: (y & (s - 1)) * nn, size: nn + 1};
+  }
+  return {base, candidates, sub};
+}
+
+function scale_candidate_grid(src, candidate) {
+  if (_tag(src) !== '[object Float32Array]' || candidate === null || typeof candidate !== 'object' || candidate.crop === null || typeof candidate.crop !== 'object') throw new TypeError('scale_candidate_grid');
+  const c = candidate.crop;
+  const s = candidate.scale;
+  if (typeof s !== 'number' || typeof c.x !== 'number' || typeof c.y !== 'number' || typeof c.size !== 'number') throw new TypeError('scale_candidate_grid');
+  if (src.length !== 65536) throw new RangeError('src');
+  if (![1, 2, 4, 8].includes(s) || c.size * s !== 256 || !Number.isInteger(c.x) || c.x < 0 || !Number.isInteger(c.y) || c.y < 0 || c.x + c.size > 256 || c.y + c.size > 256) throw new RangeError('candidate');
+  const out = new Float32Array(65536);
+  for (let py = 0; py < 256; py++) {
+    for (let px = 0; px < 256; px++) out[py * 256 + px] = src[(c.y + Math.floor(py / s)) * 256 + c.x + Math.floor(px / s)];
+  }
+  return out;
+}
+
+function fill_invalid_pixels(current, next) {
+  if (_tag(next) !== '[object Float32Array]' || (current !== null && _tag(current) !== '[object Float32Array]')) throw new TypeError('fill_invalid_pixels');
+  if (current !== null && current.length !== next.length) throw new RangeError('fill_invalid_pixels');
+  let grid;
+  if (current === null) grid = new Float32Array(next);
+  else {
+    grid = new Float32Array(current);
+    for (let i = 0; i < grid.length; i++) if (Number.isNaN(grid[i])) grid[i] = next[i];
+  }
+  let remaining = false;
+  for (let i = 0; i < grid.length; i++) {
+    if (Number.isNaN(grid[i])) {
+      remaining = true;
+      break;
+    }
+  }
+  return {grid, remaining};
+}
+
+function extend_contour_grid(tile, right, bottom) {
+  if (tile === null) throw new TypeError('tile');
+  for (const g of [tile, right, bottom]) if (g !== null && _tag(g) !== '[object Float32Array]') throw new TypeError('extend_contour_grid');
+  for (const g of [tile, right, bottom]) if (g !== null && g.length !== 65536) throw new RangeError('extend_contour_grid');
+  const out = new Float32Array(66049).fill(NaN);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) out[y * 257 + x] = tile[y * 256 + x];
+  if (right !== null) for (let y = 0; y < 256; y++) out[y * 257 + 256] = right[y * 256];
+  if (bottom !== null) for (let x = 0; x < 256; x++) out[256 * 257 + x] = bottom[x];
+  return out;
+}
+
+function paint_contour_tile(grid, sub, interval) {
+  if (_tag(grid) !== '[object Float32Array]' || interval === null || typeof interval !== 'object' || typeof interval.major !== 'number' || typeof interval.minor !== 'number' ||
+      (sub !== null && typeof sub !== 'object') || (sub !== null && (typeof sub.x !== 'number' || typeof sub.y !== 'number' || typeof sub.size !== 'number'))) throw new TypeError('paint_contour_tile');
+  const pos = (v) => Number.isFinite(v) && v > 0;
+  if (grid.length !== 66049 || !pos(interval.major) || !pos(interval.minor)) throw new RangeError('paint_contour_tile');
+  if (sub !== null && ((sub.size !== 129 && sub.size !== 65) || !Number.isInteger(sub.x) || sub.x < 0 || !Number.isInteger(sub.y) || sub.y < 0 || sub.x + sub.size > 257 || sub.y + sub.size > 257)) throw new RangeError('sub');
+  const ox = sub === null ? 0 : sub.x;
+  const oy = sub === null ? 0 : sub.y;
+  const n = sub === null ? 256 : sub.size - 1;
+  const s = 256 / n;
+  const out = new Uint8ClampedArray(262144);
+  for (let py = 0; py < n; py++) {
+    for (let px = 0; px < n; px++) {
+      const i = (oy + py) * 257 + ox + px;
+      const k = classify_contour_pixel(grid[i], grid[i + 1], grid[i + 257], interval.major, interval.minor);
+      if (k === 'none') continue;
+      const rgba = k === 'major' ? _contour_major_rgba : _contour_minor_rgba;
+      for (let dy = 0; dy < s; dy++) {
+        for (let dx = 0; dx < s; dx++) {
+          const o = ((py * s + dy) * 256 + px * s + dx) * 4;
+          out[o] = rgba[0];
+          out[o + 1] = rgba[1];
+          out[o + 2] = rgba[2];
+          out[o + 3] = rgba[3];
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function contour_tile_cache(record, op, url, ticket, value) {
+  if ((record !== null && _tag(record) !== '[object Map]') || typeof url !== 'string') throw new TypeError('contour_tile_cache');
+  if (!['request', 'loaded', 'failed', 'cancel'].includes(op)) throw new RangeError('op');
+  if (op !== 'request' && (ticket === null || typeof ticket !== 'object')) throw new TypeError('ticket');
+  if (op === 'loaded' && _tag(value) !== '[object Float32Array]') throw new TypeError('value');
+  const rec = record === null ? new Map() : record;
+  if (op === 'request') {
+    if (rec.has(url)) return {record: rec, read: false, entry: rec.get(url)};
+    const entry = {status: 'loading', value: null};
+    rec.set(url, entry);
+    while (rec.size > _contour_cache_limit) rec.delete(rec.keys().next().value);
+    return {record: rec, read: true, entry};
+  }
+  const cur = rec.get(url);
+  if (cur === undefined || cur !== ticket || cur.status !== 'loading') return {record: rec, read: false, entry: null};
+  if (op === 'cancel') {
+    rec.delete(url);
+    return {record: rec, read: false, entry: null};
+  }
+  const entry = op === 'loaded' ? {status: 'loaded', value} : {status: 'failed', value: null};
+  rec.set(url, entry);
+  return {record: rec, read: false, entry};
+}
+
+function band_color(properties) {
+  if (properties === null || typeof properties !== 'object' || Array.isArray(properties)) throw new TypeError('properties');
+  const v = properties.feature_type === 'summit' ? properties.sota_points : properties.points;
+  for (const [n, c] of _band_colors) if (v === n) return c;
+  return _band_color_other;
+}
+
+function marker_radius(zoom) {
+  _check_zoom(zoom);
+  if (zoom <= 6) return 4;
+  if (zoom <= 9) return 6;
+  if (zoom <= 12) return 9;
+  return 12;
+}
+
+function _check_bounds(bounds) {
+  if (bounds === null || typeof bounds !== 'object' || Array.isArray(bounds)) throw new TypeError('bounds');
+  for (const k of ['south', 'west', 'north', 'east']) if (typeof bounds[k] !== 'number') throw new TypeError('bounds.' + k);
+}
+
+function _check_bounds_values(bounds) {
+  for (const k of ['south', 'west', 'north', 'east']) if (!Number.isFinite(bounds[k])) throw new RangeError('bounds.' + k);
+  if (bounds.south > bounds.north || bounds.west > bounds.east) throw new RangeError('bounds');
+}
+
+function mesh_label_layout(mesh, bounds, zoom) {
+  if (typeof mesh !== 'string') throw new TypeError('mesh');
+  _check_bounds(bounds);
+  if (typeof zoom !== 'number') throw new TypeError('zoom');
+  if (!_mesh_code_re.test(mesh)) throw new RangeError('mesh');
+  _check_bounds_values(bounds);
+  if (!Number.isInteger(zoom) || zoom < 0 || zoom > 19) throw new RangeError('zoom');
+  const [[s, w], [n, e]] = mesh_to_latlon(mesh);
+  const out_bounds = [[s, w], [n, e]];
+  if (zoom < _mesh_label_min_zoom || n < bounds.south || s > bounds.north || e < bounds.west || w > bounds.east) return {bounds: out_bounds, label: null};
+  const lat0 = s + (2 / 3) * 0.08;
+  const lon0 = w + 0.04;
+  const lat = Math.max(Math.max(s, bounds.south) + _mesh_label_pad, Math.min(Math.min(n, bounds.north) - _mesh_label_pad, lat0));
+  const lon = Math.max(Math.max(w, bounds.west) + _mesh_label_pad, Math.min(Math.min(e, bounds.east) - _mesh_label_pad, lon0));
+  const font_size = zoom < 8 ? 10 : zoom < 10 ? 12 : zoom < 12 ? 15 : 18;
+  return {bounds: out_bounds, label: {lat, lon, font_size}};
+}
+
+function benchmark_zoom(zoom) {
+  _check_zoom(zoom);
+  if (zoom >= 12) return 12;
+  if (zoom >= 8) return zoom;
+  return 7;
+}
+
+function visible_tiles(bounds, z) {
+  _check_bounds(bounds);
+  if (typeof z !== 'number') throw new TypeError('z');
+  _check_bounds_values(bounds);
+  if (Math.abs(bounds.west) > _lon_abs_limit || Math.abs(bounds.east) > _lon_abs_limit) throw new RangeError('bounds');
+  if (!Number.isInteger(z) || z < 0 || z > 19) throw new RangeError('z');
+  const n = 2 ** z;
+  const south2 = Math.min(Math.max(bounds.south, -_mercator_lat_limit), _mercator_lat_limit);
+  const north2 = Math.min(Math.max(bounds.north, -_mercator_lat_limit), _mercator_lat_limit);
+  const clamp = (v) => Math.min(Math.max(v, 0), n - 1);
+  const y0 = clamp(latlon_to_tile(north2, bounds.west, z)[1]);
+  const y1 = clamp(latlon_to_tile(south2, bounds.west, z)[1]);
+  const xs = [];
+  if (bounds.east - bounds.west >= 360) {
+    for (let x = 0; x < n; x++) xs.push(x);
+  } else {
+    const x0 = latlon_to_tile(north2, bounds.west, z)[0];
+    const x1 = latlon_to_tile(north2, bounds.east, z)[0];
+    for (let x = x0; x <= x1; x++) {
+      const w = ((x % n) + n) % n;
+      if (!xs.includes(w)) xs.push(w);
+    }
+  }
+  const out = [];
+  for (const x of xs) for (let y = y0; y <= y1; y++) out.push([x, y]);
+  return out;
+}
+
+function find_own_az(zone, features) {
+  if (zone === null || typeof zone !== 'object' || zone.properties === null || typeof zone.properties !== 'object') throw new TypeError('zone');
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object') throw new TypeError('features');
+  const p = zone.properties;
+  let key;
+  let val;
+  if (typeof p.summit_code === 'string' && p.summit_code !== '') {
+    key = 'summit_code';
+    val = p.summit_code;
+  } else if (typeof p.review_group_id === 'string' && p.review_group_id !== '') {
+    key = 'review_group_id';
+    val = p.review_group_id;
+  } else {
+    return null;
+  }
+  const hits = [];
+  features.forEach((f, i) => {
+    if (f.properties.feature_type === 'activation_zone' && f.properties[key] === val) hits.push(i);
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+
+function tile_queue(queue, needed, finished) {
+  const str_arr = (a) => Array.isArray(a) && a.every((x) => typeof x === 'string');
+  if (queue !== null && (typeof queue !== 'object' || !str_arr(queue.active) || !str_arr(queue.waiting))) throw new TypeError('queue');
+  if (!str_arr(needed) || !str_arr(finished)) throw new TypeError('needed/finished');
+  const q = queue === null ? {active: [], waiting: []} : queue;
+  let active = q.active.filter((u) => !finished.includes(u));
+  const cancel = active.filter((u) => !needed.includes(u));
+  active = active.filter((u) => needed.includes(u));
+  const dropped = q.waiting.filter((u) => !needed.includes(u));
+  const waiting = q.waiting.filter((u) => needed.includes(u));
+  for (const u of needed) if (!active.includes(u) && !waiting.includes(u)) waiting.push(u);
+  const start = [];
+  while (active.length < _tile_queue_limit && waiting.length > 0) {
+    const u = waiting.shift();
+    active.push(u);
+    start.push(u);
+  }
+  return {queue: {active, waiting}, start, cancel, dropped};
+}
+
+// ===== 群「画面」=====
+
+const _unknown_text = '不明';
+const _updatelist_none_text = '登録変更リストの記録なし';
+const _utc_suffix = ' (UTC)';
+const _date_re = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const _utc_datetime_re = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+const _search_limit = 10;
+const _search_lat_range = [20, 46];
+const _search_lon_range = [122, 154];
+const _latlon_query_re = /^([+-]?[0-9]+\.?[0-9]*)(?:\s*,\s*|\s+)([+-]?[0-9]+\.?[0-9]*)$/;
+
+function _format_generated_at(value) {
+  if (typeof value !== 'string' || value === '') return _unknown_text;
+  if (_utc_datetime_re.test(value)) return value.slice(0, 10) + ' ' + value.slice(11, 19) + _utc_suffix;
+  return value;
+}
+
+function format_metadata(metadata) {
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) throw new TypeError('metadata');
+  const s = metadata.summitslist_date;
+  const g = metadata.gsi_tile_latest_date;
+  const v = metadata.software_version;
+  const u = metadata.updatelist_updates;
+  let updatelist;
+  if (!Array.isArray(u)) {
+    updatelist = {items: [], note: _updatelist_none_text};
+  } else {
+    updatelist = {items: u.map((e) => {
+      const obj = typeof e === 'object' && e !== null;
+      return {
+        year: obj && Number.isInteger(e.year) ? String(e.year) : _unknown_text,
+        update: obj && typeof e.update === 'string' && _date_re.test(e.update) ? e.update : _unknown_text,
+      };
+    }), note: null};
+  }
+  return {
+    summitslist_date: typeof s !== 'string' || s === '' ? _unknown_text : _date_re.test(s) ? s + _utc_suffix : s,
+    gsi_tile_latest_date: typeof g !== 'string' || g === '' ? _unknown_text : _utc_datetime_re.test(g) ? g.slice(0, 10) + _utc_suffix : g,
+    generated_at: _format_generated_at(metadata.generated_at),
+    software_version: typeof v !== 'string' || v === '' || v === 'unknown' ? _unknown_text : v,
+    updatelist,
+  };
+}
+
+function match_search(query, features) {
+  if (typeof query !== 'string') throw new TypeError('query');
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object') throw new TypeError('features');
+  const map = {'＋': '+', '－': '-', '．': '.', '，': ',', '　': ' '};
+  let half = '';
+  for (const ch of query) {
+    const cp = ch.codePointAt(0);
+    if (cp >= 0xff10 && cp <= 0xff19) half += String.fromCharCode(cp - 0xff10 + 0x30);
+    else half += Object.prototype.hasOwnProperty.call(map, ch) ? map[ch] : ch;
+  }
+  const t = half.trim();
+  if (t === '') return {kind: 'empty'};
+  const m = t.match(_latlon_query_re);
+  if (m) {
+    const lat = Number(m[1]);
+    const lon = Number(m[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      const inside = lat >= _search_lat_range[0] && lat <= _search_lat_range[1] && lon >= _search_lon_range[0] && lon <= _search_lon_range[1];
+      return {kind: 'latlon', lat, lon, inside};
+    }
+  }
+  const q = query.trim().toLowerCase();
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const peak_codes = new Set(features.filter((f) => f.properties.feature_type === 'peak' && typeof f.properties.summit_code === 'string' && f.properties.summit_code !== '').map((f) => f.properties.summit_code));
+  const head = [];
+  const rest = [];
+  features.forEach((f, i) => {
+    const p = f.properties;
+    if (p.feature_type !== 'peak' && p.feature_type !== 'summit') return;
+    if (p.feature_type === 'summit' && typeof p.summit_code === 'string' && p.summit_code !== '' && peak_codes.has(p.summit_code)) return;
+    const vals = [str(p.summit_code), str(p.summit_name_jp), str(p.summit_name)].map((x) => x.toLowerCase());
+    if (!vals.some((x) => x.includes(q))) return;
+    (vals.some((x) => x.startsWith(q)) ? head : rest).push(i);
+  });
+  const cmp = (a, b) => {
+    const pa = features[a].properties;
+    const pb = features[b].properties;
+    for (const k of ['summit_code', 'summit_name_jp', 'summit_name']) {
+      const x = str(pa[k]);
+      const y = str(pb[k]);
+      if (x === y) continue;
+      if (x === '') return 1;
+      if (y === '') return -1;
+      return compare_code_points(x, y);
+    }
+    return a - b;
+  };
+  return {kind: 'text', indices: head.sort(cmp).concat(rest.sort(cmp)).slice(0, _search_limit)};
+}
+
+// ===== 群「公開用」=====
+
+const _public_file_names = ['add', 'delete', 'band_change', 'no_change', 'review'];
+const _site_channels = [['release', 'main'], ['dev', 'devel']];
+const _commit_id_re = /^[0-9a-f]{40}$/;
+
+function _is_json_object(value) {
+  return !(value === null || typeof value !== 'object' || Array.isArray(value));
+}
+
+function _check_fetch_outcome(outcome) {
+  if (!_is_json_object(outcome)) throw new TypeError('outcome');
+  if (typeof outcome.failed !== 'boolean') throw new TypeError('outcome.failed');
+  if (outcome.failed) {
+    if (outcome.status !== null || outcome.body !== null) throw new TypeError('outcome');
+    return;
+  }
+  if (typeof outcome.status !== 'number' || typeof outcome.body !== 'string') throw new TypeError('outcome');
+  if (!Number.isInteger(outcome.status) || outcome.status < 100 || outcome.status > 599) throw new RangeError('outcome.status');
+}
+
+function _check_public_results(results) {
+  if (!Array.isArray(results)) throw new TypeError('results');
+  for (const r of results) {
+    if (!_is_json_object(r) || !['loaded', 'unavailable', 'unreadable'].includes(r.kind)) throw new TypeError('results');
+    if (r.kind === 'loaded' && (!_is_json_object(r.data) || !Array.isArray(r.data.features) || !_is_json_object(r.data.metadata))) throw new TypeError('results');
+  }
+  if (results.length !== 5) throw new RangeError('results');
+}
+
+function classify_public_file(outcome) {
+  _check_fetch_outcome(outcome);
+  if (outcome.failed || outcome.status < 200 || outcome.status > 299) return {kind: 'unavailable'};
+  let d;
+  try {
+    d = JSON.parse(outcome.body);
+  } catch (e) {
+    return {kind: 'unreadable'};
+  }
+  if (!_is_json_object(d) || d.type !== 'FeatureCollection' || !Array.isArray(d.features) || !_is_json_object(d.metadata) ||
+      d.features.some((f) => !_is_json_object(f) || !_is_json_object(f.geometry) || !_is_json_object(f.properties))) return {kind: 'unreadable'};
+  return {kind: 'loaded', data: d};
+}
+
+function combine_public_files(results) {
+  _check_public_results(results);
+  const features = [];
+  const missing = [];
+  results.forEach((r, i) => {
+    if (r.kind === 'loaded') for (const f of r.data.features) features.push(f);
+    else missing.push({name: _public_file_names[i], kind: r.kind});
+  });
+  const n = results.filter((r) => r.kind === 'loaded').length;
+  return {overall: n === 5 ? 'complete' : n === 0 ? 'none' : 'partial', missing, features};
+}
+
+function check_generated_at_mix(results) {
+  _check_public_results(results);
+  const values = [];
+  const raw = [];
+  results.forEach((r, i) => {
+    if (r.kind !== 'loaded') return;
+    const g = r.data.metadata.generated_at;
+    raw.push(g);
+    values.push({name: _public_file_names[i], generated_at: _format_generated_at(g)});
+  });
+  const mixed = raw.length >= 2 && (raw.some((g) => typeof g !== 'string') || raw.some((g) => g !== raw[0]));
+  return {mixed, values};
+}
+
+function pick_metadata_file(results) {
+  _check_public_results(results);
+  const i = results.findIndex((r) => r.kind === 'loaded');
+  return i < 0 ? null : {name: _public_file_names[i], metadata: results[i].data.metadata};
+}
+
+function accept_site_json(outcome) {
+  _check_fetch_outcome(outcome);
+  if (outcome.failed || outcome.status < 200 || outcome.status > 299) return {channel: 'unknown'};
+  let d;
+  try {
+    d = JSON.parse(outcome.body);
+  } catch (e) {
+    return {channel: 'unknown'};
+  }
+  if (!_is_json_object(d) || !_site_channels.some(([c, b]) => d.channel === c && d.branch === b) || typeof d.commit !== 'string' || !_commit_id_re.test(d.commit)) return {channel: 'unknown'};
+  return {channel: d.channel, branch: d.branch, commit: d.commit};
+}
+
+// ===== 群「3.9 と同じ決まり」=====
+
+const _mesh_code_re = /^[0-9]{4}$/;
+
+function mesh_to_latlon(mesh) {
+  if (typeof mesh !== 'string') throw new TypeError('mesh');
+  if (!_mesh_code_re.test(mesh)) throw new RangeError('mesh');
+  const aa = Number(mesh.slice(0, 2));
+  const bb = Number(mesh.slice(2));
+  return [[(2 * aa) / 3, 100 + bb], [(2 * (aa + 1)) / 3, 101 + bb]];
+}
+
+function latlon_to_tile(lat, lon, z) {
+  const n = 2 ** z;
+  const x = Math.floor(((lon + 180) / 360) * n);
+  const r = (lat * Math.PI) / 180;
+  const y = Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
+  return [x, y];
+}
+</script>
+<script id="findsummits-screen">
+// trace: LLD-index_screen
+'use strict';
+
+// ===== 9.2.1 の定数 =====
+const _public_fetch_timeout_ms = 30000;
+
+// ===== 9.2.1 の画面の状態（41。この順） =====
+let _export_lib_state = {sheetjs: null, jszip: null};
+let _export_open = false;
+let _export_busy = false;
+let _overlay_queue = [];
+let _overlay_open = false;
+let _overlay_return_focus = null;
+let _overlay_close = null;
+let _overlay_on_discard = null;
+let _batch = null;
+let _generated_at = null;
+let _current_key = null;
+let _record = null;
+let _readonly = false;
+let _storage_unreadable = false;
+let _storage_listener = null;
+let _map = null;
+let _renderers = null;
+let _base_layers = null;
+let _overlay_layers = null;
+let _tile_failure_notified = new Set();
+let _tile_check_queue = new Map();
+let _all_features = [];
+let _category_groups = null;
+let _delete_zone_groups = null;
+let _tile_queue_state = null;
+let _tile_requests = new Map();
+let _contour_record = null;
+let _benchmark_state = {z: null, tiles: new Map()};
+let _mesh_frames = null;
+let _mesh_labels = null;
+let _mesh_label_timer = null;
+let _delete_zone_scratch = null;
+let _triangle_marker_class = null;
+let _delete_zone_renderer_class = null;
+let _contour_layer_class = null;
+let _view_mode = 'working';
+let _derived = null;
+let _filter_state = {categories: {add: true, band_change: true, no_change: true, delete: true, review: true}, include_excluded: true, include_pending: true, enabled: false, unavailable: []};
+let _feature_layers = [];
+let _search_timer = null;
+let _popup_feature = null;
+
+// LLD に名前が無い補助（9.2.1 の名前の空間: `_ui_` で始める）
+function _ui_empty_record() {
+  return {names: [], manual_deletes: [], exclusions: [], exclusion_note_drafts: [], pending_returns: [], exclusions_unsynced: false};
+}
+
+// ===== 群「起動（画面の要素）」=====
+
+function start_page() {
+  const data = window.FINDSUMMITS_DATA;
+  const mode = decide_open_mode(data, location.protocol);
+  if (mode === 'working') {
+    if (_is_viewer_batch(data)) start_working(data);
+    else _show_data_unreadable();
+  } else if (mode === 'public') {
+    start_public();
+  } else {
+    _show_data_unreadable();
+  }
+}
+
+function _ui_is_object(v) {
+  return typeof v === 'object' && v !== null;
+}
+
+function _is_viewer_batch(v) {
+  if (!_ui_is_object(v)) return false;
+  if (!Array.isArray(v.features)) return false;
+  if (!_ui_is_object(v.metadata) || Array.isArray(v.metadata)) return false;
+  if (typeof v.metadata.generated_at !== 'string') return false;
+  for (const f of v.features) {
+    if (!_ui_is_object(f) || !_ui_is_object(f.geometry)) return false;
+  }
+  try {
+    copy_features(v);
+  } catch (e) {
+    if (e instanceof TypeError) return false;
+    throw e;
+  }
+  return true;
+}
+
+function _show_data_unreadable() {
+  const map = document.getElementById('map');
+  const p = document.createElement('p');
+  p.className = 'map-unavailable';
+  p.textContent = 'データファイルを読み込めません。merged_viewer.html と同じディレクトリに merged_viewer_data.js を置いてください。';
+  map.replaceChildren(p);
+  show_search('unavailable');
+  apply_filters({kind: 'setup', leaflet: 'unavailable', public_files: null});
+  document.getElementById('panel-toggle').disabled = true;
+}
+
+function check_libraries(names) {
+  const allowed = ['leaflet', 'sheetjs', 'jszip'];
+  if (!Array.isArray(names)) throw new TypeError('names');
+  const seen = new Set();
+  for (const n of names) {
+    if (!allowed.includes(n) || seen.has(n)) throw new TypeError('names');
+    seen.add(n);
+  }
+  const out = {};
+  for (const n of names) {
+    if (n === 'leaflet') {
+      let ok = false;
+      if (typeof L === 'object' && L !== null) {
+        const link = document.getElementById('leaflet-css');
+        try {
+          ok = link !== null && link.sheet !== null && link.sheet.cssRules.length > 0;
+        } catch (e) {
+          ok = false;
+        }
+      }
+      out.leaflet = ok ? 'ok' : 'unavailable';
+    } else {
+      const s = _export_lib_state[n];
+      if (s === null || s === 'error') out[n] = 'unavailable';
+      else if (s === 'loading') out[n] = 'loading';
+      else if (n === 'sheetjs') out[n] = (typeof XLSX === 'object' && XLSX !== null) ? 'ok' : 'unavailable';
+      else out[n] = (typeof JSZip === 'function') ? 'ok' : 'unavailable';
+    }
+  }
+  return out;
+}
+
+async function start_working(data) {
+  // 1. 状態を入れる
+  _batch = data;
+  _generated_at = data.metadata.generated_at;
+  _current_key = storage_key(_generated_at);
+  _record = _ui_empty_record();
+  _view_mode = 'working';
+  // 2・3
+  watch_other_tabs(_current_key);
+  add_export_libraries();
+  // 4. 記録を決める
+  let record = null;
+  let write = false;
+  let unreadable = false;
+  let p = null;
+  let ir = null;
+  const mark_unreadable = () => {
+    record = _ui_empty_record();
+    _storage_unreadable = true;
+    write = false;
+    unreadable = true;
+    notify('status', {key: 'unsaved', text: '未保存', action: null});
+  };
+  const cur = read_storage(_current_key);
+  if (cur.state === 'unavailable') {
+    mark_unreadable();
+  } else if (cur.state === 'ok') {
+    p = parse_storage_value(cur.value, _generated_at);
+    record = p.record;
+    write = false;
+  } else {
+    const keys = read_storage(null);
+    if (keys.state !== 'ok') {
+      mark_unreadable();
+    } else {
+      const src = select_inherit_source(keys.keys, _generated_at);
+      let parsed = null;
+      let skip_prompt = false;
+      if (src.current_exists) {
+        skip_prompt = true;
+        const again = read_storage(_current_key);
+        if (again.state === 'ok') {
+          p = parse_storage_value(again.value, _generated_at);
+          record = p.record;
+          write = false;
+        } else if (again.state === 'unavailable') {
+          mark_unreadable();
+        } else {
+          record = _ui_empty_record();
+          write = false;
+        }
+      } else if (src.key !== null) {
+        const v = read_storage(src.key);
+        if (v.state === 'ok') parsed = parse_storage_value(v.value, src.generated_at);
+        else if (v.state === 'unavailable') {
+          mark_unreadable();
+          skip_prompt = true;
+        }
+      }
+      if (!skip_prompt) {
+        const prompt = decide_inherit_prompt(parsed);
+        if (prompt.kind === 'none') {
+          record = _ui_empty_record();
+          write = true;
+        } else {
+          const answer = await confirm_inherit(src.generated_at, prompt);
+          if (answer === 'inherit') {
+            ir = inherit_records(parsed.record, _batch);
+            record = ir.record;
+            write = true;
+          } else if (answer === 'no_inherit') {
+            record = _ui_empty_record();
+            write = true;
+          } else {
+            record = _ui_empty_record();
+            write = false;
+          }
+        }
+      }
+    }
+  }
+  // 5
+  _record = record;
+  if (write) write_storage(_current_key, build_storage_value(_record, _generated_at));
+  // 6. 描く
+  const leaflet = check_libraries(['leaflet']).leaflet;
+  init_map(leaflet, 'working');
+  render_export_controls(check_libraries(['sheetjs', 'jszip']));
+  show_search(leaflet);
+  apply_filters({kind: 'setup', leaflet, public_files: null});
+  _redraw_state();
+  // 8. 知らせる
+  if (unreadable) {
+    notify('result', {text: 'ブラウザの保存を読めないので、このページでは閉じるまで保存しない。除外判断ファイルと申請書・申請エビデンスは出せる'});
+  }
+  if (p !== null) _notify_parse_result(p);
+  if (ir !== null) _ui_notify_inherit_result(ir);
+  _ui_notify_derived_notices();
+}
+
+function add_export_libraries() {
+  // 仮: 出力の群は後回し（設計）。LLD の 2（SheetJS・JSZip を CDN から足す）の代わりに、読めなかったことにする。
+  if (_export_lib_state.sheetjs !== null) return;
+  _export_lib_state.sheetjs = 'error';
+  _export_lib_state.jszip = 'error';
+  _refresh_export_controls();
+}
+
+// ===== 群「保存と引き継ぎ（画面の要素）」=====
+
+function _commit_record(record, focus = null) {
+  _record = record;
+  write_storage(_current_key, build_storage_value(record, _generated_at));
+  _redraw_state(focus);
+}
+
+function _count_status(arr) {
+  return {applied: arr.filter((e) => e.status === 'applied').length, not_applied: arr.filter((e) => e.status === 'not_applied').length};
+}
+
+function _header_marks() {
+  return {unsynced: _record.exclusions_unsynced, ledger: _count_status(_derived.ledger), pending_returns: _count_status(_derived.pending_returns)};
+}
+
+function _redraw_state(focus = null) {
+  _derived = derive_current_state(_batch, _record);
+  const p = focus !== null ? focus : _popup_feature;
+  _all_features = _derived.state;
+  render_header(format_metadata(_batch.metadata), _header_marks());
+  if (_map !== null) draw_features(_derived.state);
+  else apply_filters({kind: 'apply'});
+  if (focus !== null) apply_filters({kind: 'reveal', index: focus});
+  if (!document.getElementById('work-panel').hidden) _render_work_panel();
+  if (p !== null && _map !== null) {
+    const fl = _feature_layers.find((x) => x.index === p);
+    if (fl && _map.hasLayer(fl.layer)) fl.layer.openPopup();
+  }
+}
+
+function _check_writable() {
+  if (!_readonly) return true;
+  notify('result', {text: '別の画面で記録が変わったので、読み直すまで受け付けない'});
+  return false;
+}
+
+function _record_label(r) {
+  const names = {add: '追加', band_change: 'バンド変更', delete: '削除'};
+  if (r.target === 'existing') return r.summit_code + ' の' + names[r.action];
+  return '新設 緯度 ' + String(r.lat) + '・経度 ' + String(r.lon) + ' の追加';
+}
+
+function _ignored_reason_text(reason) {
+  return reason === 'invalid' ? '形が違う' : '重なる';
+}
+
+function _ignored_name_text(item) {
+  const id = item.target === null ? (item.index + 1) + ' 番目' : _record_label(item);
+  return '名前と根拠の要素を外した（' + _ignored_reason_text(item.reason) + '）: ' + id;
+}
+
+function _ignored_manual_delete_text(item) {
+  const id = item.summit_code === null ? (item.index + 1) + ' 番目' : item.summit_code;
+  return '担当者指定削除の要素を外した（' + _ignored_reason_text(item.reason) + '）: ' + id;
+}
+
+function _failure_text(f) {
+  const kinds = {not_utf8: 'UTF-8 として読めない', not_json: 'JSON として読めない', unsupported_version: '対応していない版', missing_key: 'キーが無い', extra_key: '余分なキー', bad_value: '値が決まりに合わない', duplicate_key: '識別キーが重なる'};
+  const text = kinds[f.kind];
+  if (f.path.length === 0) return text;
+  let place = String(f.path[0]);
+  for (const x of f.path.slice(1)) place += typeof x === 'string' ? '.' + x : '[' + x + ']';
+  if (f.kind === 'duplicate_key') return text + '（' + place + '。' + f.path[0] + '[' + f.first + '] と同じ識別キー）';
+  return text + '（' + place + '）';
+}
+
+function _notify_parse_result(p) {
+  if (p.rejected) {
+    notify('result', {text: '保存した今回の記録が壊れていたので採らず、空の記録で続ける。除外台帳と申請に戻した記録は除外判断ファイルから戻せる'});
+    return;
+  }
+  for (const item of p.names_ignored) notify('result', {text: _ignored_name_text(item)});
+  for (const item of p.manual_deletes_ignored) notify('result', {text: _ignored_manual_delete_text(item)});
+  if (p.exclusions_failure !== null) {
+    notify('result', {text: '保存した除外台帳は検証に外れたので採らず、空の台帳にした。理由: ' + _failure_text(p.exclusions_failure) + '。除外判断ファイルから戻せる'});
+  }
+  if (p.pending_returns_failure !== null) {
+    notify('result', {text: '保存した申請に戻した記録は検証に外れたので採らず、空にした。理由: ' + _failure_text(p.pending_returns_failure) + '。除外判断ファイルから戻せる'});
+  }
+}
+
+function _ui_notify_inherit_result(ir) {
+  for (const n of ir.names_not_applied) notify('result', {text: '名前と根拠を引き継がなかった（今回の解析結果に対象が無い）: ' + _record_label(n)});
+  for (const code of ir.manual_deletes_not_applied) notify('result', {text: '担当者指定削除を引き継がなかった（今回は適格でない）: ' + code});
+  const l = _count_status(_derived.ledger);
+  const r = _count_status(_derived.pending_returns);
+  notify('result', {text: '引き継いだ記録: 除外台帳 適用 ' + l.applied + '・未適用 ' + l.not_applied + '、申請に戻した記録 適用 ' + r.applied + '・未適用 ' + r.not_applied});
+}
+
+function _ui_notify_derived_notices() {
+  for (const n of _derived.notices) {
+    if (n.kind === 'manual_delete_not_applied') {
+      const why = n.found === 0 ? '見つからないか適格でない' : '同じコードが 2 つ以上ある';
+      notify('result', {text: '担当者指定削除を当てなかった（' + n.summit_code + ': ' + why + '）'});
+    } else if (n.kind === 'name_edit_not_applied') {
+      notify('result', {text: '名前と根拠を当てなかった（対象が見つからない）: ' + _record_label(n)});
+    }
+  }
+}
+
+function read_storage(key) {
+  if (typeof key !== 'string' && key !== null) throw new TypeError('key');
+  try {
+    const ls = window.localStorage;
+    if (typeof key === 'string') {
+      const value = ls.getItem(key);
+      return value === null ? {state: 'missing'} : {state: 'ok', value};
+    }
+    const keys = [];
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (k !== null && k.indexOf('findsummits:') === 0) keys.push(k);
+    }
+    keys.sort(compare_code_points);
+    return {state: 'ok', keys};
+  } catch (e) {
+    return {state: 'unavailable'};
+  }
+}
+
+function _is_quota_error(e) {
+  return typeof e === 'object' && e !== null && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+}
+
+function write_storage(key, value) {
+  if (typeof key !== 'string' || typeof value !== 'string') throw new TypeError('write_storage');
+  if (_storage_unreadable) {
+    notify('status', {key: 'unsaved', text: '未保存', action: null});
+    return 'unavailable';
+  }
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (e) {
+    if (_is_quota_error(e)) {
+      notify('status', {key: 'unsaved', text: '未保存', action: {label: 'キーの一覧', on_click: show_storage_keys}});
+      return 'failed';
+    }
+    notify('status', {key: 'unsaved', text: '未保存', action: null});
+    return 'unavailable';
+  }
+  notify('status', {key: 'unsaved', text: null, action: null});
+  return 'ok';
+}
+
+function _ui_overlay_box(title, lines) {
+  const box = document.createElement('div');
+  box.className = 'overlay-box';
+  box.setAttribute('role', 'alertdialog');
+  box.setAttribute('aria-modal', 'true');
+  const h = document.createElement('h2');
+  h.className = 'overlay-title';
+  h.textContent = title;
+  box.appendChild(h);
+  const ul = document.createElement('ul');
+  ul.className = 'overlay-lines';
+  for (const line of lines) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    ul.appendChild(li);
+  }
+  box.appendChild(ul);
+  return box;
+}
+
+function _ui_overlay_button(box, action, label, on_click) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'overlay-button';
+  b.dataset.action = action;
+  b.textContent = label;
+  b.addEventListener('click', on_click);
+  box.appendChild(b);
+  return b;
+}
+
+function confirm_inherit(source_generated_at, prompt) {
+  if (typeof source_generated_at !== 'string' || typeof prompt !== 'object' || prompt === null || (prompt.kind !== 'broken' && prompt.kind !== 'ask')) {
+    throw new TypeError('confirm_inherit');
+  }
+  if (_readonly) return Promise.resolve('closed');
+  return new Promise((resolve) => {
+    const when = _format_generated_at(source_generated_at);
+    _show_overlay((parent, close) => {
+      if (prompt.kind === 'broken') {
+        const box = _ui_overlay_box('前回の入力内容を引き継げません（解析日時: ' + when + '）', ['前回の世代の値が壊れていて引き継げない。今回は空の記録で始める。前回の値は消さない']);
+        _ui_overlay_button(box, 'close', '閉じる', () => { close(); resolve('no_inherit'); });
+        parent.appendChild(box);
+        return;
+      }
+      const c = prompt.counts;
+      const lines = ['名前と根拠: ' + c.names + ' 件', '担当者指定削除: ' + c.manual_deletes + ' 件（判断は選び直す）', '除外台帳: ' + c.exclusions + ' 件（引き継ぐ対象）', '申請に戻した記録: ' + c.pending_returns + ' 件（引き継ぐ対象）'];
+      for (const item of prompt.names_ignored) lines.push(_ignored_name_text(item));
+      for (const item of prompt.manual_deletes_ignored) lines.push(_ignored_manual_delete_text(item));
+      if (prompt.exclusions_failure !== null) lines.push('保存した除外台帳は検証に外れたので引き継がない。理由: ' + _failure_text(prompt.exclusions_failure) + '。除外判断ファイルから戻せる');
+      if (prompt.pending_returns_failure !== null) lines.push('保存した申請に戻した記録は検証に外れたので引き継がない。理由: ' + _failure_text(prompt.pending_returns_failure) + '。除外判断ファイルから戻せる');
+      const box = _ui_overlay_box('前回の入力内容が残っています（解析日時: ' + when + '）。引き継ぎますか？', lines);
+      _ui_overlay_button(box, 'inherit', '引き継ぐ', () => { close(); resolve('inherit'); });
+      _ui_overlay_button(box, 'no_inherit', '引き継がない', () => { close(); resolve('no_inherit'); });
+      parent.appendChild(box);
+    }, () => resolve('closed'));
+  });
+}
+
+function show_storage_keys() {
+  _show_overlay((parent) => {
+    const box = document.createElement('div');
+    box.className = 'overlay-box';
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-modal', 'true');
+    const h = document.createElement('h2');
+    h.className = 'overlay-title';
+    h.textContent = '保存したキーの一覧';
+    box.appendChild(h);
+    parent.appendChild(box);
+    _fill_storage_keys(box);
+  }, () => {});
+}
+
+function _ui_storage_list_back(box) {
+  box.querySelector('.overlay-title').textContent = '保存したキーの一覧';
+  _fill_storage_keys(box);
+}
+
+function _fill_storage_keys(box) {
+  const title = box.querySelector('.overlay-title');
+  while (title.nextSibling) box.removeChild(title.nextSibling);
+  const all = read_storage(null);
+  const add_lines = (lines) => {
+    const ul = document.createElement('ul');
+    ul.className = 'overlay-lines';
+    for (const line of lines) {
+      const li = document.createElement('li');
+      li.textContent = line;
+      ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  };
+  if (all.state !== 'ok') {
+    add_lines(['ブラウザの保存を使えない']);
+  } else if (all.keys.length === 0) {
+    add_lines(['保存したキーは無い']);
+  } else {
+    const table = document.createElement('table');
+    table.className = 'storage-keys';
+    const head = document.createElement('tr');
+    for (const t of ['版', '解析日時', '記録の件数', '値の文字数', '操作']) {
+      const th = document.createElement('th');
+      th.textContent = t;
+      head.appendChild(th);
+    }
+    table.appendChild(head);
+    for (const key of all.keys) {
+      const v = read_storage(key);
+      if (v.state !== 'ok') continue;
+      const s = summarize_storage_entry(key, v.value);
+      const tr = document.createElement('tr');
+      tr.dataset.key = key;
+      const counts = s.counts === null ? '不明' : '名前と根拠 ' + s.counts.names + '・担当者指定削除 ' + s.counts.manual_deletes + '・除外台帳 ' + s.counts.exclusions + '・申請に戻した記録 ' + s.counts.pending_returns;
+      for (const t of [s.version, s.generated_at === null ? '不明' : _format_generated_at(s.generated_at), counts, String(s.length)]) {
+        const td = document.createElement('td');
+        td.textContent = t;
+        tr.appendChild(td);
+      }
+      const op = document.createElement('td');
+      if (key === _current_key) {
+        op.textContent = '今回の記録';
+      } else {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'overlay-button';
+        b.dataset.action = 'delete';
+        b.textContent = '消す';
+        b.addEventListener('click', () => _ui_confirm_delete_key(box, key));
+        op.appendChild(b);
+      }
+      tr.appendChild(op);
+      table.appendChild(tr);
+    }
+    box.appendChild(table);
+  }
+  _ui_overlay_button(box, 'close', '閉じる', () => { if (_overlay_close) _overlay_close(); });
+}
+
+function _ui_confirm_delete_key(box, key) {
+  const title = box.querySelector('.overlay-title');
+  title.textContent = 'このキーを消しますか';
+  while (title.nextSibling) box.removeChild(title.nextSibling);
+  const ul = document.createElement('ul');
+  ul.className = 'overlay-lines';
+  const li = document.createElement('li');
+  li.textContent = key;
+  ul.appendChild(li);
+  box.appendChild(ul);
+  _ui_overlay_button(box, 'confirm_delete', '消す', () => {
+    if (!_check_writable()) {
+      _ui_storage_list_back(box);
+      return;
+    }
+    try {
+      window.localStorage.removeItem(key);
+    } catch (e) {
+      notify('result', {text: key + ' を消せなかった'});
+      _ui_storage_list_back(box);
+      return;
+    }
+    let saved = false;
+    if (_record !== null) saved = write_storage(_current_key, build_storage_value(_record, _generated_at)) === 'ok';
+    notify('result', {text: saved ? key + ' を消して、今回の記録を保存した' : key + ' を消した'});
+    _ui_storage_list_back(box);
+  });
+  _ui_overlay_button(box, 'cancel_delete', 'やめる', () => _ui_storage_list_back(box));
+}
+
+function watch_other_tabs(key) {
+  if (typeof key !== 'string') throw new TypeError('key');
+  if (_storage_listener !== null) window.removeEventListener('storage', _storage_listener);
+  _storage_listener = (ev) => {
+    if (ev.key !== null && ev.key !== key) return;
+    if (_readonly) return;
+    _readonly = true;
+    const n = _discard_confirm_overlays();
+    notify('status', {key: 'changed_elsewhere', text: '別の画面で記録が変わった', action: {label: '読み直す', on_click: _reload_from_storage}});
+    if (n > 0) notify('result', {text: '別の画面で記録が変わったので、開いていた確認を確定せずに閉じた'});
+  };
+  window.addEventListener('storage', _storage_listener);
+}
+
+function _reload_from_storage() {
+  const cur = read_storage(_current_key);
+  if (cur.state === 'unavailable') {
+    notify('result', {text: 'ブラウザの保存を読めないので、読み直せない'});
+    return;
+  }
+  if (cur.state === 'missing') {
+    _record = _ui_empty_record();
+    notify('result', {text: '別の画面で今回の記録が消されていたので、空の記録で続ける'});
+  } else {
+    const p = parse_storage_value(cur.value, _generated_at);
+    _record = p.record;
+    _notify_parse_result(p);
+  }
+  _readonly = false;
+  notify('status', {key: 'changed_elsewhere', text: null, action: null});
+  _redraw_state();
+}
+
+// ===== 群「地図の描画（画面の要素）」=====
+
+const _ui_category_order = ['add', 'band_change', 'no_change', 'delete', 'review'];
+const _mesh_codes = ('3036 3622 3623 3624 3631 3641 3653 3724 3725 3741 3823 3824 3831 3841 ' +
+  '3926 3927 3928 3942 4027 4028 4040 4042 4128 4129 4142 4229 4230 4328 ' +
+  '4329 4429 4440 4529 4530 4531 4540 4629 4630 4631 4728 4729 4730 4731 ' +
+  '4739 4740 4828 4829 4830 4831 4839 4928 4929 4930 4931 4932 4933 4934 ' +
+  '4939 5029 5030 5031 5032 5033 5034 5035 5036 5038 5039 5129 5130 5131 ' +
+  '5132 5133 5134 5135 5136 5137 5138 5139 5229 5231 5232 5233 5234 5235 ' +
+  '5236 5237 5238 5239 5240 5332 5333 5334 5335 5336 5337 5338 5339 5340 ' +
+  '5432 5433 5435 5436 5437 5438 5439 5440 5531 5536 5537 5538 5539 5540 ' +
+  '5541 5636 5637 5638 5639 5640 5641 5738 5739 5740 5741 5839 5840 5841 ' +
+  '5939 5940 5941 5942 6039 6040 6041 6139 6140 6141 6239 6240 6241 6243 ' +
+  '6339 6340 6341 6342 6343 6439 6440 6441 6442 6443 6444 6445 6540 6541 ' +
+  '6542 6543 6544 6545 6546 6641 6642 6643 6644 6645 6646 6647 6740 6741 ' +
+  '6742 6747 6748 6840 6841 6842 6847 6848').split(' ');
+
+function _map_bounds() {
+  const b = _map.getBounds();
+  return {south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast()};
+}
+
+function _update_tile_queue(finished) {
+  const needed = _contour_needed().concat(_benchmark_needed());
+  const r = tile_queue(_tile_queue_state, needed, finished);
+  _tile_queue_state = r.queue;
+  for (const url of r.cancel) {
+    const req = _tile_requests.get(url);
+    if (req) req.controller.abort();
+    _tile_requests.delete(url);
+  }
+  for (const url of r.cancel.concat(r.dropped)) {
+    if (url.indexOf(_contour_tile_base + '/dem') !== 0 || _contour_record === null) continue;
+    const cur = _contour_record.get(url);
+    if (cur === undefined) continue;
+    _contour_record = contour_tile_cache(_contour_record, 'cancel', url, cur).record;
+  }
+  for (const url of r.start) _start_tile_request(url);
+}
+
+async function _start_tile_request(url) {
+  const layer = url.indexOf(_contour_tile_base + '/dem') === 0 ? 'contour' : 'benchmark';
+  const controller = new AbortController();
+  const req = {controller, layer};
+  _tile_requests.set(url, req);
+  const result = await fetch_tile(url, layer, controller.signal);
+  if (_tile_requests.get(url) !== req) return;
+  _tile_requests.delete(url);
+  try {
+    if (layer === 'contour') _on_contour_result(url, result);
+    else _on_benchmark_result(url, result);
+  } finally {
+    _update_tile_queue([url]);
+  }
+}
+
+function _notify_tile_failure(name) {
+  if (_tile_failure_notified.has(name)) return;
+  _tile_failure_notified.add(name);
+  let text;
+  if (name === 'contour') text = '等高線のタイルを読み込めませんでした。読めた範囲だけを描きます。';
+  else if (name === 'benchmark') text = '基準点のタイルを読み込めませんでした。読めた範囲だけを描きます。';
+  else text = '背景の地図（' + name + '）のタイルを読み込めませんでした。地図の操作は続けられます。';
+  notify('result', {text});
+}
+
+function _check_base_tile(name) {
+  const q = _tile_check_queue.get(name);
+  const url = q[0];
+  const done = (notified) => {
+    if (notified) {
+      _notify_tile_failure(name);
+      _tile_check_queue.set(name, []);
+      return;
+    }
+    q.shift();
+    if (q.length > 0) _check_base_tile(name);
+  };
+  fetch(url, {mode: 'cors', cache: 'no-store'}).then((res) => done(res.status !== 404), () => done(true));
+}
+
+function init_map(leaflet_state, mode) {
+  if (!['ok', 'loading', 'unavailable'].includes(leaflet_state) || (mode !== 'working' && mode !== 'public')) throw new TypeError('init_map');
+  if (leaflet_state !== 'ok') {
+    const p = document.createElement('p');
+    p.className = 'map-unavailable';
+    p.textContent = '地図を表示できません（地図のライブラリを読み込めませんでした）。' + (mode === 'working' ? '地図の上の点を開けないため、編集の操作も使えません。' : '');
+    document.getElementById('map').replaceChildren(p);
+    return null;
+  }
+  // 3. Leaflet を広げるクラス
+  _triangle_marker_class = L.CircleMarker.extend({
+    options: {dir: 'up'},
+    _updatePath() {
+      if (!this._renderer._drawing || this._empty()) return;
+      const ctx = this._renderer._ctx;
+      const x = this._point.x;
+      const y = this._point.y;
+      const r = this._radius;
+      ctx.beginPath();
+      if (this.options.dir === 'up') {
+        ctx.moveTo(x, y - r);
+        ctx.lineTo(x - r, y + r);
+        ctx.lineTo(x + r, y + r);
+      } else {
+        ctx.moveTo(x, y + r);
+        ctx.lineTo(x - r, y - r);
+        ctx.lineTo(x + r, y - r);
+      }
+      ctx.closePath();
+      this._renderer._fillStroke(ctx, this);
+    },
+  });
+  _delete_zone_renderer_class = L.Canvas.extend({
+    _updatePoly(layer) {
+      if (!this._drawing) return;
+      if (!layer._parts.length) return;
+      if (!layer._pxBounds.intersects(this._bounds)) return;
+      const o = L.bounds(
+        L.point(Math.max(layer._pxBounds.min.x, this._bounds.min.x), Math.max(layer._pxBounds.min.y, this._bounds.min.y)),
+        L.point(Math.min(layer._pxBounds.max.x, this._bounds.max.x), Math.min(layer._pxBounds.max.y, this._bounds.max.y)));
+      const m = L.Browser.retina ? 2 : 1;
+      const w = Math.ceil((o.max.x - o.min.x) * m);
+      const h = Math.ceil((o.max.y - o.min.y) * m);
+      if (w < 1 || h < 1) return;
+      if (_delete_zone_scratch === null) _delete_zone_scratch = document.createElement('canvas');
+      _delete_zone_scratch.width = w;
+      _delete_zone_scratch.height = h;
+      const sc = _delete_zone_scratch.getContext('2d');
+      sc.setTransform(m, 0, 0, m, -o.min.x * m, -o.min.y * m);
+      const fill_parts = (parts) => {
+        sc.beginPath();
+        for (const ring of parts) {
+          ring.forEach((pt, i) => (i === 0 ? sc.moveTo(pt.x, pt.y) : sc.lineTo(pt.x, pt.y)));
+          sc.closePath();
+        }
+        sc.fill('evenodd');
+      };
+      sc.fillStyle = '#C8101E';
+      fill_parts(layer._parts);
+      const az = layer.options.own_az;
+      if (az) {
+        sc.globalCompositeOperation = 'destination-out';
+        fill_parts(_ui_rings(az.geometry).map((ring) => ring.map((ll) => _map.latLngToLayerPoint(ll))));
+        sc.globalCompositeOperation = 'source-over';
+      }
+      const ctx = this._ctx;
+      ctx.globalAlpha = layer.options.fillOpacity;
+      ctx.drawImage(_delete_zone_scratch, o.min.x, o.min.y, o.max.x - o.min.x, o.max.y - o.min.y);
+      ctx.globalAlpha = 1;
+    },
+  });
+  _contour_layer_class = L.GridLayer.extend({
+    options: {pane: 'contourPane', maxZoom: 19, tileSize: 256},
+    createTile(coords) {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      if (_contour_record !== null) {
+        const w = this._wrapCoords(coords);
+        _paint_contour_tile(coords.z, w.x, w.y, c);
+      }
+      return c;
+    },
+  });
+  _map = L.map('map', {preferCanvas: true, zoomControl: false, zoomSnap: 1, zoomDelta: 1, wheelDebounceTime: 100, wheelPxPerZoomLevel: 120, maxBounds: [[-85, -45], [85, 315]], maxBoundsViscosity: 1.0});
+  _map.setView([35.0, 134.4], 5);
+  L.control.zoom({position: 'topright'}).addTo(_map);
+  L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 150}).addTo(_map);
+  // 4. pane
+  for (const [name, z, pe] of [['contourPane', '250', 'none'], ['deleteZonePane', '350', 'none'], ['azPane', '450', 'none'], ['summitPane', '550', null]]) {
+    const pane = _map.createPane(name);
+    pane.style.zIndex = z;
+    if (pe !== null) pane.style.pointerEvents = pe;
+  }
+  _renderers = {line: L.canvas({pane: 'overlayPane'}), az: L.canvas({pane: 'azPane'}), summit: L.canvas({pane: 'summitPane'}), delete_zone: new _delete_zone_renderer_class({pane: 'deleteZonePane'})};
+  // 5. 背景
+  const gsi = '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>';
+  _base_layers = {
+    '地理院（標準）': L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {maxZoom: 18, attribution: gsi}),
+    '地理院（淡色）': L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {maxZoom: 18, attribution: gsi}),
+    'OSM': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>'}),
+    'OpenTopoMap': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom: 17, attribution: '<a href="https://opentopomap.org" target="_blank" rel="noopener">© OpenTopoMap contributors</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)'}),
+  };
+  _base_layers['地理院（標準）'].addTo(_map);
+  _map.attributionControl.addAttribution('<a href="https://maps.gsi.go.jp/" target="_blank" rel="noopener">© 国土地理院</a>');
+  _map.attributionControl.addAttribution('地理院タイル（標高タイル）を加工して作成');
+  // 6. 背景の読めないタイル
+  for (const [name, layer] of Object.entries(_base_layers)) {
+    layer.on('tileerror', (e) => {
+      if (_tile_failure_notified.has(name)) return;
+      const q = _tile_check_queue.get(name) || [];
+      _tile_check_queue.set(name, q);
+      if (!q.includes(e.tile.src)) q.push(e.tile.src);
+      if (q.length === 1) _check_base_tile(name);
+    });
+  }
+  // 7. 重ねるレイヤー
+  _mesh_frames = L.layerGroup();
+  _mesh_labels = L.layerGroup();
+  for (const code of _mesh_codes) {
+    const b = mesh_label_layout(code, {south: -90, west: -180, north: 90, east: 180}, 0).bounds;
+    L.rectangle(b, {renderer: _renderers.line, color: '#7B2FBE', weight: 1.8, opacity: 0.7, fill: false, interactive: false}).addTo(_mesh_frames);
+  }
+  const contour = new _contour_layer_class();
+  contour.on('add', () => {
+    _contour_record = null;
+    draw_contours(_map_bounds(), _map.getZoom());
+    _update_tile_queue([]);
+  });
+  contour.on('remove', () => {
+    _contour_record = null;
+    draw_contours(_map_bounds(), _map.getZoom());
+    _update_tile_queue([]);
+  });
+  _overlay_layers = {contour, mesh: L.layerGroup([_mesh_frames, _mesh_labels]), benchmark: L.layerGroup(), delete_zone: L.layerGroup()};
+  _overlay_layers.delete_zone.addTo(_map);
+  L.control.layers(_base_layers, {
+    '等高線（目安）': _overlay_layers.contour,
+    '1次メッシュ': _overlay_layers.mesh,
+    '基準点': _overlay_layers.benchmark,
+    'delete判定ゾーン': _overlay_layers.delete_zone,
+  }, {position: 'topright'}).addTo(_map);
+  // 8. 地図の受け手
+  _map.on('moveend', () => {
+    clearTimeout(_mesh_label_timer);
+    _mesh_label_timer = setTimeout(() => draw_mesh_grid(_map_bounds(), _map.getZoom()), 120);
+    draw_contours(_map_bounds(), _map.getZoom());
+    draw_benchmarks(_map_bounds(), _map.getZoom());
+    _update_tile_queue([]);
+  });
+  _map.on('zoomend', () => {
+    const r = marker_radius(_map.getZoom());
+    for (const fl of _feature_layers) if (typeof fl.layer.setRadius === 'function' && fl.group === 'category') fl.layer.setRadius(r);
+  });
+  _map.on('overlayadd', (e) => {
+    if (e.name === '基準点') {
+      _map.attributionControl.addAttribution('基準点データ: <a href="https://www.gsi.go.jp/" target="_blank" rel="noopener">国土地理院</a>');
+      draw_benchmarks(_map_bounds(), _map.getZoom());
+      _update_tile_queue([]);
+    } else if (e.name === '1次メッシュ') {
+      draw_mesh_grid(_map_bounds(), _map.getZoom());
+    }
+  });
+  _map.on('overlayremove', (e) => {
+    if (e.name === '基準点') {
+      _map.attributionControl.removeAttribution('基準点データ: <a href="https://www.gsi.go.jp/" target="_blank" rel="noopener">国土地理院</a>');
+      _overlay_layers.benchmark.clearLayers();
+      _benchmark_state = {z: null, tiles: new Map()};
+      _update_tile_queue([]);
+    } else if (e.name === '1次メッシュ') {
+      _mesh_labels.clearLayers();
+      clearTimeout(_mesh_label_timer);
+    }
+  });
+  // 9
+  _category_groups = {};
+  _delete_zone_groups = {};
+  for (const c of _ui_category_order) {
+    _category_groups[c] = L.layerGroup().addTo(_map);
+    _delete_zone_groups[c] = L.layerGroup().addTo(_overlay_layers.delete_zone);
+  }
+  return _map;
+}
+
+function _ui_rings(geometry) {
+  // [緯度, 経度] の環の並び（MultiPolygon は全多角形の環をつなぐ）
+  const polys = geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates];
+  const out = [];
+  for (const poly of polys) for (const ring of poly) out.push(ring.map((c) => [c[1], c[0]]));
+  return out;
+}
+
+function _ui_is_dimmed(p) {
+  return p.application_exclusion === 'manual' || p.application_exclusion === 'parent_add' || (p.pending_match === 'same' && p.pending_return === false);
+}
+
+function _ui_point_style(p) {
+  const s = {color: '#fff', weight: 1.5, fillColor: band_color(p), fillOpacity: 1, opacity: 1, dashArray: null};
+  if (p.application_exclusion === 'manual' || p.application_exclusion === 'parent_add') {
+    s.fillOpacity = 0.35;
+    s.color = '#555';
+    s.dashArray = '2 2';
+  } else if (p.pending_match === 'same' && p.pending_return === false) {
+    s.fillOpacity = 0.35;
+    s.color = '#1565C0';
+    s.weight = 2;
+  } else if (p.pending_match === 'different') {
+    s.color = '#7B1FA2';
+    s.weight = 2;
+  }
+  return s;
+}
+
+function draw_features(features) {
+  if (_map === null) return;
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) {
+    if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object' || f.geometry === null || typeof f.geometry !== 'object') throw new TypeError('features');
+  }
+  _all_features = features;
+  _feature_layers = [];
+  for (const c of _ui_category_order) {
+    _category_groups[c].clearLayers();
+    _delete_zone_groups[c].clearLayers();
+  }
+  const radius = marker_radius(_map.getZoom());
+  for (const cat of _ui_category_order) {
+    features.forEach((f, index) => {
+      const p = f.properties;
+      if (p.category !== cat) return;
+      const t = p.feature_type;
+      const dim = _ui_is_dimmed(p);
+      let layer = null;
+      let group = 'category';
+      const ll = () => [f.geometry.coordinates[1], f.geometry.coordinates[0]];
+      if (t === 'peak' || t === 'key_col') {
+        layer = new _triangle_marker_class(ll(), Object.assign({dir: t === 'peak' ? 'up' : 'down', renderer: _renderers.summit, radius}, _ui_point_style(p)));
+      } else if (t === 'summit') {
+        layer = L.circleMarker(ll(), Object.assign({renderer: _renderers.summit, radius}, _ui_point_style(p)));
+      } else if (t === 'peak_col_link' || t === 'coord_diff') {
+        layer = L.polyline(f.geometry.coordinates.map((c) => [c[1], c[0]]), {renderer: _renderers.line, color: '#777', weight: 3, dashArray: '4 3', opacity: dim ? 0.35 : 1});
+      } else if (t === 'activation_zone') {
+        layer = L.polygon(_ui_rings(f.geometry), {renderer: _renderers.az, stroke: false, fillColor: '#4D7A20', fillOpacity: dim ? 0.04 : 0.1, fillRule: 'evenodd', interactive: false});
+      } else if (t === 'delete_zone') {
+        const own = find_own_az(f, _all_features);
+        layer = L.polygon(_ui_rings(f.geometry), {renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E', fillOpacity: dim ? 0.06 : 0.15, fillRule: 'evenodd', interactive: false, own_az: own === null ? null : _all_features[own]});
+        group = 'delete_zone';
+      } else {
+        return;
+      }
+      layer.feature = f;
+      (group === 'category' ? _category_groups : _delete_zone_groups)[cat].addLayer(layer);
+      _feature_layers.push({layer, index, group});
+      if (['peak', 'key_col', 'summit', 'peak_col_link', 'coord_diff'].includes(t)) {
+        layer.bindPopup(() => build_popup(layer.feature, _view_mode), {maxWidth: 360});
+        layer.on('popupopen', () => { _popup_feature = index; });
+        layer.on('popupclose', () => { if (_popup_feature === index) _popup_feature = null; });
+      }
+    });
+  }
+  apply_filters({kind: 'apply'});
+}
+
+function _resolve_contour_grid(plan, seen = null) {
+  let grid = null;
+  for (const c of plan.candidates) {
+    if (seen instanceof Set) seen.add(c.url);
+    const e = _contour_record === null ? undefined : _contour_record.get(c.url);
+    if (e === undefined || e.status === 'loading') return {state: 'waiting', url: c.url};
+    if (e.status === 'failed') continue;
+    const r = fill_invalid_pixels(grid, scale_candidate_grid(e.value, c));
+    grid = r.grid;
+    if (!r.remaining) return {state: 'ready', grid};
+  }
+  return {state: 'ready', grid};
+}
+
+function _ui_neighbor_plans(plan) {
+  const n = 2 ** plan.base.z;
+  const right = plan.base.x + 1 < n ? contour_tile_plan(plan.base.z, plan.base.x + 1, plan.base.y) : null;
+  const bottom = plan.base.y + 1 < n ? contour_tile_plan(plan.base.z, plan.base.x, plan.base.y + 1) : null;
+  return [right, bottom];
+}
+
+function _paint_contour_tile(zoom, x, y, canvas) {
+  const plan = contour_tile_plan(zoom, x, y);
+  const [rp, bp] = _ui_neighbor_plans(plan);
+  const t = _resolve_contour_grid(plan);
+  const r = rp === null ? {state: 'ready', grid: null} : _resolve_contour_grid(rp);
+  const b = bp === null ? {state: 'ready', grid: null} : _resolve_contour_grid(bp);
+  for (const s of [t, r, b]) {
+    if (s.state === 'waiting') {
+      canvas.dataset.waiting = s.url;
+      delete canvas.dataset.painted;
+      return;
+    }
+  }
+  const ctx = canvas.getContext('2d');
+  if (t.grid === null) {
+    ctx.clearRect(0, 0, 256, 256);
+  } else {
+    const paint = paint_contour_tile(extend_contour_grid(t.grid, r.grid, b.grid), plan.sub, contour_interval(zoom));
+    ctx.putImageData(new ImageData(paint, 256, 256), 0, 0);
+  }
+  canvas.dataset.painted = '1';
+  delete canvas.dataset.waiting;
+}
+
+function _contour_needed() {
+  if (_map === null || !_map.hasLayer(_overlay_layers.contour)) return [];
+  const zoom = _map.getZoom();
+  const n = 2 ** zoom;
+  const center = _map.getCenter();
+  const clat = Math.min(Math.max(center.lat, -85), 85);
+  const ct = latlon_to_tile(clat, center.lng, zoom);
+  const cx = ((ct[0] % n) + n) % n;
+  const tiles = visible_tiles(_map_bounds(), zoom).map((t, i) => {
+    const dx = Math.abs(t[0] - cx);
+    return {t, i, d: Math.max(Math.min(dx, n - dx), Math.abs(t[1] - ct[1]))};
+  }).sort((a, b) => a.d - b.d || a.i - b.i);
+  let collected = new Set();
+  const wait_urls = [];
+  for (const {t} of tiles) {
+    const plan = contour_tile_plan(zoom, t[0], t[1]);
+    const plans = [plan].concat(_ui_neighbor_plans(plan).filter((p) => p !== null));
+    const copy = new Set(collected);
+    const waits = plans.map((p) => _resolve_contour_grid(p, copy)).filter((s) => s.state === 'waiting').map((s) => s.url);
+    if (copy.size > _contour_cache_limit) break;
+    collected = copy;
+    for (const u of waits) if (!wait_urls.includes(u)) wait_urls.push(u);
+  }
+  for (const u of wait_urls) {
+    if (_contour_record === null || !_contour_record.has(u)) _contour_record = contour_tile_cache(_contour_record, 'request', u).record;
+  }
+  return wait_urls.filter((u) => _contour_record.has(u) && _contour_record.get(u).status === 'loading');
+}
+
+function draw_contours(bounds, zoom) {
+  if (_map === null || !_map.hasLayer(_overlay_layers.contour)) return;
+  void bounds;
+  const layer = _overlay_layers.contour;
+  for (const tile of Object.values(layer._tiles)) {
+    if (tile.coords.z !== zoom || tile.el.dataset.painted === '1') continue;
+    const w = layer._wrapCoords(tile.coords);
+    _paint_contour_tile(zoom, w.x, w.y, tile.el);
+  }
+}
+
+function _on_contour_result(url, result) {
+  if (_contour_record === null) return;
+  const cur = _contour_record.get(url);
+  if (cur === undefined) return;
+  if (result.kind === 'value') _contour_record = contour_tile_cache(_contour_record, 'loaded', url, cur, result.value).record;
+  else _contour_record = contour_tile_cache(_contour_record, 'failed', url, cur).record;
+  if (result.kind === 'failed') _notify_tile_failure('contour');
+  const layer = _overlay_layers.contour;
+  for (const tile of Object.values(layer._tiles)) {
+    if (tile.el.dataset.waiting !== url) continue;
+    const w = layer._wrapCoords(tile.coords);
+    _paint_contour_tile(tile.coords.z, w.x, w.y, tile.el);
+  }
+}
+
+function draw_mesh_grid(bounds, zoom) {
+  if (!_map.hasLayer(_overlay_layers.mesh)) return;
+  _mesh_labels.clearLayers();
+  for (const code of _mesh_codes) {
+    const label = mesh_label_layout(code, bounds, zoom).label;
+    if (label === null) continue;
+    const span = document.createElement('span');
+    span.textContent = code;
+    span.style.cssText = 'font-size: ' + label.font_size + 'px; color: #7B2FBE; font-weight: bold; white-space: nowrap; text-shadow: 1px 1px 0 #fff,-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff,0 0 3px #fff;';
+    L.marker([label.lat, label.lon], {icon: L.divIcon({html: span, className: '', iconSize: [42, label.font_size + 2], iconAnchor: [0, label.font_size + 2]}), interactive: false, pane: 'markerPane'}).addTo(_mesh_labels);
+  }
+}
+
+function _benchmark_needed() {
+  if (_map === null || !_map.hasLayer(_overlay_layers.benchmark) || _benchmark_state.z === null) return [];
+  const z = _benchmark_state.z;
+  return visible_tiles(_map_bounds(), z).map(([x, y]) => 'https://cyberjapandata.gsi.go.jp/xyz/cp/' + z + '/' + x + '/' + y + '.geojson').filter((u) => !_benchmark_state.tiles.has(u));
+}
+
+function draw_benchmarks(bounds, zoom) {
+  if (_map === null || !_map.hasLayer(_overlay_layers.benchmark)) return;
+  void bounds;
+  const z = benchmark_zoom(zoom);
+  if (z !== _benchmark_state.z) {
+    _overlay_layers.benchmark.clearLayers();
+    _benchmark_state = {z, tiles: new Map()};
+  }
+}
+
+function _on_benchmark_result(url, result) {
+  const m = url.match(/\/cp\/([0-9]+)\//);
+  if (!m || Number(m[1]) !== _benchmark_state.z || !_map.hasLayer(_overlay_layers.benchmark)) return;
+  if (result.kind === 'not_found' || result.kind === 'failed') {
+    _benchmark_state.tiles.set(url, 'failed');
+    if (result.kind === 'failed') _notify_tile_failure('benchmark');
+    return;
+  }
+  _benchmark_state.tiles.set(url, 'loaded');
+  const colors = {'電子基準点': '#0055cc', '一等三角点': '#cc0000', '二等三角点': '#e07000', '三等三角点': '#ccaa00'};
+  let broken = false;
+  for (const f of result.value.features) {
+    if (f.geometry === null || f.geometry === undefined || f.geometry.type !== 'Point') continue;
+    const c = f.geometry.coordinates;
+    if (!Array.isArray(c) || c.length < 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1]) || f.properties === null || typeof f.properties !== 'object') {
+      broken = true;
+      continue;
+    }
+    const p = f.properties;
+    const kind = p['基準点種別'];
+    const color = Object.prototype.hasOwnProperty.call(colors, kind) ? colors[kind] : '#888';
+    const mk = L.circleMarker([c[1], c[0]], {renderer: _renderers.summit, radius: 4, color, fillColor: '#fff', fillOpacity: 1, weight: 1.5});
+    const div = document.createElement('div');
+    const name = document.createElement('b');
+    name.textContent = p['点名'] === undefined || p['点名'] === null ? '−' : String(p['点名']);
+    const kind_el = document.createElement('span');
+    kind_el.textContent = kind === undefined || kind === null ? '−' : String(kind);
+    const code = document.createElement('small');
+    code.textContent = p['基準点コード'] === undefined || p['基準点コード'] === null ? '' : String(p['基準点コード']);
+    div.append(name, document.createElement('br'), kind_el, document.createElement('br'), code);
+    mk.bindPopup(div);
+    _overlay_layers.benchmark.addLayer(mk);
+  }
+  if (broken) _notify_tile_failure('benchmark');
+}
+
+async function fetch_tile(url, layer, signal) {
+  if (typeof url !== 'string' || (layer !== 'contour' && layer !== 'benchmark') || Object.prototype.toString.call(signal) !== '[object AbortSignal]') {
+    throw new TypeError('fetch_tile');
+  }
+  try {
+    const res = await fetch(url, {signal, cache: 'default'});
+    if (res.status === 404) return {kind: 'not_found'};
+    if (res.status < 200 || res.status > 299) return {kind: 'failed'};
+    if (layer === 'contour') {
+      const chunks = parse_png_chunks(new Uint8Array(await res.arrayBuffer()));
+      if (!chunks.ok) return {kind: 'failed'};
+      const stream = new Blob([chunks.idat]).stream().pipeThrough(new DecompressionStream('deflate'));
+      const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+      const u = unfilter_png_rows(256, 256, raw);
+      if (!u.ok) return {kind: 'failed'};
+      return {kind: 'value', value: build_elevation_grid(u.rgb)};
+    }
+    const v = JSON.parse(await res.text());
+    if (v === null || typeof v !== 'object' || !Array.isArray(v.features)) return {kind: 'failed'};
+    for (const f of v.features) {
+      if (f === null || typeof f !== 'object') return {kind: 'failed'};
+      if (f.geometry !== null && f.geometry !== undefined && typeof f.geometry !== 'object') return {kind: 'failed'};
+    }
+    return {kind: 'value', value: v};
+  } catch (e) {
+    return signal.aborted ? {kind: 'cancelled'} : {kind: 'failed'};
+  }
+}
+
+// ===== 群「画面（画面の要素）」=====
+
+const _ui_category_names = {add: '追加', band_change: '変更あり', no_change: '変更なし', delete: '削除', review: '要確認'};
+
+function _ui_el(tag, attrs, text) {
+  const e = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function _ui_is_count(v) {
+  return Number.isInteger(v) && v >= 0;
+}
+
+function render_header(texts, marks) {
+  const obj = (v) => v !== null && typeof v === 'object';
+  if (!obj(texts)) throw new TypeError('texts');
+  for (const k of ['summitslist_date', 'gsi_tile_latest_date', 'generated_at', 'software_version']) if (typeof texts[k] !== 'string') throw new TypeError('texts.' + k);
+  const u = texts.updatelist;
+  if (!obj(u) || !Array.isArray(u.items) || !u.items.every((x) => obj(x) && typeof x.year === 'string' && typeof x.update === 'string') || !(u.note === null || typeof u.note === 'string')) throw new TypeError('texts.updatelist');
+  const pair = (p) => obj(p) && _ui_is_count(p.applied) && _ui_is_count(p.not_applied);
+  if (marks !== null && !(obj(marks) && typeof marks.unsynced === 'boolean' && pair(marks.ledger) && pair(marks.pending_returns))) throw new TypeError('marks');
+  const meta = document.getElementById('meta');
+  const dl = _ui_el('dl', {class: 'meta-list'});
+  // 仮: M-08。前のモックに寄せて 1 行目に基準日と地理院タイル更新日、2 行目に解析日時と findsummits の版。見出しは jj1xgo の 2026-11-30 の指示（LLD 9.2.4 は「ソフトウェアの版」）
+  const rows = [['サミットリスト基準日', texts.summitslist_date], ['地理院タイル更新日（提供元）', texts.gsi_tile_latest_date], ['解析日時', texts.generated_at], ['解析に使った findsummits', texts.software_version]];
+  for (const [h, v] of rows) dl.append(_ui_el('dt', null, h), _ui_el('dd', null, v));
+  const dd = _ui_el('dd');
+  if (u.note !== null) dd.textContent = u.note;
+  else if (u.items.length === 0) dd.textContent = '年の表なし';
+  else {
+    for (const it of u.items) {
+      const d = _ui_el('div', {class: 'meta-update'}, it.year + ': ');
+      d.appendChild(_ui_el('strong', null, it.update));
+      dd.appendChild(d);
+    }
+  }
+  // 仮: M-07。作業用のヘッダーには登録変更リストを出さない（作業パネルにある。jj1xgo の 2026-11-30 の指示）。公開用（marks が null）は出す
+  if (marks === null) {
+    dd.className = 'meta-updatelist';
+    dl.append(_ui_el('dt', {class: 'meta-updatelist'}, '登録変更リスト'), dd);
+  }
+  meta.replaceChildren(dl);
+  if (marks === null) return;
+  const toggle = document.getElementById('panel-toggle');
+  toggle.setAttribute('aria-controls', 'work-panel');
+  if (!toggle.hasAttribute('aria-expanded')) toggle.setAttribute('aria-expanded', 'false');
+  if (toggle.dataset.bound !== '1') {
+    toggle.dataset.bound = '1';
+    toggle.addEventListener('click', () => open_work_panel());
+  }
+  notify('status', {key: 'unsynced', text: marks.unsynced ? '判断ファイルに未反映' : null, action: null});
+  const mark = (key, p, label) => {
+    if (p.applied + p.not_applied === 0) notify('status', {key, text: null, action: null});
+    else notify('status', {key, text: label + ' 適用中 ' + p.applied + '・未適用 ' + p.not_applied, action: {label: '一覧', on_click: _show_work_panel}});
+  };
+  mark('ledger', marks.ledger, '除外台帳');
+  mark('pending_returns', marks.pending_returns, '申請に戻した記録');
+}
+
+function _show_work_panel() {
+  if (document.getElementById('work-panel').hidden) open_work_panel();
+}
+
+function _close_suggest() {
+  if (_search_timer !== null) {
+    clearTimeout(_search_timer);
+    _search_timer = null;
+  }
+  const s = document.getElementById('suggest');
+  if (s) {
+    s.replaceChildren();
+    s.hidden = true;
+  }
+}
+
+function _run_search() {
+  _search_timer = null;
+  const input = document.getElementById('search');
+  if (!input) return undefined;
+  const r = match_search(input.value, _all_features);
+  const sug = document.getElementById('suggest');
+  if (r.kind === 'empty' || r.kind === 'latlon') {
+    _close_suggest();
+    return r;
+  }
+  sug.replaceChildren();
+  if (r.indices.length === 0) sug.appendChild(_ui_el('div', {class: 'suggest-empty'}, '該当するサミットがありません'));
+  for (const i of r.indices) {
+    const p = _all_features[i].properties;
+    const item = _ui_el('div', {'class': 'suggest-item', 'role': 'option', 'data-index': String(i)});
+    const name = [p.summit_name_jp, p.summit_name].filter((x) => typeof x === 'string' && x !== '').join(' / ');
+    const elev = p.feature_type === 'peak' ? p.peak_elev : p.sota_alt_m;
+    item.append(_ui_el('span', {class: 'suggest-code'}, typeof p.summit_code === 'string' ? p.summit_code : ''),
+      _ui_el('span', {class: 'suggest-name'}, name),
+      _ui_el('span', {class: 'suggest-elev'}, elev === undefined || elev === null ? '' : elev + 'm'));
+    item.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      _ui_confirm_feature(i);
+    });
+    sug.appendChild(item);
+  }
+  sug.hidden = false;
+  return r;
+}
+
+function _ui_confirm_feature(i) {
+  if (_map === null) return;
+  const f = _all_features[i];
+  const p = f.properties;
+  document.getElementById('search').value = p.summit_name_jp || p.summit_name || p.summit_code || '';
+  _close_suggest();
+  apply_filters({kind: 'reveal', index: i});
+  _map.setView([f.geometry.coordinates[1], f.geometry.coordinates[0]], Math.max(_map.getZoom(), 14), {animate: false});
+  const fl = _feature_layers.find((x) => x.index === i);
+  if (fl) fl.layer.openPopup();
+}
+
+function show_search(leaflet) {
+  if (!['loading', 'ok', 'unavailable'].includes(leaflet)) throw new TypeError('leaflet');
+  const wrap = document.getElementById('search-wrapper');
+  const input = _ui_el('input', {id: 'search', type: 'search', autocomplete: 'off', placeholder: 'コード / 山岳名 / 緯度,経度'});
+  const sug = _ui_el('div', {id: 'suggest', role: 'listbox'});
+  sug.hidden = true;
+  wrap.replaceChildren(input, sug);
+  if (leaflet !== 'ok') {
+    input.disabled = true;
+    return;
+  }
+  input.addEventListener('input', () => {
+    _close_suggest();
+    _search_timer = setTimeout(_run_search, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    const items = Array.from(document.querySelectorAll('#suggest .suggest-item'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (items.length === 0) return;
+      e.preventDefault();
+      const cur = items.findIndex((x) => x.classList.contains('active'));
+      let next;
+      if (cur < 0) next = 0;
+      else next = e.key === 'ArrowDown' ? Math.min(cur + 1, items.length - 1) : Math.max(cur - 1, 0);
+      if (cur >= 0) {
+        items[cur].classList.remove('active');
+        items[cur].removeAttribute('aria-selected');
+      }
+      items[next].classList.add('active');
+      items[next].setAttribute('aria-selected', 'true');
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      let r;
+      if (_search_timer !== null) {
+        clearTimeout(_search_timer);
+        r = _run_search();
+      } else {
+        r = match_search(input.value, _all_features);
+      }
+      if (r === undefined) return;
+      if (r.kind === 'latlon') {
+        if (_map === null) return;
+        if (r.inside) {
+          _close_suggest();
+          _map.setView([r.lat, r.lon], 14, {animate: false});
+        } else {
+          notify('result', {text: '緯度経度が範囲の外です（緯度 20〜46・経度 122〜154）'});
+        }
+        return;
+      }
+      const now = Array.from(document.querySelectorAll('#suggest .suggest-item'));
+      if (now.length === 0) return;
+      const active = now.find((x) => x.classList.contains('active')) || now[0];
+      _ui_confirm_feature(Number(active.dataset.index));
+    } else if (e.key === 'Escape') {
+      _close_suggest();
+    }
+  });
+  if (document.documentElement.dataset.suggestBound !== '1') {
+    document.documentElement.dataset.suggestBound = '1';
+    document.addEventListener('mousedown', (e) => {
+      const w = document.getElementById('search-wrapper');
+      if (w && !w.contains(e.target)) _close_suggest();
+    });
+  }
+}
+
+function _ui_is_excluded(p) {
+  return p.application_exclusion === 'manual' || p.application_exclusion === 'parent_add';
+}
+
+function _ui_is_pending_out(p) {
+  return p.pending_match === 'same' && p.pending_return === false;
+}
+
+function apply_filters(change) {
+  const kinds = ['setup', 'toggle', 'reveal', 'apply'];
+  if (change === null || typeof change !== 'object' || !kinds.includes(change.kind)) throw new TypeError('change');
+  if (change.kind === 'setup') {
+    const pf = change.public_files;
+    const combined_ok = pf !== null && typeof pf === 'object' && ['complete', 'partial', 'none'].includes(pf.overall) && Array.isArray(pf.missing) && pf.missing.every((m) => m !== null && typeof m === 'object' && typeof m.name === 'string');
+    if (!['loading', 'ok', 'unavailable'].includes(change.leaflet) || !(pf === null || pf === 'pending' || combined_ok)) throw new TypeError('change.setup');
+  } else if (change.kind === 'toggle') {
+    if (![..._ui_category_order, 'excluded', 'pending'].includes(change.target) || typeof change.on !== 'boolean') throw new TypeError('change.toggle');
+  } else if (change.kind === 'reveal') {
+    if (!Number.isInteger(change.index) || change.index < 0 || change.index >= _all_features.length) throw new TypeError('change.reveal');
+  }
+  const st = _filter_state;
+  if (change.kind === 'setup') {
+    const pf = change.public_files;
+    st.enabled = change.leaflet === 'ok' && (pf === null || (pf !== 'pending' && pf.overall !== 'none'));
+    st.unavailable = pf !== null && pf !== 'pending' && pf.overall === 'partial' ? pf.missing.map((m) => m.name) : [];
+    for (const c of st.unavailable) st.categories[c] = false;
+    const box = document.getElementById('filters');
+    box.replaceChildren(_ui_el('span', {class: 'filter-label'}, '表示:'));
+    for (const c of _ui_category_order) {
+      const label = _ui_el('label', {'class': 'filter-cat', 'data-cat': c});
+      const cb = _ui_el('input', {'type': 'checkbox', 'data-cat': c});
+      cb.disabled = !st.enabled || st.unavailable.includes(c);
+      cb.addEventListener('change', () => apply_filters({kind: 'toggle', target: c, on: cb.checked}));
+      const count = _ui_el('span', {class: 'cat-count'});
+      if (st.unavailable.includes(c)) count.textContent = 'データなし';
+      label.append(cb, _ui_el('span', {class: 'filter-name'}, _ui_category_names[c]), count);
+      box.appendChild(label);
+    }
+    for (const [flag, name] of [['excluded', '除外を含む'], ['pending', '申請済みを含む']]) {
+      const label = _ui_el('label', {'class': 'filter-flag', 'data-flag': flag});
+      const cb = _ui_el('input', {'type': 'checkbox', 'data-flag': flag});
+      cb.disabled = !st.enabled;
+      cb.addEventListener('change', () => apply_filters({kind: 'toggle', target: flag, on: cb.checked}));
+      label.append(cb, _ui_el('span', {class: 'filter-name'}, name));
+      box.appendChild(label);
+    }
+    const search = document.getElementById('search');
+    if (search) search.disabled = !st.enabled;
+  } else if (change.kind === 'toggle') {
+    if (!st.enabled || st.unavailable.includes(change.target)) return;
+    if (change.target === 'excluded') st.include_excluded = change.on;
+    else if (change.target === 'pending') st.include_pending = change.on;
+    else st.categories[change.target] = change.on;
+  } else if (change.kind === 'reveal') {
+    if (!st.enabled) return;
+    const p = _all_features[change.index].properties;
+    if (_ui_category_order.includes(p.category) && !st.unavailable.includes(p.category)) st.categories[p.category] = true;
+    if (_ui_is_excluded(p)) st.include_excluded = true;
+    if (_ui_is_pending_out(p)) st.include_pending = true;
+  }
+  // apply
+  const box = document.getElementById('filters');
+  const has_controls = box.querySelector('input') !== null;
+  if (has_controls) {
+    for (const cb of box.querySelectorAll('input[data-cat]')) cb.checked = st.categories[cb.dataset.cat];
+    box.querySelector('input[data-flag="excluded"]').checked = st.include_excluded;
+    box.querySelector('input[data-flag="pending"]').checked = st.include_pending;
+  }
+  if (_map !== null) {
+    for (const c of _ui_category_order) {
+      const on = st.categories[c];
+      if (on) {
+        if (!_map.hasLayer(_category_groups[c])) _category_groups[c].addTo(_map);
+        if (!_overlay_layers.delete_zone.hasLayer(_delete_zone_groups[c])) _overlay_layers.delete_zone.addLayer(_delete_zone_groups[c]);
+      } else {
+        _map.removeLayer(_category_groups[c]);
+        _overlay_layers.delete_zone.removeLayer(_delete_zone_groups[c]);
+      }
+    }
+    for (const fl of _feature_layers) {
+      const p = _all_features[fl.index].properties;
+      const group = (fl.group === 'category' ? _category_groups : _delete_zone_groups)[p.category];
+      if (!group) continue;
+      const hide = (!st.include_excluded && _ui_is_excluded(p)) || (!st.include_pending && _ui_is_pending_out(p));
+      if (hide) group.removeLayer(fl.layer);
+      else if (!group.hasLayer(fl.layer)) {
+        if (typeof fl.layer.setRadius === 'function') fl.layer.setRadius(marker_radius(_map.getZoom()));
+        group.addLayer(fl.layer);
+      }
+    }
+  }
+  if (!has_controls) return;
+  const counts = {add: 0, band_change: 0, no_change: 0, delete: 0, review: 0};
+  const peak_codes = new Set(_all_features.filter((f) => f.properties.feature_type === 'peak' && typeof f.properties.summit_code === 'string' && f.properties.summit_code !== '').map((f) => f.properties.summit_code));
+  for (const f of _all_features) {
+    const p = f.properties;
+    if (p.feature_type !== 'peak' && p.feature_type !== 'summit') continue;
+    if (p.feature_type === 'summit' && typeof p.summit_code === 'string' && p.summit_code !== '' && peak_codes.has(p.summit_code)) continue;
+    if (Object.prototype.hasOwnProperty.call(counts, p.category)) counts[p.category]++;
+  }
+  for (const label of box.querySelectorAll('label.filter-cat')) {
+    const c = label.dataset.cat;
+    label.querySelector('.cat-count').textContent = st.unavailable.includes(c) ? 'データなし' : '（' + counts[c] + '）';
+  }
+}
+
+function render_export_controls(state) {
+  const libs = ['loading', 'ok', 'unavailable'];
+  if (state === null || typeof state !== 'object' || !libs.includes(state.sheetjs) || !libs.includes(state.jszip)) throw new TypeError('state');
+  const ctl = document.getElementById('export-control');
+  const active = document.activeElement;
+  const focus_id = active && ctl.contains(active) && active.id ? active.id : null;
+  const mark_state = state.sheetjs === 'unavailable' || state.jszip === 'unavailable' ? 'unavailable' : state.sheetjs === 'loading' || state.jszip === 'loading' ? 'loading' : 'ok';
+  const text = {loading: '読み込み中', ok: '使える', unavailable: '使えない'};
+  const toggle = _ui_el('button', {'id': 'export-toggle', 'type': 'button', 'aria-expanded': String(_export_open), 'aria-controls': 'export-list'}, 'エクスポート');
+  const list = _ui_el('div', {id: 'export-list'});
+  list.hidden = !_export_open;
+  for (const [id, label, kind] of [['export-application', '申請書', 'application'], ['export-evidence', '申請エビデンス', 'evidence']]) {
+    const row = _ui_el('div', {class: 'export-row'});
+    const btn = _ui_el('button', {id, type: 'button', class: 'export-btn'}, label);
+    btn.addEventListener('click', () => run_export(kind));
+    const mark = _ui_el('span', {'class': 'lib-mark', 'data-state': mark_state, 'title': 'SheetJS: ' + text[state.sheetjs] + '、JSZip: ' + text[state.jszip]}, text[mark_state]);
+    row.append(btn, mark);
+    list.appendChild(row);
+  }
+  toggle.addEventListener('click', () => {
+    _export_open = !_export_open;
+    toggle.setAttribute('aria-expanded', String(_export_open));
+    list.hidden = !_export_open;
+  });
+  ctl.replaceChildren(toggle, list);
+  if (focus_id !== null) {
+    const f = document.getElementById(focus_id);
+    if (f) f.focus();
+  }
+}
+
+const _ui_category_colors = {add: '#4D7A20', band_change: '#DC5D04', no_change: '#888', delete: '#C8101E', review: '#7B2FBE'};
+const _ui_review_reason_text = {multiple_summits_in_az: 'AZ の中に複数のサミットがある', ambiguous_parent: '主ピークが決まらない', unmatched: 'どのピークのゾーンにも含まれない'};
+
+function _ui_val(p, key, fmt) {
+  if (!Object.prototype.hasOwnProperty.call(p, key) || p[key] === undefined) return '−';
+  const v = p[key];
+  if (v === null) return '未定義';
+  if (fmt === 'm') return typeof v === 'number' ? v + 'm' : '−';
+  if (fmt === 'pt') return typeof v === 'number' ? v + 'pt' : '−';
+  if (typeof v === 'string') return v === '' ? '−' : v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  return '−';
+}
+
+function _ui_coord(f, i) {
+  const g = f.geometry;
+  if (!g || g.type !== 'Point' || !Array.isArray(g.coordinates) || !Number.isFinite(g.coordinates[i])) return '−';
+  return g.coordinates[i].toFixed(5);
+}
+
+function _ui_row(box, label, value) {
+  const row = _ui_el('div', {class: 'popup-row'});
+  row.append(_ui_el('span', {class: 'popup-label'}, label), _ui_el('span', {class: 'popup-value'}, value));
+  box.appendChild(row);
+  return row;
+}
+
+function _ui_note(box, text) {
+  box.appendChild(_ui_el('div', {class: 'popup-note'}, text));
+}
+
+function _ui_partner(from, type) {
+  const p = from.properties;
+  const code = typeof p.summit_code === 'string' ? p.summit_code : '';
+  const group = typeof p.review_group_id === 'string' ? p.review_group_id : '';
+  if (code === '' && group === '') return -1;
+  return _all_features.findIndex((f) => f.properties.feature_type === type &&
+    (code !== '' ? f.properties.summit_code === code : f.properties.review_group_id === group));
+}
+
+function _ui_group_codes(group, reason) {
+  return _all_features.filter((f) => f.properties.feature_type === 'summit' && f.properties.review_group_id === group && (reason === null || f.properties.review_reason === reason)).map((f) => f.properties.summit_code);
+}
+
+function _ui_parent_pending_delete(index) {
+  const p = _all_features[index].properties;
+  if (!_is_normal_delete_point(p) || p.application_exclusion !== '' || _ui_is_pending_out(p)) return null;
+  const parent = _all_features.findIndex((f) => {
+    const q = f.properties;
+    return q.feature_type === 'peak' && q.category === 'add' && q.summit_code !== '' && q.summit_code === p.dominant_peak_code &&
+      q.pending_match === 'same' && q.pending_return === false && q.application_exclusion === '';
+  });
+  return parent < 0 ? null : {parent_index: parent};
+}
+
+function _ui_last_same_applied_on(p) {
+  const apps = Array.isArray(p.pending_applications) ? p.pending_applications.filter((a) => a !== null && typeof a === 'object' && a.match === 'same') : [];
+  const last = apps[apps.length - 1];
+  return last && typeof last.applied_on === 'string' ? last.applied_on : '−';
+}
+
+function _ui_edit(index, op, focus, field, original) {
+  if (!_check_writable()) {
+    if (field) field.value = original;
+    return;
+  }
+  _commit_record(apply_edit(_record, op), focus);
+}
+
+function build_popup(feature, mode) {
+  if (feature === null || typeof feature !== 'object' || feature.properties === null || typeof feature.properties !== 'object' || (mode !== 'working' && mode !== 'public')) throw new TypeError('build_popup');
+  const index = _all_features.indexOf(feature);
+  if (index < 0) throw new TypeError('feature');
+  const p = feature.properties;
+  const t = p.feature_type;
+  const held_peak = t === 'peak' && p.match_status === 'ambiguous';
+  const box = _ui_el('div', {class: 'popup'});
+  // 3. 題
+  const title = _ui_el('div', {class: 'popup-title'});
+  if (t === 'peak' || t === 'key_col' || t === 'summit') {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    const shape = document.createElementNS(ns, t === 'summit' ? 'circle' : 'polygon');
+    if (t === 'summit') {
+      shape.setAttribute('cx', '6');
+      shape.setAttribute('cy', '6');
+      shape.setAttribute('r', '5');
+    } else {
+      shape.setAttribute('points', t === 'peak' ? '6,1 11,11 1,11' : '1,1 11,1 6,11');
+    }
+    shape.setAttribute('fill', band_color(p));
+    shape.setAttribute('stroke', '#333');
+    shape.setAttribute('stroke-width', '1');
+    svg.appendChild(shape);
+    title.appendChild(svg);
+  }
+  let name;
+  if (held_peak) name = '要確認ピーク';
+  else if (t === 'peak' || t === 'summit') name = typeof p.summit_code === 'string' && p.summit_code !== '' ? p.summit_code : '要確認ピーク';
+  else if (t === 'key_col') name = 'Keyコル';
+  else if (t === 'peak_col_link') name = 'ピークとKeyコルの線';
+  else if (t === 'coord_diff') name = '座標差の線';
+  else name = '−';
+  title.appendChild(_ui_el('span', {class: 'popup-name'}, name));
+  const badge = _ui_el('span', {'class': 'popup-badge', 'data-cat': String(p.category)}, _ui_category_names[p.category] || String(p.category));
+  if (_ui_category_colors[p.category]) badge.style.background = _ui_category_colors[p.category];
+  title.appendChild(badge);
+  box.appendChild(title);
+  // 4. 行
+  if (held_peak) {
+    _ui_row(box, '緯度', _ui_coord(feature, 1));
+    _ui_row(box, '経度', _ui_coord(feature, 0));
+    _ui_note(box, '申請保留中（要確認）');
+    const in_az = _ui_group_codes(p.review_group_id, 'multiple_summits_in_az');
+    const out_az = _ui_group_codes(p.review_group_id, 'ambiguous_parent');
+    _ui_row(box, 'AZ の中のコード', in_az.length ? in_az.join('、') : 'なし');
+    _ui_row(box, 'AZ の外の保留コード', out_az.length ? out_az.join('、') : 'なし');
+  } else if (t === 'peak') {
+    _ui_row(box, 'コード', _ui_val(p, 'summit_code'));
+    _ui_row(box, '緯度', _ui_coord(feature, 1));
+    _ui_row(box, '経度', _ui_coord(feature, 0));
+    _ui_row(box, '標高', _ui_val(p, 'peak_elev', 'm'));
+    _ui_row(box, 'ポイント', _ui_val(p, 'points', 'pt'));
+    _ui_row(box, 'プロミネンス', _ui_val(p, 'prominence', 'm'));
+    const kc = _ui_partner(feature, 'key_col');
+    _ui_row(box, 'Keyコル標高', kc < 0 ? '海面（0m）' : _ui_val(_all_features[kc].properties, 'col_elev', 'm'));
+    if (!(mode === 'working' && p.category === 'add')) {
+      _ui_row(box, '山岳名JP', _ui_val(p, 'summit_name_jp'));
+      _ui_row(box, '山岳名EN', _ui_val(p, 'summit_name'));
+      if (mode === 'public') _ui_row(box, '根拠', _ui_val(p, 'rationale'));
+    }
+  } else if (t === 'key_col') {
+    _ui_row(box, '標高', _ui_val(p, 'col_elev', 'm'));
+    const pk = _ui_partner(feature, 'peak');
+    if (pk >= 0 && _all_features[pk].properties.match_status === 'ambiguous') {
+      _ui_row(box, '対応するピーク', '要確認ピーク（' + _ui_coord(_all_features[pk], 1) + ', ' + _ui_coord(_all_features[pk], 0) + '）');
+      const codes = _ui_group_codes(_all_features[pk].properties.review_group_id, null);
+      _ui_row(box, '組の登録', codes.length ? codes.join('、') : 'なし');
+    } else {
+      _ui_row(box, '対応するピーク', pk >= 0 ? _ui_val(_all_features[pk].properties, 'summit_code') : _ui_val(p, 'summit_code'));
+    }
+    _ui_row(box, '緯度', _ui_coord(feature, 1));
+    _ui_row(box, '経度', _ui_coord(feature, 0));
+  } else if (t === 'summit') {
+    _ui_row(box, 'コード', _ui_val(p, 'summit_code'));
+    _ui_row(box, '山岳名JP', _ui_val(p, 'summit_name_jp'));
+    _ui_row(box, '山岳名EN', _ui_val(p, 'summit_name'));
+    _ui_row(box, '登録の標高', _ui_val(p, 'sota_alt_m', 'm'));
+    _ui_row(box, 'ポイント', _ui_val(p, 'sota_points', 'pt'));
+    _ui_row(box, 'match_status', _ui_val(p, 'match_status'));
+    if (typeof p.review_group_id === 'string' && p.review_group_id !== '') _ui_row(box, '保留の理由', _ui_review_reason_text[p.review_reason] || '−');
+    if (p.review_reason === 'unmatched') _ui_note(box, 'どのピークのゾーンにも含まれません');
+  }
+  // 5. 状態の項目
+  if (_ui_is_excluded(p)) {
+    const st = _ui_el('div', {class: 'popup-status'});
+    _ui_row(st, '除外中', p.application_exclusion === 'manual' ? '申請から除外（担当者判断）' : '親の追加の除外により保留（parent_add）');
+    _ui_row(st, '除外理由', typeof p.exclusion_note === 'string' && p.exclusion_note !== '' ? p.exclusion_note : '除外理由未記入');
+    box.appendChild(st);
+  }
+  if (p.pending_match === 'same' || p.pending_match === 'different' || p.pending_return === true) {
+    const st = _ui_el('div', {class: 'popup-status'});
+    _ui_row(st, '申請の状態', p.pending_return === true ? '申請に戻した' : p.pending_match === 'same' ? '申請済み' : '申請あり（内容が違う）');
+    if (p.pending_match === 'different' && p.pending_return !== true) _ui_note(st, '同じ対象に内容の違う申請がある');
+    if (typeof p.pending_note === 'string' && p.pending_note !== '') _ui_row(st, '申請の注記', p.pending_note);
+    if (mode === 'working' && Array.isArray(p.pending_applications)) {
+      const names = p.pending_applications.filter((a) => a !== null && typeof a === 'object' && typeof a.applicant === 'string' && a.applicant !== '').map((a) => a.applicant);
+      if (names.length) _ui_row(st, '申請者', names.join('、'));
+    }
+    const row = _ui_el('div', {class: 'popup-row'});
+    const link = _ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, '山岳データ登録変更リスト（ジオサミットでひとこえ）');
+    const val = _ui_el('span', {class: 'popup-value'});
+    val.appendChild(link);
+    row.append(_ui_el('span', {class: 'popup-label'}, '出典'), val);
+    st.appendChild(row);
+    box.appendChild(st);
+  }
+  const ppd = mode === 'working' ? (_derived && _derived.parent_pending_deletes.find((x) => x.index === index)) : _ui_parent_pending_delete(index);
+  if (ppd) _ui_note(box, '親の追加は申請済み（' + _ui_last_same_applied_on(_all_features[ppd.parent_index].properties) + '）。この削除の根拠の文は申請書に無い追加を指す');
+  const md = mode === 'working' ? _record.manual_deletes.find((m) => m.summit_code === p.summit_code) : null;
+  if (md && md.previous_decision === 'delete') _ui_note(box, '前の世代で削除申請に含めていた');
+  if (mode === 'public' && t === 'summit' && p.review_decision === 'delete') {
+    const st = _ui_el('div', {class: 'popup-status'});
+    st.appendChild(_ui_el('div', {class: 'popup-manual-title'}, '担当者判断による削除申請'));
+    _ui_row(st, '判断の根拠', typeof p.review_note === 'string' && p.review_note !== '' ? p.review_note : '根拠未記入');
+    _ui_row(st, '元の理由', _ui_review_reason_text[p.review_reason] || '−');
+    box.appendChild(st);
+  }
+  // 6. 編集の操作
+  if (mode === 'working') _ui_popup_edits(box, feature, index);
+  // 7. 移動の操作
+  const jumps = [];
+  const missing = mode === 'public' ? _filter_state.unavailable.slice() : null;
+  if (t === 'peak' && _ui_partner(feature, 'key_col') >= 0) jumps.push(['Keyコルへ移動', 'key_col', null]);
+  if (held_peak) for (const code of _ui_group_codes(p.review_group_id, null)) jumps.push([code + ' へ', 'group_member', code]);
+  if (t === 'key_col') jumps.push(['ピークへ移動', 'peak', null]);
+  if (t === 'summit' && p.application_exclusion === 'parent_add') jumps.push(['親の追加候補へ', 'parent_add', null]);
+  if (t === 'summit' && typeof p.review_group_id === 'string' && p.review_group_id !== '') {
+    for (const code of _ui_group_codes(p.review_group_id, null)) if (code !== p.summit_code) jumps.push([code + ' へ', 'group_member', code]);
+  }
+  for (const [label, kind, code] of jumps) {
+    const b = _ui_el('button', {type: 'button', class: 'popup-jump'}, label);
+    b.addEventListener('click', () => jump_to(kind, feature, code, missing));
+    box.appendChild(b);
+  }
+  // 9. 全データ
+  const raw = _ui_el('details', {class: 'popup-raw'});
+  raw.appendChild(_ui_el('summary', null, '全データ'));
+  for (const k of Object.keys(p)) {
+    const row = _ui_el('div', {class: 'popup-raw-row'});
+    row.append(_ui_el('span', null, k), document.createTextNode(': ' + (typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k]))));
+    raw.appendChild(row);
+  }
+  box.appendChild(raw);
+  return box;
+}
+
+function _ui_popup_edits(box, feature, index) {
+  const p = feature.properties;
+  const lon = feature.geometry.coordinates[0];
+  const lat = feature.geometry.coordinates[1];
+  const new_peak = p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant');
+  const existing = (p.feature_type === 'peak' && p.category === 'band_change') || _is_normal_delete_point(p);
+  const name_rec = new_peak
+    ? _record.names.find((n) => n.target === 'new' && n.lon === lon && n.lat === lat)
+    : existing ? _record.names.find((n) => n.target === 'existing' && n.summit_code === p.summit_code && n.action === p.category) : undefined;
+  const field_row = (label, field, value, multiline, base_op) => {
+    const row = _ui_el('div', {class: 'popup-row popup-edit-row'});
+    row.appendChild(_ui_el('span', {class: 'popup-label'}, label));
+    const input = multiline ? _ui_el('textarea', {'class': 'popup-textarea', 'data-field': field, 'placeholder': '根拠未記入'}) : _ui_el('input', {'class': 'popup-input', 'data-field': field});
+    input.value = typeof value === 'string' ? value : '';
+    const original = input.value;
+    input.addEventListener('change', () => _ui_edit(index, Object.assign({}, base_op, {kind: 'name_set', field, value: input.value}), null, input, original));
+    row.appendChild(input);
+    const edited = name_rec && (field === 'rationale' && name_rec.target === 'existing' ? true : name_rec[field] !== null && name_rec[field] !== undefined);
+    if (edited) {
+      const reset = _ui_el('button', {type: 'button', class: 'popup-reset'}, '初期値に戻す');
+      reset.addEventListener('click', () => _ui_edit(index, Object.assign({}, base_op, {kind: 'name_reset', field}), null));
+      row.appendChild(reset);
+    }
+    box.appendChild(row);
+  };
+  if (new_peak) {
+    const base = {target: 'new', lon, lat};
+    field_row('山岳名JP', 'summit_name_jp', p.summit_name_jp, false, base);
+    field_row('山岳名EN', 'summit_name', p.summit_name, false, base);
+    field_row('根拠', 'rationale', p.rationale, true, base);
+  } else if (existing) {
+    field_row('根拠', 'rationale', p.rationale, true, {target: 'existing', summit_code: p.summit_code, action: p.category});
+  }
+  const button = (label, cls, op, focus, field, original) => {
+    const b = _ui_el('button', {type: 'button', class: cls}, label);
+    b.addEventListener('click', () => _ui_edit(index, typeof op === 'function' ? op() : op, focus, field, original));
+    box.appendChild(b);
+  };
+  const cand = _derived.candidates.find((c) => c.index === index);
+  if (cand) {
+    if (p.application_exclusion === 'manual') {
+      button('除外を解除', 'popup-act', {kind: 'exclusion_remove', key: cand.key, keep_note_draft: true}, null);
+    } else if (p.application_exclusion !== 'parent_add') {
+      const draft = _record.exclusion_note_drafts.find((d) => _same_record_key(d.record_key, cand.key));
+      const ta = _ui_el('textarea', {'class': 'popup-textarea', 'data-field': 'exclusion_note', 'placeholder': '除外理由未記入'});
+      ta.value = draft ? draft.note_draft : '';
+      const original = ta.value;
+      box.appendChild(ta);
+      box.appendChild(_ui_el('div', {class: 'popup-hint'}, '除外理由は公開用のエビデンスに含まれます'));
+      button('申請から除外', 'popup-act', () => ({kind: 'exclude', key: cand.key, conditions: cand.conditions, note: ta.value, generated_at: _generated_at}), index, ta, original);
+    }
+  }
+  const pc = _derived.pending_candidates.find((c) => c.index === index);
+  if (pc) {
+    if (p.pending_return === true) button('申請済みに戻す', 'popup-act', {kind: 'pending_return_remove', key: pc.key}, index);
+    else button('申請に戻す', 'popup-act', {kind: 'pending_return_set', key: pc.key, conditions: pc.conditions, generated_at: _generated_at}, null);
+  }
+  const src = _batch.features[index];
+  const eligible = src && _is_manual_delete_shape(src.properties) && src.properties.summit_code === p.summit_code &&
+    _batch.features.filter((f) => _is_manual_delete_shape(f.properties) && f.properties.summit_code === p.summit_code).length === 1;
+  if (eligible) {
+    const rec = _record.manual_deletes.find((m) => m.summit_code === p.summit_code);
+    if (!rec || rec.decision !== 'delete') {
+      button('削除申請に含める', 'popup-act', {kind: 'manual_delete_decide', summit_code: p.summit_code, decision: 'delete'}, index);
+    } else {
+      box.appendChild(_ui_el('div', {class: 'popup-manual-title'}, '担当者判断による削除申請'));
+      box.appendChild(_ui_el('div', {class: 'popup-rationale'}, typeof p.rationale === 'string' ? p.rationale : ''));
+      const ta = _ui_el('textarea', {'class': 'popup-textarea', 'data-field': 'note_draft', 'placeholder': '根拠未記入'});
+      ta.value = rec.note_draft;
+      const original = ta.value;
+      ta.addEventListener('change', () => _ui_edit(index, {kind: 'manual_delete_note', summit_code: p.summit_code, note_draft: ta.value}, null, ta, original));
+      box.appendChild(ta);
+      button('要確認に戻す', 'popup-act', {kind: 'manual_delete_decide', summit_code: p.summit_code, decision: ''}, index);
+    }
+  }
+}
+
+function jump_to(kind, from, member_code, missing) {
+  if (!['key_col', 'peak', 'parent_add', 'group_member'].includes(kind) || !_all_features.includes(from) ||
+      (kind === 'group_member' && !(typeof member_code === 'string' && member_code !== '')) ||
+      !(missing === null || (Array.isArray(missing) && missing.every((x) => typeof x === 'string')))) throw new TypeError('jump_to');
+  if (_map === null) return;
+  let to = -1;
+  const p = from.properties;
+  if (kind === 'key_col' || kind === 'peak') to = _ui_partner(from, kind);
+  else if (kind === 'parent_add') {
+    if (typeof p.dominant_peak_code === 'string' && p.dominant_peak_code !== '') to = _all_features.findIndex((f) => f.properties.feature_type === 'peak' && f.properties.category === 'add' && f.properties.summit_code === p.dominant_peak_code);
+  } else if (typeof p.review_group_id === 'string' && p.review_group_id !== '') {
+    to = _all_features.findIndex((f) => f.properties.feature_type === 'summit' && f.properties.review_group_id === p.review_group_id && f.properties.summit_code === member_code);
+  }
+  if (to < 0) {
+    let text = '移り先が見つかりません';
+    if (Array.isArray(missing) && missing.length) text += '。読めなかった本（' + missing.join('、') + '）にあるかもしれません';
+    notify('result', {text});
+    return;
+  }
+  apply_filters({kind: 'reveal', index: to});
+  const c = _all_features[to].geometry.coordinates;
+  _map.setView([c[1], c[0]], Math.max(_map.getZoom(), 13), {animate: false});
+  const fl = _feature_layers.find((x) => x.index === to);
+  if (fl) fl.layer.openPopup();
+}
+
+const _ui_status_keys = ['unsaved', 'unsynced', 'changed_elsewhere', 'ledger', 'pending_returns'];
+
+function notify(layer, content) {
+  if (!['status', 'result', 'stop'].includes(layer)) throw new TypeError('layer');
+  const nonempty = (v) => typeof v === 'string' && v !== '';
+  if (content === null || typeof content !== 'object') throw new TypeError('content');
+  if (layer === 'status') {
+    const a = content.action;
+    if (!_ui_status_keys.includes(content.key) || !(content.text === null || nonempty(content.text)) ||
+        !(a === null || (typeof a === 'object' && nonempty(a.label) && typeof a.on_click === 'function'))) throw new TypeError('content');
+    const marks = document.getElementById('status-marks');
+    const old = marks.querySelector('[data-key="' + content.key + '"]');
+    if (old) old.remove();
+    if (content.text === null) return;
+    const span = _ui_el('span', {'class': 'status-mark', 'data-key': content.key});
+    span.appendChild(_ui_el('span', {class: 'status-text'}, content.text));
+    if (a !== null) {
+      const b = _ui_el('button', {type: 'button', class: 'status-action'}, a.label);
+      b.addEventListener('click', () => a.on_click());
+      span.appendChild(b);
+    }
+    const order = _ui_status_keys.indexOf(content.key);
+    const next = Array.from(marks.children).find((c) => _ui_status_keys.indexOf(c.dataset.key) > order);
+    marks.insertBefore(span, next || null);
+    return;
+  }
+  if (layer === 'result') {
+    if (!nonempty(content.text)) throw new TypeError('content');
+    const toasts = document.getElementById('toasts');
+    const toast = _ui_el('div', {class: 'toast', role: 'status'});
+    toast.appendChild(_ui_el('span', {class: 'toast-text'}, content.text));
+    const close = _ui_el('button', {'type': 'button', 'class': 'toast-close', 'aria-label': '閉じる'}, '×');
+    close.addEventListener('click', () => toast.remove());
+    toast.appendChild(close);
+    toasts.appendChild(toast);
+    while (toasts.querySelectorAll('.toast').length > 5) toasts.querySelector('.toast').remove();
+    const hist = document.getElementById('notice-history');
+    if (hist) hist.appendChild(_ui_el('li', null, content.text));
+    return;
+  }
+  if (!nonempty(content.title) || !Array.isArray(content.lines) || !content.lines.every((x) => typeof x === 'string')) throw new TypeError('content');
+  _show_overlay((parent, close) => {
+    const box = _ui_overlay_box(content.title, content.lines);
+    const b = _ui_el('button', {type: 'button', class: 'overlay-close'}, '閉じる');
+    b.addEventListener('click', () => close());
+    box.appendChild(b);
+    parent.appendChild(box);
+  });
+}
+
+function _show_overlay(build, on_discard = null) {
+  if (on_discard !== null && typeof on_discard !== 'function') throw new TypeError('on_discard');
+  if (_overlay_open) {
+    _overlay_queue.push({build, on_discard});
+    return;
+  }
+  if (_overlay_return_focus === null) _overlay_return_focus = document.activeElement;
+  const overlay = document.getElementById('overlay');
+  const app = document.getElementById('app');
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    overlay.replaceChildren();
+    overlay.hidden = true;
+    app.removeAttribute('inert');
+    _overlay_open = false;
+    _overlay_close = null;
+    _overlay_on_discard = null;
+    if (_overlay_queue.length > 0) {
+      const nx = _overlay_queue.shift();
+      _show_overlay(nx.build, nx.on_discard);
+      return;
+    }
+    const back = _overlay_return_focus;
+    _overlay_return_focus = null;
+    if (back && document.contains(back)) back.focus();
+    else if (back && back.id && document.getElementById(back.id)) document.getElementById(back.id).focus();
+  };
+  _overlay_open = true;
+  _overlay_on_discard = on_discard;
+  _overlay_close = close;
+  overlay.replaceChildren();
+  overlay.hidden = false;
+  app.setAttribute('inert', '');
+  try {
+    build(overlay, close);
+  } catch (e) {
+    close();
+    throw e;
+  }
+  const first = overlay.firstElementChild;
+  if (first) {
+    first.setAttribute('tabindex', '-1');
+    first.focus();
+  }
+}
+
+function _discard_confirm_overlays() {
+  let n = 0;
+  const keep = [];
+  const removed = [];
+  for (const item of _overlay_queue) (item.on_discard !== null ? removed : keep).push(item);
+  _overlay_queue = keep;
+  for (const item of removed) {
+    item.on_discard();
+    n++;
+  }
+  if (_overlay_open && _overlay_on_discard !== null) {
+    const f = _overlay_on_discard;
+    _overlay_close();
+    f();
+    n++;
+  }
+  return n;
+}
+
+function open_work_panel() {
+  const panel = document.getElementById('work-panel');
+  panel.hidden = !panel.hidden;
+  document.getElementById('panel-toggle').setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+  if (!panel.hidden) _render_work_panel();
+  if (_map !== null) _map.invalidateSize();
+}
+
+function _render_work_panel() {
+  const panel = document.getElementById('work-panel');
+  const hist = document.getElementById('notice-history-section');
+  while (panel.firstChild && panel.firstChild !== hist) panel.removeChild(panel.firstChild);
+  const section = (id, title) => {
+    const s = _ui_el('section', {id, class: 'wp-section'});
+    s.appendChild(_ui_el('h2', null, title));
+    panel.insertBefore(s, hist);
+    return s;
+  };
+  const reasons = {target_missing: '対象不在', not_target: '対象外', not_unique: '一意でない', conditions_changed: '条件変化', action_changed: 'アクション変化'};
+  const list = (s, entries, remove_op, with_note) => {
+    const c = _count_status(entries);
+    s.appendChild(_ui_el('div', {class: 'wp-count'}, '適用中 ' + c.applied + '・未適用 ' + c.not_applied));
+    const ul = _ui_el('ul', {class: 'wp-list'});
+    for (const e of entries) {
+      const li = _ui_el('li', {'class': 'wp-item', 'data-status': e.status});
+      li.append(_ui_el('span', {class: 'wp-label'}, _record_label(e.record)), _ui_el('span', {class: 'wp-status'}, e.status === 'applied' ? '適用中' : '未適用'));
+      if (e.status === 'not_applied') {
+        li.appendChild(_ui_el('span', {class: 'wp-reason'}, reasons[e.reason]));
+        const cond = e.record.conditions !== null && typeof e.record.conditions === 'object' ? Object.keys(e.record.conditions).map((k) => k + ': ' + JSON.stringify(e.record.conditions[k])).join('、') : '';
+        li.appendChild(_ui_el('div', {class: 'wp-cond'}, cond));
+        if (with_note && e.applicable === true) li.appendChild(_ui_el('div', {class: 'wp-note'}, '前回の除外は未適用。今回は申請対象'));
+      }
+      const del = _ui_el('button', {type: 'button', class: 'wp-delete'}, '削除');
+      del.addEventListener('click', () => {
+        if (!_check_writable()) return;
+        _commit_record(apply_edit(_record, remove_op(_key_of(e.record))));
+      });
+      li.appendChild(del);
+      ul.appendChild(li);
+    }
+    s.appendChild(ul);
+  };
+  list(section('wp-ledger', '除外台帳'), _derived.ledger, (key) => ({kind: 'exclusion_remove', key, keep_note_draft: false}), true);
+  list(section('wp-pending-returns', '申請に戻した記録'), _derived.pending_returns, (key) => ({kind: 'pending_return_remove', key}), false);
+  const ul_sec = section('wp-updatelist', '登録変更リスト');
+  const md = _batch.metadata;
+  if (!Array.isArray(md.updatelist_updates)) {
+    ul_sec.appendChild(_ui_el('div', {class: 'wp-note'}, '登録変更リストの記録なし'));
+  } else {
+    if (typeof md.updatelist_file === 'string') ul_sec.appendChild(_ui_el('div', {class: 'wp-file'}, 'ファイル: ' + md.updatelist_file));
+    const items = format_metadata(md).updatelist.items;
+    if (items.length) {
+      const ul = _ui_el('ul', {class: 'wp-updates'});
+      for (const it of items) {
+        const li = _ui_el('li', {class: 'meta-update'}, it.year + ': ');
+        li.appendChild(_ui_el('strong', null, it.update));
+        ul.appendChild(li);
+      }
+      ul_sec.appendChild(ul);
+    }
+    const src = _ui_el('div', {class: 'wp-source'}, '出典: ');
+    src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, 'https://little-ctc.com/sota_hp/'));
+    ul_sec.appendChild(src);
+    const notices = Array.isArray(md.updatelist_notices) ? md.updatelist_notices : [];
+    if (notices.length === 0) {
+      ul_sec.appendChild(_ui_el('div', {class: 'wp-note'}, '知らせる行はありません'));
+    } else {
+      const table = _ui_el('table', {class: 'wp-notices'});
+      const head = _ui_el('tr');
+      for (const h of ['種類', '理由', '年の表', '行', 'アクション', '山岳 ID・県名', '申請者', '申請日', '問題の値']) head.appendChild(_ui_el('th', null, h));
+      table.appendChild(head);
+      for (const n of notices) {
+        const tr = _ui_el('tr');
+        for (const k of ['kind', 'reason', 'year', 'row', 'action', 'target', 'applicant', 'applied_on', 'value']) {
+          const v = n !== null && typeof n === 'object' ? n[k] : undefined;
+          tr.appendChild(_ui_el('td', null, v === null || v === undefined ? '' : String(v)));
+        }
+        table.appendChild(tr);
+      }
+      ul_sec.appendChild(table);
+    }
+  }
+  const ex = section('wp-exclusion-file', '除外判断');
+  const save = _ui_el('button', {type: 'button', class: 'wp-button'}, '除外判断を保存');
+  save.addEventListener('click', () => save_exclusion_file());
+  const load = _ui_el('button', {type: 'button', class: 'wp-button'}, '除外判断を読み込む');
+  load.addEventListener('click', () => load_exclusion_file());
+  ex.append(save, load);
+  const sto = section('wp-storage', '前回データの破棄');
+  const keys = _ui_el('button', {type: 'button', class: 'wp-button'}, 'キーの一覧');
+  keys.addEventListener('click', () => show_storage_keys());
+  sto.appendChild(keys);
+}
+
+// ===== 群「除外判断ファイル（画面の要素）」=====
+
+function _download(name, bytes, type) {
+  const url = URL.createObjectURL(new Blob([bytes], {type}));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function _ui_record_with(changes) {
+  const r = _record;
+  const out = {names: r.names, manual_deletes: r.manual_deletes, exclusions: r.exclusions, exclusion_note_drafts: r.exclusion_note_drafts, pending_returns: r.pending_returns, exclusions_unsynced: r.exclusions_unsynced};
+  return Object.assign(out, changes);
+}
+
+function save_exclusion_file() {
+  _download('exclusion_decisions.json', build_exclusion_file(_record.exclusions, _record.pending_returns, _batch.metadata), 'application/json');
+  notify('result', {text: '除外判断ファイル exclusion_decisions.json のダウンロードを始めた'});
+  if (!_readonly && _record.exclusions_unsynced) _commit_record(_ui_record_with({exclusions_unsynced: false}));
+}
+
+function load_exclusion_file() {
+  if (!_check_writable()) return;
+  const input = document.getElementById('exclusion-file');
+  input.value = '';
+  input.onchange = _on_exclusion_file_chosen;
+  input.click();
+}
+
+async function _on_exclusion_file_chosen() {
+  const input = document.getElementById('exclusion-file');
+  const file = input.files[0];
+  if (!file) return;
+  const name = file.name;
+  input.value = '';
+  const unreadable = (reason) => {
+    _show_overlay((parent, close) => {
+      const box = _ui_overlay_box('除外判断ファイルを読み込めません', [name, reason, '除外台帳と申請に戻した記録は変えていない']);
+      _ui_overlay_button(box, 'close', '閉じる', () => close());
+      parent.appendChild(box);
+    });
+  };
+  let buf;
+  try {
+    buf = await file.arrayBuffer();
+  } catch (e) {
+    unreadable('ファイルを読めない');
+    return;
+  }
+  if (_readonly) {
+    _check_writable();
+    return;
+  }
+  const result = parse_exclusion_file(new Uint8Array(buf));
+  if (!result.ok) {
+    unreadable(_failure_text(result.failure));
+    return;
+  }
+  _show_overlay((parent, close) => {
+    const d = diff_exclusion_ledgers({exclusions: _record.exclusions, pending_returns: _record.pending_returns}, result, _batch, _record);
+    const lines = [];
+    const part = (label, diff, counts) => {
+      lines.push(label + ': 足す ' + diff.added.length + '・変える ' + diff.changed.length + '・消す ' + diff.removed.length);
+      for (const r of diff.added) lines.push('足す: ' + _record_label(r));
+      for (const c of diff.changed) lines.push('変える: ' + _record_label(c.after));
+      for (const r of diff.removed) lines.push('消す: ' + _record_label(r));
+      lines.push('置き換えた後の' + label + ': 適用 ' + counts.applied + '・未適用 ' + counts.not_applied);
+    };
+    part('除外台帳', d.exclusions, d.counts.exclusions);
+    part('申請に戻した記録', d.pending_returns, d.counts.pending_returns);
+    const box = _ui_overlay_box('除外判断ファイルを読み込みますか（' + name + '）', lines);
+    _ui_overlay_button(box, 'replace', '置き換える', () => {
+      if (!_check_writable()) {
+        close();
+        return;
+      }
+      _commit_record(_ui_record_with({exclusions: result.exclusions, pending_returns: result.pending_returns, exclusions_unsynced: false}));
+      close();
+      notify('result', {text: '除外判断ファイル ' + name + ' を読み込んだ'});
+    });
+    _ui_overlay_button(box, 'save_current', '今の判断を保存', () => save_exclusion_file());
+    _ui_overlay_button(box, 'cancel', 'やめる', () => close());
+    parent.appendChild(box);
+  }, () => {});
+}
+
+// ===== 群「公開用（画面の要素）」=====
+
+async function _fetch_outcome(path) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), _public_fetch_timeout_ms);
+  const aborted = new Promise((resolve, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error('aborted')));
+  });
+  const work = async () => {
+    const res = await fetch(new URL(path, location.href).href, {cache: 'no-cache', signal: controller.signal});
+    const body = await res.text();
+    return {failed: false, status: res.status, body};
+  };
+  try {
+    return await Promise.race([work(), aborted]);
+  } catch (e) {
+    return {failed: true, status: null, body: null};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function start_public() {
+  _view_mode = 'public';
+  for (const id of ['panel-toggle', 'work-panel', 'export-control', 'overlay', 'exclusion-file']) {
+    const e = document.getElementById(id);
+    if (e) e.remove();
+  }
+  const marks = _ui_el('div', {id: 'data-marks'});
+  marks.hidden = true;
+  document.getElementById('status-marks').replaceWith(marks);
+  document.getElementById('title').after(_ui_el('span', {id: 'site-channel', class: 'site-channel'}));
+  const msg = _ui_el('div', {id: 'map-message', class: 'map-message', role: 'status'});
+  msg.hidden = true;
+  document.getElementById('map-wrap').appendChild(msg);
+  const leaflet = check_libraries(['leaflet']).leaflet;
+  init_map(leaflet, 'public');
+  show_search(leaflet);
+  msg.replaceChildren(_ui_el('p', null, '公開用データを読み込んでいます'));
+  msg.hidden = false;
+  render_public_status(null, null);
+  apply_filters({kind: 'setup', leaflet, public_files: 'pending'});
+  let site = null;
+  let files = null;
+  const results = new Array(5);
+  const site_done = _fetch_outcome('site.json').then((o) => {
+    site = accept_site_json(o);
+    render_public_status(site, files);
+  });
+  const files_done = Promise.all(_public_file_names.map((name, i) => _fetch_outcome('data/' + name + '.geojson').then((o) => {
+    results[i] = classify_public_file(o);
+  }))).then(() => {
+    const combined = combine_public_files(results);
+    files = {combined, mix: check_generated_at_mix(results), meta: pick_metadata_file(results)};
+    _all_features = combined.features;
+    if (files.meta !== null) render_header(format_metadata(files.meta.metadata), null);
+    else document.getElementById('meta').replaceChildren();
+    msg.replaceChildren();
+    msg.hidden = true;
+    render_public_status(site, files);
+    apply_filters({kind: 'setup', leaflet, public_files: combined});
+    if (leaflet === 'ok' && combined.overall !== 'none') draw_features(combined.features);
+  });
+  await Promise.all([site_done, files_done]);
+}
+
+function render_public_status(site, files) {
+  const obj = (v) => v !== null && typeof v === 'object';
+  if (!(site === null || obj(site)) || (obj(site) && !['release', 'dev', 'unknown'].includes(site.channel)) ||
+      (obj(site) && (site.channel === 'release' || site.channel === 'dev') && typeof site.commit !== 'string') ||
+      !(files === null || obj(files)) ||
+      (obj(files) && (!['complete', 'partial', 'none'].includes(files.combined.overall) || typeof files.mix.mixed !== 'boolean'))) throw new TypeError('render_public_status');
+  const ch = document.getElementById('site-channel');
+  if (site === null) {
+    ch.textContent = '区分を確かめています';
+    ch.dataset.channel = 'checking';
+  } else if (site.channel === 'release') {
+    ch.textContent = 'リリース版（main・' + site.commit.slice(0, 7) + '）';
+    ch.dataset.channel = 'release';
+  } else if (site.channel === 'dev') {
+    ch.textContent = '開発版（devel・' + site.commit.slice(0, 7) + '）';
+    ch.dataset.channel = 'dev';
+  } else {
+    ch.textContent = '区分不明';
+    ch.dataset.channel = 'unknown';
+  }
+  const marks = document.getElementById('data-marks');
+  marks.replaceChildren();
+  if (files !== null && files.combined.overall === 'partial') {
+    marks.appendChild(_ui_el('span', {class: 'data-mark'}, '読めなかった本: ' + files.combined.missing.map((m) => m.name + '（' + (m.kind === 'unavailable' ? '取れない' : '読めない') + '）').join('、')));
+  }
+  if (files !== null && files.mix.mixed) {
+    marks.appendChild(_ui_el('span', {class: 'data-mark'}, '異なる解析結果が混在: ' + files.mix.values.map((v) => v.name + ' ' + v.generated_at).join('、')));
+  }
+  marks.hidden = marks.childElementCount === 0;
+  if (files !== null && files.combined.overall === 'none') {
+    const msg = document.getElementById('map-message');
+    msg.replaceChildren(_ui_el('p', null, '公開用データを読み込めません'));
+    if (site !== null && site.channel === 'unknown') msg.appendChild(_ui_el('p', null, '作業用ビューアを HTTP で開いて、データファイルを置き忘れていませんか。'));
+    msg.hidden = false;
+  }
+}
+
+// ===== 群「出力（画面の要素）」（後回し。仮の形）=====
+
+function run_export(kind) {
+  // 仮: 出力の群は後回し（設計）。LLD の run_export の代わりに、作らないことだけを知らせる。
+  void kind;
+  notify('result', {text: 'このモックでは出力を作りません'});
+}
+
+function _refresh_export_controls() {
+  const ctl = document.getElementById('export-control');
+  if (ctl.firstChild !== null) render_export_controls(check_libraries(['sheetjs', 'jszip']));
+  const busy = ctl.dataset.busy;
+  if (busy === 'application' || busy === 'evidence') {
+    const btn = document.getElementById('export-' + busy);
+    if (btn !== null) {
+      btn.disabled = true;
+      btn.textContent = '作成中';
+    }
+  }
+}
+</script>
+<script id="findsummits-start">
+start_page();
+</script>
+</body>
+</html>
