@@ -105,8 +105,8 @@ body { margin: 0; font-family: sans-serif; font-size: 13px; }
 #title { margin: 0; font-size: 14px; font-weight: bold; white-space: nowrap; }
 #meta { flex-shrink: 0; }
 .meta-list { grid-template-columns: repeat(6, max-content); }
-.meta-list dt:last-of-type { grid-column: 5; grid-row: 1 / span 2; }
-.meta-list dd:last-of-type { grid-column: 6; grid-row: 1 / span 2; }
+.meta-list dt.meta-updatelist { grid-column: 5; grid-row: 1 / span 2; }
+.meta-list dd.meta-updatelist { grid-column: 6; grid-row: 1 / span 2; }
 .meta-list dd { white-space: nowrap; }
 .meta-update { display: inline; margin-right: 8px; }
 #header { flex-wrap: wrap; row-gap: 4px; }
@@ -2919,7 +2919,11 @@ function render_header(texts, marks) {
       dd.appendChild(d);
     }
   }
-  dl.append(_ui_el('dt', null, '登録変更リスト'), dd);
+  // 仮: M-07。作業用のヘッダーには登録変更リストを出さない（作業パネルにある。jj1xgo の 2026-11-30 の指示）。公開用（marks が null）は出す
+  if (marks === null) {
+    dd.className = 'meta-updatelist';
+    dl.append(_ui_el('dt', {class: 'meta-updatelist'}, '登録変更リスト'), dd);
+  }
   meta.replaceChildren(dl);
   if (marks === null) return;
   const toggle = document.getElementById('panel-toggle');
