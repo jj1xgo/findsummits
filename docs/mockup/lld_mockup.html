@@ -111,7 +111,7 @@ body { margin: 0; font-family: sans-serif; font-size: 13px; }
 #search-wrapper { flex-shrink: 0; }
 #filters { display: grid; grid-template-columns: repeat(4, max-content); flex-shrink: 0; }
 #panel-toggle { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
-#status-marks { order: 10; flex-basis: 100%; flex-wrap: wrap; }
+#status-marks { flex-wrap: wrap; min-width: 0; flex: 0 1 auto; }
 #status-marks:empty { display: none; }
 </style>
 <script id="leaflet-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
