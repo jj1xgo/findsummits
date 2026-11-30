@@ -104,7 +104,9 @@ body { margin: 0; font-family: sans-serif; font-size: 13px; }
 /* 仮: M-04。LLD 9.2.1 の表に無い。前のモック（viewer_mockup.html）に寄せて、ヘッダーを低く収める */
 #title { margin: 0; font-size: 14px; font-weight: bold; white-space: nowrap; }
 #meta { flex-shrink: 0; }
-.meta-list { grid-template-columns: max-content max-content max-content max-content; }
+.meta-list { grid-template-columns: repeat(6, max-content); }
+.meta-list dt:last-of-type { grid-column: 5; grid-row: 1 / span 2; }
+.meta-list dd:last-of-type { grid-column: 6; grid-row: 1 / span 2; }
 .meta-list dd { white-space: nowrap; }
 .meta-update { display: inline; margin-right: 8px; }
 #header { flex-wrap: wrap; row-gap: 4px; }
