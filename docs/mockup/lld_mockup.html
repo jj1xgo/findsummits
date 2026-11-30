@@ -2617,7 +2617,8 @@ function init_map(leaflet_state, mode) {
   }
   _renderers = {line: L.canvas({pane: 'overlayPane'}), az: L.canvas({pane: 'azPane'}), summit: L.canvas({pane: 'summitPane'}), delete_zone: new _delete_zone_renderer_class({pane: 'deleteZonePane'})};
   // 5. 背景
-  const gsi = '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>';
+  // 仮: M-05。jj1xgo の 2026-11-30 の指示で、地理院の出典を常に出す 1 項目にまとめ、地理院の背景の側には出さない（LLD 9.2.4 は背景と固定で 2 つ）
+  const gsi = '';
   _base_layers = {
     '地理院（標準）': L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {maxZoom: 18, attribution: gsi}),
     '地理院（淡色）': L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {maxZoom: 18, attribution: gsi}),
@@ -2625,8 +2626,7 @@ function init_map(leaflet_state, mode) {
     'OpenTopoMap': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom: 17, attribution: '<a href="https://opentopomap.org" target="_blank" rel="noopener">© OpenTopoMap contributors</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)'}),
   };
   _base_layers['地理院（標準）'].addTo(_map);
-  _map.attributionControl.addAttribution('<a href="https://maps.gsi.go.jp/" target="_blank" rel="noopener">© 国土地理院</a>');
-  _map.attributionControl.addAttribution('地理院タイル（標高タイル）を加工して作成');
+  _map.attributionControl.addAttribution('<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>（地理院タイル（標高タイル）を加工して作成）');
   // 6. 背景の読めないタイル
   for (const [name, layer] of Object.entries(_base_layers)) {
     layer.on('tileerror', (e) => {
