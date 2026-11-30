@@ -1241,6 +1241,390 @@ function diff_exclusion_ledgers(current, next, batch, record) {
   };
 }
 
+// ===== 群「地図の描画」=====
+
+const _png_signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const _contour_tile_base = 'https://cyberjapandata.gsi.go.jp/xyz';
+const _contour_cache_limit = 600;
+const _contour_major_rgba = [160, 64, 32, 75];
+const _contour_minor_rgba = [200, 120, 80, 40];
+const _band_colors = [[1, '#4D7A20'], [2, '#6DA536'], [4, '#AEA727'], [6, '#EFA818'], [8, '#DC5D04'], [10, '#C8101E']];
+const _band_color_other = '#888';
+const _mesh_label_min_zoom = 7;
+const _mesh_label_pad = 0.005;
+const _mercator_lat_limit = 85.0511287798066;
+const _lon_abs_limit = 1000000;
+const _tile_queue_limit = 6;
+
+function _tag(v) {
+  return Object.prototype.toString.call(v);
+}
+
+function _check_zoom(zoom) {
+  if (typeof zoom !== 'number') throw new TypeError('zoom');
+  if (!Number.isInteger(zoom) || zoom < 0 || zoom > 19) throw new RangeError('zoom');
+}
+
+function parse_png_chunks(bytes) {
+  if (_tag(bytes) !== '[object Uint8Array]') throw new TypeError('bytes');
+  if (bytes.length < 8) return {ok: false, reason: 'not_png'};
+  for (let i = 0; i < 8; i++) if (bytes[i] !== _png_signature[i]) return {ok: false, reason: 'not_png'};
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 8;
+  let seen_ihdr = false;
+  let first = true;
+  const idats = [];
+  let iend = false;
+  while (pos < bytes.length) {
+    if (bytes.length - pos < 12) return {ok: false, reason: 'bad_chunk'};
+    const len = dv.getUint32(pos);
+    if (len > bytes.length - pos - 12) return {ok: false, reason: 'bad_chunk'};
+    const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+    if ((first && type !== 'IHDR') || (!first && type === 'IHDR')) return {ok: false, reason: 'bad_ihdr'};
+    const body = pos + 8;
+    if (type === 'IHDR') {
+      if (len !== 13 || dv.getUint32(body) !== 256 || dv.getUint32(body + 4) !== 256 || bytes[body + 8] !== 8 || bytes[body + 9] !== 2 ||
+          bytes[body + 10] !== 0 || bytes[body + 11] !== 0 || bytes[body + 12] !== 0) return {ok: false, reason: 'bad_ihdr'};
+      seen_ihdr = true;
+    } else if (type === 'IDAT') {
+      idats.push(bytes.subarray(body, body + len));
+    } else if (type === 'IEND') {
+      iend = true;
+      break;
+    }
+    first = false;
+    pos += 12 + len;
+  }
+  if (!iend) return {ok: false, reason: seen_ihdr ? 'no_iend' : 'bad_ihdr'};
+  if (idats.length === 0) return {ok: false, reason: 'no_idat'};
+  let total = 0;
+  for (const c of idats) total += c.length;
+  const idat = new Uint8Array(total);
+  let off = 0;
+  for (const c of idats) {
+    idat.set(c, off);
+    off += c.length;
+  }
+  return {ok: true, width: 256, height: 256, idat};
+}
+
+function unfilter_png_rows(width, height, raw) {
+  if (typeof width !== 'number' || typeof height !== 'number' || _tag(raw) !== '[object Uint8Array]') throw new TypeError('unfilter_png_rows');
+  if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError('unfilter_png_rows');
+  const stride = width * 3;
+  if (raw.length !== height * (stride + 1)) return {ok: false, reason: 'bad_length'};
+  for (let y = 0; y < height; y++) if (raw[y * (stride + 1)] > 4) return {ok: false, reason: 'bad_filter'};
+  const out = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i++) {
+      const v = raw[y * (stride + 1) + 1 + i];
+      const a = i < 3 ? 0 : out[y * stride + i - 3];
+      const b = y === 0 ? 0 : out[(y - 1) * stride + i];
+      const c = i < 3 || y === 0 ? 0 : out[(y - 1) * stride + i - 3];
+      let pred = 0;
+      if (f === 1) pred = a;
+      else if (f === 2) pred = b;
+      else if (f === 3) pred = (a + b) >> 1;
+      else if (f === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      out[y * stride + i] = (v + pred) & 255;
+    }
+  }
+  return {ok: true, rgb: out};
+}
+
+function decode_elevation(r, g, b) {
+  let v = r * 65536 + g * 256 + b;
+  if (v === 8388608) return NaN;
+  if (v > 8388608) v -= 16777216;
+  return v / 100;
+}
+
+function build_elevation_grid(rgb) {
+  if (_tag(rgb) !== '[object Uint8Array]') throw new TypeError('rgb');
+  if (rgb.length !== 196608) throw new RangeError('rgb');
+  const grid = new Float32Array(65536);
+  for (let i = 0; i < 65536; i++) grid[i] = decode_elevation(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2]);
+  return grid;
+}
+
+function contour_interval(zoom) {
+  _check_zoom(zoom);
+  if (zoom <= 11) return {major: 500, minor: 100};
+  if (zoom <= 13) return {major: 200, minor: 50};
+  if (zoom === 14) return {major: 100, minor: 20};
+  if (zoom <= 16) return {major: 50, minor: 10};
+  return {major: 20, minor: 5};
+}
+
+function classify_contour_pixel(e, right, bottom, major, minor) {
+  if (Number.isNaN(e)) return 'none';
+  const nb = [right, bottom].filter((v) => !Number.isNaN(v));
+  if (nb.some((v) => Math.floor(e / major) !== Math.floor(v / major))) return 'major';
+  if (nb.some((v) => Math.floor(e / minor) !== Math.floor(v / minor))) return 'minor';
+  return 'none';
+}
+
+function contour_tile_plan(z, x, y) {
+  if (typeof z !== 'number' || typeof x !== 'number' || typeof y !== 'number') throw new TypeError('contour_tile_plan');
+  if (!Number.isInteger(z) || z < 0 || z > 19) throw new RangeError('z');
+  const n = 2 ** z;
+  if (!Number.isInteger(x) || x < 0 || x >= n || !Number.isInteger(y) || y < 0 || y >= n) throw new RangeError('x/y');
+  let base;
+  if (z <= 17) base = {z, x, y};
+  else {
+    const l = z - 17;
+    base = {z: 17, x: x >> l, y: y >> l};
+  }
+  const bz = base.z;
+  let list;
+  if (bz <= 14) list = [['dem_png', bz]];
+  else if (bz === 15 || bz === 16) list = [['dem5a_png', 15], ['dem5b_png', 15], ['dem5c_png', 15], ['dem_png', 14]];
+  else list = [['dem1a_png', 17], ['dem5a_png', 15], ['dem5b_png', 15], ['dem5c_png', 15], ['dem_png', 14]];
+  const candidates = list.map(([s, cz]) => {
+    const d = bz - cz;
+    const scale = 2 ** d;
+    return {
+      url: _contour_tile_base + '/' + s + '/' + cz + '/' + (base.x >> d) + '/' + (base.y >> d) + '.png',
+      crop: {x: (base.x & (scale - 1)) * (256 / scale), y: (base.y & (scale - 1)) * (256 / scale), size: 256 / scale},
+      scale,
+    };
+  });
+  let sub = null;
+  if (z > 17) {
+    const s = 2 ** (z - 17);
+    const nn = 256 / s;
+    sub = {x: (x & (s - 1)) * nn, y: (y & (s - 1)) * nn, size: nn + 1};
+  }
+  return {base, candidates, sub};
+}
+
+function scale_candidate_grid(src, candidate) {
+  if (_tag(src) !== '[object Float32Array]' || candidate === null || typeof candidate !== 'object' || candidate.crop === null || typeof candidate.crop !== 'object') throw new TypeError('scale_candidate_grid');
+  const c = candidate.crop;
+  const s = candidate.scale;
+  if (typeof s !== 'number' || typeof c.x !== 'number' || typeof c.y !== 'number' || typeof c.size !== 'number') throw new TypeError('scale_candidate_grid');
+  if (src.length !== 65536) throw new RangeError('src');
+  if (![1, 2, 4, 8].includes(s) || c.size * s !== 256 || !Number.isInteger(c.x) || c.x < 0 || !Number.isInteger(c.y) || c.y < 0 || c.x + c.size > 256 || c.y + c.size > 256) throw new RangeError('candidate');
+  const out = new Float32Array(65536);
+  for (let py = 0; py < 256; py++) {
+    for (let px = 0; px < 256; px++) out[py * 256 + px] = src[(c.y + Math.floor(py / s)) * 256 + c.x + Math.floor(px / s)];
+  }
+  return out;
+}
+
+function fill_invalid_pixels(current, next) {
+  if (_tag(next) !== '[object Float32Array]' || (current !== null && _tag(current) !== '[object Float32Array]')) throw new TypeError('fill_invalid_pixels');
+  if (current !== null && current.length !== next.length) throw new RangeError('fill_invalid_pixels');
+  let grid;
+  if (current === null) grid = new Float32Array(next);
+  else {
+    grid = new Float32Array(current);
+    for (let i = 0; i < grid.length; i++) if (Number.isNaN(grid[i])) grid[i] = next[i];
+  }
+  let remaining = false;
+  for (let i = 0; i < grid.length; i++) {
+    if (Number.isNaN(grid[i])) {
+      remaining = true;
+      break;
+    }
+  }
+  return {grid, remaining};
+}
+
+function extend_contour_grid(tile, right, bottom) {
+  if (tile === null) throw new TypeError('tile');
+  for (const g of [tile, right, bottom]) if (g !== null && _tag(g) !== '[object Float32Array]') throw new TypeError('extend_contour_grid');
+  for (const g of [tile, right, bottom]) if (g !== null && g.length !== 65536) throw new RangeError('extend_contour_grid');
+  const out = new Float32Array(66049).fill(NaN);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) out[y * 257 + x] = tile[y * 256 + x];
+  if (right !== null) for (let y = 0; y < 256; y++) out[y * 257 + 256] = right[y * 256];
+  if (bottom !== null) for (let x = 0; x < 256; x++) out[256 * 257 + x] = bottom[x];
+  return out;
+}
+
+function paint_contour_tile(grid, sub, interval) {
+  if (_tag(grid) !== '[object Float32Array]' || interval === null || typeof interval !== 'object' || typeof interval.major !== 'number' || typeof interval.minor !== 'number' ||
+      (sub !== null && typeof sub !== 'object') || (sub !== null && (typeof sub.x !== 'number' || typeof sub.y !== 'number' || typeof sub.size !== 'number'))) throw new TypeError('paint_contour_tile');
+  const pos = (v) => Number.isFinite(v) && v > 0;
+  if (grid.length !== 66049 || !pos(interval.major) || !pos(interval.minor)) throw new RangeError('paint_contour_tile');
+  if (sub !== null && ((sub.size !== 129 && sub.size !== 65) || !Number.isInteger(sub.x) || sub.x < 0 || !Number.isInteger(sub.y) || sub.y < 0 || sub.x + sub.size > 257 || sub.y + sub.size > 257)) throw new RangeError('sub');
+  const ox = sub === null ? 0 : sub.x;
+  const oy = sub === null ? 0 : sub.y;
+  const n = sub === null ? 256 : sub.size - 1;
+  const s = 256 / n;
+  const out = new Uint8ClampedArray(262144);
+  for (let py = 0; py < n; py++) {
+    for (let px = 0; px < n; px++) {
+      const i = (oy + py) * 257 + ox + px;
+      const k = classify_contour_pixel(grid[i], grid[i + 1], grid[i + 257], interval.major, interval.minor);
+      if (k === 'none') continue;
+      const rgba = k === 'major' ? _contour_major_rgba : _contour_minor_rgba;
+      for (let dy = 0; dy < s; dy++) {
+        for (let dx = 0; dx < s; dx++) {
+          const o = ((py * s + dy) * 256 + px * s + dx) * 4;
+          out[o] = rgba[0];
+          out[o + 1] = rgba[1];
+          out[o + 2] = rgba[2];
+          out[o + 3] = rgba[3];
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function contour_tile_cache(record, op, url, ticket, value) {
+  if ((record !== null && _tag(record) !== '[object Map]') || typeof url !== 'string') throw new TypeError('contour_tile_cache');
+  if (!['request', 'loaded', 'failed', 'cancel'].includes(op)) throw new RangeError('op');
+  if (op !== 'request' && (ticket === null || typeof ticket !== 'object')) throw new TypeError('ticket');
+  if (op === 'loaded' && _tag(value) !== '[object Float32Array]') throw new TypeError('value');
+  const rec = record === null ? new Map() : record;
+  if (op === 'request') {
+    if (rec.has(url)) return {record: rec, read: false, entry: rec.get(url)};
+    const entry = {status: 'loading', value: null};
+    rec.set(url, entry);
+    while (rec.size > _contour_cache_limit) rec.delete(rec.keys().next().value);
+    return {record: rec, read: true, entry};
+  }
+  const cur = rec.get(url);
+  if (cur === undefined || cur !== ticket || cur.status !== 'loading') return {record: rec, read: false, entry: null};
+  if (op === 'cancel') {
+    rec.delete(url);
+    return {record: rec, read: false, entry: null};
+  }
+  const entry = op === 'loaded' ? {status: 'loaded', value} : {status: 'failed', value: null};
+  rec.set(url, entry);
+  return {record: rec, read: false, entry};
+}
+
+function band_color(properties) {
+  if (properties === null || typeof properties !== 'object' || Array.isArray(properties)) throw new TypeError('properties');
+  const v = properties.feature_type === 'summit' ? properties.sota_points : properties.points;
+  for (const [n, c] of _band_colors) if (v === n) return c;
+  return _band_color_other;
+}
+
+function marker_radius(zoom) {
+  _check_zoom(zoom);
+  if (zoom <= 6) return 4;
+  if (zoom <= 9) return 6;
+  if (zoom <= 12) return 9;
+  return 12;
+}
+
+function _check_bounds(bounds) {
+  if (bounds === null || typeof bounds !== 'object' || Array.isArray(bounds)) throw new TypeError('bounds');
+  for (const k of ['south', 'west', 'north', 'east']) if (typeof bounds[k] !== 'number') throw new TypeError('bounds.' + k);
+}
+
+function _check_bounds_values(bounds) {
+  for (const k of ['south', 'west', 'north', 'east']) if (!Number.isFinite(bounds[k])) throw new RangeError('bounds.' + k);
+  if (bounds.south > bounds.north || bounds.west > bounds.east) throw new RangeError('bounds');
+}
+
+function mesh_label_layout(mesh, bounds, zoom) {
+  if (typeof mesh !== 'string') throw new TypeError('mesh');
+  _check_bounds(bounds);
+  if (typeof zoom !== 'number') throw new TypeError('zoom');
+  if (!_mesh_code_re.test(mesh)) throw new RangeError('mesh');
+  _check_bounds_values(bounds);
+  if (!Number.isInteger(zoom) || zoom < 0 || zoom > 19) throw new RangeError('zoom');
+  const [[s, w], [n, e]] = mesh_to_latlon(mesh);
+  const out_bounds = [[s, w], [n, e]];
+  if (zoom < _mesh_label_min_zoom || n < bounds.south || s > bounds.north || e < bounds.west || w > bounds.east) return {bounds: out_bounds, label: null};
+  const lat0 = s + (2 / 3) * 0.08;
+  const lon0 = w + 0.04;
+  const lat = Math.max(Math.max(s, bounds.south) + _mesh_label_pad, Math.min(Math.min(n, bounds.north) - _mesh_label_pad, lat0));
+  const lon = Math.max(Math.max(w, bounds.west) + _mesh_label_pad, Math.min(Math.min(e, bounds.east) - _mesh_label_pad, lon0));
+  const font_size = zoom < 8 ? 10 : zoom < 10 ? 12 : zoom < 12 ? 15 : 18;
+  return {bounds: out_bounds, label: {lat, lon, font_size}};
+}
+
+function benchmark_zoom(zoom) {
+  _check_zoom(zoom);
+  if (zoom >= 12) return 12;
+  if (zoom >= 8) return zoom;
+  return 7;
+}
+
+function visible_tiles(bounds, z) {
+  _check_bounds(bounds);
+  if (typeof z !== 'number') throw new TypeError('z');
+  _check_bounds_values(bounds);
+  if (Math.abs(bounds.west) > _lon_abs_limit || Math.abs(bounds.east) > _lon_abs_limit) throw new RangeError('bounds');
+  if (!Number.isInteger(z) || z < 0 || z > 19) throw new RangeError('z');
+  const n = 2 ** z;
+  const south2 = Math.min(Math.max(bounds.south, -_mercator_lat_limit), _mercator_lat_limit);
+  const north2 = Math.min(Math.max(bounds.north, -_mercator_lat_limit), _mercator_lat_limit);
+  const clamp = (v) => Math.min(Math.max(v, 0), n - 1);
+  const y0 = clamp(latlon_to_tile(north2, bounds.west, z)[1]);
+  const y1 = clamp(latlon_to_tile(south2, bounds.west, z)[1]);
+  const xs = [];
+  if (bounds.east - bounds.west >= 360) {
+    for (let x = 0; x < n; x++) xs.push(x);
+  } else {
+    const x0 = latlon_to_tile(north2, bounds.west, z)[0];
+    const x1 = latlon_to_tile(north2, bounds.east, z)[0];
+    for (let x = x0; x <= x1; x++) {
+      const w = ((x % n) + n) % n;
+      if (!xs.includes(w)) xs.push(w);
+    }
+  }
+  const out = [];
+  for (const x of xs) for (let y = y0; y <= y1; y++) out.push([x, y]);
+  return out;
+}
+
+function find_own_az(zone, features) {
+  if (zone === null || typeof zone !== 'object' || zone.properties === null || typeof zone.properties !== 'object') throw new TypeError('zone');
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object') throw new TypeError('features');
+  const p = zone.properties;
+  let key;
+  let val;
+  if (typeof p.summit_code === 'string' && p.summit_code !== '') {
+    key = 'summit_code';
+    val = p.summit_code;
+  } else if (typeof p.review_group_id === 'string' && p.review_group_id !== '') {
+    key = 'review_group_id';
+    val = p.review_group_id;
+  } else {
+    return null;
+  }
+  const hits = [];
+  features.forEach((f, i) => {
+    if (f.properties.feature_type === 'activation_zone' && f.properties[key] === val) hits.push(i);
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+
+function tile_queue(queue, needed, finished) {
+  const str_arr = (a) => Array.isArray(a) && a.every((x) => typeof x === 'string');
+  if (queue !== null && (typeof queue !== 'object' || !str_arr(queue.active) || !str_arr(queue.waiting))) throw new TypeError('queue');
+  if (!str_arr(needed) || !str_arr(finished)) throw new TypeError('needed/finished');
+  const q = queue === null ? {active: [], waiting: []} : queue;
+  let active = q.active.filter((u) => !finished.includes(u));
+  const cancel = active.filter((u) => !needed.includes(u));
+  active = active.filter((u) => needed.includes(u));
+  const dropped = q.waiting.filter((u) => !needed.includes(u));
+  const waiting = q.waiting.filter((u) => needed.includes(u));
+  for (const u of needed) if (!active.includes(u) && !waiting.includes(u)) waiting.push(u);
+  const start = [];
+  while (active.length < _tile_queue_limit && waiting.length > 0) {
+    const u = waiting.shift();
+    active.push(u);
+    start.push(u);
+  }
+  return {queue: {active, waiting}, start, cancel, dropped};
+}
+
 // ===== 群「3.9 と同じ決まり」=====
 
 const _mesh_code_re = /^[0-9]{4}$/;
@@ -1848,6 +2232,544 @@ function _reload_from_storage() {
   _readonly = false;
   notify('status', {key: 'changed_elsewhere', text: null, action: null});
   _redraw_state();
+}
+
+// ===== 群「地図の描画（画面の要素）」=====
+
+const _ui_category_order = ['add', 'band_change', 'no_change', 'delete', 'review'];
+const _mesh_codes = ('3036 3622 3623 3624 3631 3641 3653 3724 3725 3741 3823 3824 3831 3841 ' +
+  '3926 3927 3928 3942 4027 4028 4040 4042 4128 4129 4142 4229 4230 4328 ' +
+  '4329 4429 4440 4529 4530 4531 4540 4629 4630 4631 4728 4729 4730 4731 ' +
+  '4739 4740 4828 4829 4830 4831 4839 4928 4929 4930 4931 4932 4933 4934 ' +
+  '4939 5029 5030 5031 5032 5033 5034 5035 5036 5038 5039 5129 5130 5131 ' +
+  '5132 5133 5134 5135 5136 5137 5138 5139 5229 5231 5232 5233 5234 5235 ' +
+  '5236 5237 5238 5239 5240 5332 5333 5334 5335 5336 5337 5338 5339 5340 ' +
+  '5432 5433 5435 5436 5437 5438 5439 5440 5531 5536 5537 5538 5539 5540 ' +
+  '5541 5636 5637 5638 5639 5640 5641 5738 5739 5740 5741 5839 5840 5841 ' +
+  '5939 5940 5941 5942 6039 6040 6041 6139 6140 6141 6239 6240 6241 6243 ' +
+  '6339 6340 6341 6342 6343 6439 6440 6441 6442 6443 6444 6445 6540 6541 ' +
+  '6542 6543 6544 6545 6546 6641 6642 6643 6644 6645 6646 6647 6740 6741 ' +
+  '6742 6747 6748 6840 6841 6842 6847 6848').split(' ');
+
+function _map_bounds() {
+  const b = _map.getBounds();
+  return {south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast()};
+}
+
+function _update_tile_queue(finished) {
+  const needed = _contour_needed().concat(_benchmark_needed());
+  const r = tile_queue(_tile_queue_state, needed, finished);
+  _tile_queue_state = r.queue;
+  for (const url of r.cancel) {
+    const req = _tile_requests.get(url);
+    if (req) req.controller.abort();
+    _tile_requests.delete(url);
+  }
+  for (const url of r.cancel.concat(r.dropped)) {
+    if (url.indexOf(_contour_tile_base + '/dem') !== 0 || _contour_record === null) continue;
+    const cur = _contour_record.get(url);
+    if (cur === undefined) continue;
+    _contour_record = contour_tile_cache(_contour_record, 'cancel', url, cur).record;
+  }
+  for (const url of r.start) _start_tile_request(url);
+}
+
+async function _start_tile_request(url) {
+  const layer = url.indexOf(_contour_tile_base + '/dem') === 0 ? 'contour' : 'benchmark';
+  const controller = new AbortController();
+  const req = {controller, layer};
+  _tile_requests.set(url, req);
+  const result = await fetch_tile(url, layer, controller.signal);
+  if (_tile_requests.get(url) !== req) return;
+  _tile_requests.delete(url);
+  try {
+    if (layer === 'contour') _on_contour_result(url, result);
+    else _on_benchmark_result(url, result);
+  } finally {
+    _update_tile_queue([url]);
+  }
+}
+
+function _notify_tile_failure(name) {
+  if (_tile_failure_notified.has(name)) return;
+  _tile_failure_notified.add(name);
+  let text;
+  if (name === 'contour') text = '等高線のタイルを読み込めませんでした。読めた範囲だけを描きます。';
+  else if (name === 'benchmark') text = '基準点のタイルを読み込めませんでした。読めた範囲だけを描きます。';
+  else text = '背景の地図（' + name + '）のタイルを読み込めませんでした。地図の操作は続けられます。';
+  notify('result', {text});
+}
+
+function _check_base_tile(name) {
+  const q = _tile_check_queue.get(name);
+  const url = q[0];
+  const done = (notified) => {
+    if (notified) {
+      _notify_tile_failure(name);
+      _tile_check_queue.set(name, []);
+      return;
+    }
+    q.shift();
+    if (q.length > 0) _check_base_tile(name);
+  };
+  fetch(url, {mode: 'cors', cache: 'no-store'}).then((res) => done(res.status !== 404), () => done(true));
+}
+
+function init_map(leaflet_state, mode) {
+  if (!['ok', 'loading', 'unavailable'].includes(leaflet_state) || (mode !== 'working' && mode !== 'public')) throw new TypeError('init_map');
+  if (leaflet_state !== 'ok') {
+    const p = document.createElement('p');
+    p.className = 'map-unavailable';
+    p.textContent = '地図を表示できません（地図のライブラリを読み込めませんでした）。' + (mode === 'working' ? '地図の上の点を開けないため、編集の操作も使えません。' : '');
+    document.getElementById('map').replaceChildren(p);
+    return null;
+  }
+  // 3. Leaflet を広げるクラス
+  _triangle_marker_class = L.CircleMarker.extend({
+    options: {dir: 'up'},
+    _updatePath() {
+      if (!this._renderer._drawing || this._empty()) return;
+      const ctx = this._renderer._ctx;
+      const x = this._point.x;
+      const y = this._point.y;
+      const r = this._radius;
+      ctx.beginPath();
+      if (this.options.dir === 'up') {
+        ctx.moveTo(x, y - r);
+        ctx.lineTo(x - r, y + r);
+        ctx.lineTo(x + r, y + r);
+      } else {
+        ctx.moveTo(x, y + r);
+        ctx.lineTo(x - r, y - r);
+        ctx.lineTo(x + r, y - r);
+      }
+      ctx.closePath();
+      this._renderer._fillStroke(ctx, this);
+    },
+  });
+  _delete_zone_renderer_class = L.Canvas.extend({
+    _updatePoly(layer) {
+      if (!this._drawing) return;
+      if (!layer._parts.length) return;
+      if (!layer._pxBounds.intersects(this._bounds)) return;
+      const o = L.bounds(
+        L.point(Math.max(layer._pxBounds.min.x, this._bounds.min.x), Math.max(layer._pxBounds.min.y, this._bounds.min.y)),
+        L.point(Math.min(layer._pxBounds.max.x, this._bounds.max.x), Math.min(layer._pxBounds.max.y, this._bounds.max.y)));
+      const m = L.Browser.retina ? 2 : 1;
+      const w = Math.ceil((o.max.x - o.min.x) * m);
+      const h = Math.ceil((o.max.y - o.min.y) * m);
+      if (w < 1 || h < 1) return;
+      if (_delete_zone_scratch === null) _delete_zone_scratch = document.createElement('canvas');
+      _delete_zone_scratch.width = w;
+      _delete_zone_scratch.height = h;
+      const sc = _delete_zone_scratch.getContext('2d');
+      sc.setTransform(m, 0, 0, m, -o.min.x * m, -o.min.y * m);
+      const fill_parts = (parts) => {
+        sc.beginPath();
+        for (const ring of parts) {
+          ring.forEach((pt, i) => (i === 0 ? sc.moveTo(pt.x, pt.y) : sc.lineTo(pt.x, pt.y)));
+          sc.closePath();
+        }
+        sc.fill('evenodd');
+      };
+      sc.fillStyle = '#C8101E';
+      fill_parts(layer._parts);
+      const az = layer.options.own_az;
+      if (az) {
+        sc.globalCompositeOperation = 'destination-out';
+        fill_parts(_ui_rings(az.geometry).map((ring) => ring.map((ll) => _map.latLngToLayerPoint(ll))));
+        sc.globalCompositeOperation = 'source-over';
+      }
+      const ctx = this._ctx;
+      ctx.globalAlpha = layer.options.fillOpacity;
+      ctx.drawImage(_delete_zone_scratch, o.min.x, o.min.y, o.max.x - o.min.x, o.max.y - o.min.y);
+      ctx.globalAlpha = 1;
+    },
+  });
+  _contour_layer_class = L.GridLayer.extend({
+    options: {pane: 'contourPane', maxZoom: 19, tileSize: 256},
+    createTile(coords) {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      if (_contour_record !== null) {
+        const w = this._wrapCoords(coords);
+        _paint_contour_tile(coords.z, w.x, w.y, c);
+      }
+      return c;
+    },
+  });
+  _map = L.map('map', {preferCanvas: true, zoomControl: false, zoomSnap: 1, zoomDelta: 1, wheelDebounceTime: 100, wheelPxPerZoomLevel: 120, maxBounds: [[-85, -45], [85, 315]], maxBoundsViscosity: 1.0});
+  _map.setView([35.0, 134.4], 5);
+  L.control.zoom({position: 'topright'}).addTo(_map);
+  L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 150}).addTo(_map);
+  // 4. pane
+  for (const [name, z, pe] of [['contourPane', '250', 'none'], ['deleteZonePane', '350', 'none'], ['azPane', '450', 'none'], ['summitPane', '550', null]]) {
+    const pane = _map.createPane(name);
+    pane.style.zIndex = z;
+    if (pe !== null) pane.style.pointerEvents = pe;
+  }
+  _renderers = {line: L.canvas({pane: 'overlayPane'}), az: L.canvas({pane: 'azPane'}), summit: L.canvas({pane: 'summitPane'}), delete_zone: new _delete_zone_renderer_class({pane: 'deleteZonePane'})};
+  // 5. 背景
+  const gsi = '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>';
+  _base_layers = {
+    '地理院（標準）': L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {maxZoom: 18, attribution: gsi}),
+    '地理院（淡色）': L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {maxZoom: 18, attribution: gsi}),
+    'OSM': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>'}),
+    'OpenTopoMap': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom: 17, attribution: '<a href="https://opentopomap.org" target="_blank" rel="noopener">© OpenTopoMap contributors</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)'}),
+  };
+  _base_layers['地理院（標準）'].addTo(_map);
+  _map.attributionControl.addAttribution('<a href="https://maps.gsi.go.jp/" target="_blank" rel="noopener">© 国土地理院</a>');
+  _map.attributionControl.addAttribution('地理院タイル（標高タイル）を加工して作成');
+  // 6. 背景の読めないタイル
+  for (const [name, layer] of Object.entries(_base_layers)) {
+    layer.on('tileerror', (e) => {
+      if (_tile_failure_notified.has(name)) return;
+      const q = _tile_check_queue.get(name) || [];
+      _tile_check_queue.set(name, q);
+      if (!q.includes(e.tile.src)) q.push(e.tile.src);
+      if (q.length === 1) _check_base_tile(name);
+    });
+  }
+  // 7. 重ねるレイヤー
+  _mesh_frames = L.layerGroup();
+  _mesh_labels = L.layerGroup();
+  for (const code of _mesh_codes) {
+    const b = mesh_label_layout(code, {south: -90, west: -180, north: 90, east: 180}, 0).bounds;
+    L.rectangle(b, {renderer: _renderers.line, color: '#7B2FBE', weight: 1.8, opacity: 0.7, fill: false, interactive: false}).addTo(_mesh_frames);
+  }
+  const contour = new _contour_layer_class();
+  contour.on('add', () => {
+    _contour_record = null;
+    draw_contours(_map_bounds(), _map.getZoom());
+    _update_tile_queue([]);
+  });
+  contour.on('remove', () => {
+    _contour_record = null;
+    draw_contours(_map_bounds(), _map.getZoom());
+    _update_tile_queue([]);
+  });
+  _overlay_layers = {contour, mesh: L.layerGroup([_mesh_frames, _mesh_labels]), benchmark: L.layerGroup(), delete_zone: L.layerGroup()};
+  _overlay_layers.delete_zone.addTo(_map);
+  L.control.layers(_base_layers, {
+    '等高線（目安）': _overlay_layers.contour,
+    '1次メッシュ': _overlay_layers.mesh,
+    '基準点': _overlay_layers.benchmark,
+    'delete判定ゾーン': _overlay_layers.delete_zone,
+  }, {position: 'topright'}).addTo(_map);
+  // 8. 地図の受け手
+  _map.on('moveend', () => {
+    clearTimeout(_mesh_label_timer);
+    _mesh_label_timer = setTimeout(() => draw_mesh_grid(_map_bounds(), _map.getZoom()), 120);
+    draw_contours(_map_bounds(), _map.getZoom());
+    draw_benchmarks(_map_bounds(), _map.getZoom());
+    _update_tile_queue([]);
+  });
+  _map.on('zoomend', () => {
+    const r = marker_radius(_map.getZoom());
+    for (const fl of _feature_layers) if (typeof fl.layer.setRadius === 'function' && fl.group === 'category') fl.layer.setRadius(r);
+  });
+  _map.on('overlayadd', (e) => {
+    if (e.name === '基準点') {
+      _map.attributionControl.addAttribution('基準点データ: <a href="https://www.gsi.go.jp/" target="_blank" rel="noopener">国土地理院</a>');
+      draw_benchmarks(_map_bounds(), _map.getZoom());
+      _update_tile_queue([]);
+    } else if (e.name === '1次メッシュ') {
+      draw_mesh_grid(_map_bounds(), _map.getZoom());
+    }
+  });
+  _map.on('overlayremove', (e) => {
+    if (e.name === '基準点') {
+      _map.attributionControl.removeAttribution('基準点データ: <a href="https://www.gsi.go.jp/" target="_blank" rel="noopener">国土地理院</a>');
+      _overlay_layers.benchmark.clearLayers();
+      _benchmark_state = {z: null, tiles: new Map()};
+      _update_tile_queue([]);
+    } else if (e.name === '1次メッシュ') {
+      _mesh_labels.clearLayers();
+      clearTimeout(_mesh_label_timer);
+    }
+  });
+  // 9
+  _category_groups = {};
+  _delete_zone_groups = {};
+  for (const c of _ui_category_order) {
+    _category_groups[c] = L.layerGroup().addTo(_map);
+    _delete_zone_groups[c] = L.layerGroup().addTo(_overlay_layers.delete_zone);
+  }
+  return _map;
+}
+
+function _ui_rings(geometry) {
+  // [緯度, 経度] の環の並び（MultiPolygon は全多角形の環をつなぐ）
+  const polys = geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates];
+  const out = [];
+  for (const poly of polys) for (const ring of poly) out.push(ring.map((c) => [c[1], c[0]]));
+  return out;
+}
+
+function _ui_is_dimmed(p) {
+  return p.application_exclusion === 'manual' || p.application_exclusion === 'parent_add' || (p.pending_match === 'same' && p.pending_return === false);
+}
+
+function _ui_point_style(p) {
+  const s = {color: '#fff', weight: 1.5, fillColor: band_color(p), fillOpacity: 1, opacity: 1, dashArray: null};
+  if (p.application_exclusion === 'manual' || p.application_exclusion === 'parent_add') {
+    s.fillOpacity = 0.35;
+    s.color = '#555';
+    s.dashArray = '2 2';
+  } else if (p.pending_match === 'same' && p.pending_return === false) {
+    s.fillOpacity = 0.35;
+    s.color = '#1565C0';
+    s.weight = 2;
+  } else if (p.pending_match === 'different') {
+    s.color = '#7B1FA2';
+    s.weight = 2;
+  }
+  return s;
+}
+
+function draw_features(features) {
+  if (_map === null) return;
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) {
+    if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object' || f.geometry === null || typeof f.geometry !== 'object') throw new TypeError('features');
+  }
+  _all_features = features;
+  _feature_layers = [];
+  for (const c of _ui_category_order) {
+    _category_groups[c].clearLayers();
+    _delete_zone_groups[c].clearLayers();
+  }
+  const radius = marker_radius(_map.getZoom());
+  for (const cat of _ui_category_order) {
+    features.forEach((f, index) => {
+      const p = f.properties;
+      if (p.category !== cat) return;
+      const t = p.feature_type;
+      const dim = _ui_is_dimmed(p);
+      let layer = null;
+      let group = 'category';
+      const ll = () => [f.geometry.coordinates[1], f.geometry.coordinates[0]];
+      if (t === 'peak' || t === 'key_col') {
+        layer = new _triangle_marker_class(ll(), Object.assign({dir: t === 'peak' ? 'up' : 'down', renderer: _renderers.summit, radius}, _ui_point_style(p)));
+      } else if (t === 'summit') {
+        layer = L.circleMarker(ll(), Object.assign({renderer: _renderers.summit, radius}, _ui_point_style(p)));
+      } else if (t === 'peak_col_link' || t === 'coord_diff') {
+        layer = L.polyline(f.geometry.coordinates.map((c) => [c[1], c[0]]), {renderer: _renderers.line, color: '#777', weight: 3, dashArray: '4 3', opacity: dim ? 0.35 : 1});
+      } else if (t === 'activation_zone') {
+        layer = L.polygon(_ui_rings(f.geometry), {renderer: _renderers.az, stroke: false, fillColor: '#4D7A20', fillOpacity: dim ? 0.04 : 0.1, fillRule: 'evenodd', interactive: false});
+      } else if (t === 'delete_zone') {
+        const own = find_own_az(f, _all_features);
+        layer = L.polygon(_ui_rings(f.geometry), {renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E', fillOpacity: dim ? 0.06 : 0.15, fillRule: 'evenodd', interactive: false, own_az: own === null ? null : _all_features[own]});
+        group = 'delete_zone';
+      } else {
+        return;
+      }
+      layer.feature = f;
+      (group === 'category' ? _category_groups : _delete_zone_groups)[cat].addLayer(layer);
+      _feature_layers.push({layer, index, group});
+      if (['peak', 'key_col', 'summit', 'peak_col_link', 'coord_diff'].includes(t)) {
+        layer.bindPopup(() => build_popup(layer.feature, _view_mode), {maxWidth: 360});
+        layer.on('popupopen', () => { _popup_feature = index; });
+        layer.on('popupclose', () => { if (_popup_feature === index) _popup_feature = null; });
+      }
+    });
+  }
+  apply_filters({kind: 'apply'});
+}
+
+function _resolve_contour_grid(plan, seen = null) {
+  let grid = null;
+  for (const c of plan.candidates) {
+    if (seen instanceof Set) seen.add(c.url);
+    const e = _contour_record === null ? undefined : _contour_record.get(c.url);
+    if (e === undefined || e.status === 'loading') return {state: 'waiting', url: c.url};
+    if (e.status === 'failed') continue;
+    const r = fill_invalid_pixels(grid, scale_candidate_grid(e.value, c));
+    grid = r.grid;
+    if (!r.remaining) return {state: 'ready', grid};
+  }
+  return {state: 'ready', grid};
+}
+
+function _ui_neighbor_plans(plan) {
+  const n = 2 ** plan.base.z;
+  const right = plan.base.x + 1 < n ? contour_tile_plan(plan.base.z, plan.base.x + 1, plan.base.y) : null;
+  const bottom = plan.base.y + 1 < n ? contour_tile_plan(plan.base.z, plan.base.x, plan.base.y + 1) : null;
+  return [right, bottom];
+}
+
+function _paint_contour_tile(zoom, x, y, canvas) {
+  const plan = contour_tile_plan(zoom, x, y);
+  const [rp, bp] = _ui_neighbor_plans(plan);
+  const t = _resolve_contour_grid(plan);
+  const r = rp === null ? {state: 'ready', grid: null} : _resolve_contour_grid(rp);
+  const b = bp === null ? {state: 'ready', grid: null} : _resolve_contour_grid(bp);
+  for (const s of [t, r, b]) {
+    if (s.state === 'waiting') {
+      canvas.dataset.waiting = s.url;
+      delete canvas.dataset.painted;
+      return;
+    }
+  }
+  const ctx = canvas.getContext('2d');
+  if (t.grid === null) {
+    ctx.clearRect(0, 0, 256, 256);
+  } else {
+    const paint = paint_contour_tile(extend_contour_grid(t.grid, r.grid, b.grid), plan.sub, contour_interval(zoom));
+    ctx.putImageData(new ImageData(paint, 256, 256), 0, 0);
+  }
+  canvas.dataset.painted = '1';
+  delete canvas.dataset.waiting;
+}
+
+function _contour_needed() {
+  if (_map === null || !_map.hasLayer(_overlay_layers.contour)) return [];
+  const zoom = _map.getZoom();
+  const n = 2 ** zoom;
+  const center = _map.getCenter();
+  const clat = Math.min(Math.max(center.lat, -85), 85);
+  const ct = latlon_to_tile(clat, center.lng, zoom);
+  const cx = ((ct[0] % n) + n) % n;
+  const tiles = visible_tiles(_map_bounds(), zoom).map((t, i) => {
+    const dx = Math.abs(t[0] - cx);
+    return {t, i, d: Math.max(Math.min(dx, n - dx), Math.abs(t[1] - ct[1]))};
+  }).sort((a, b) => a.d - b.d || a.i - b.i);
+  let collected = new Set();
+  const wait_urls = [];
+  for (const {t} of tiles) {
+    const plan = contour_tile_plan(zoom, t[0], t[1]);
+    const plans = [plan].concat(_ui_neighbor_plans(plan).filter((p) => p !== null));
+    const copy = new Set(collected);
+    const waits = plans.map((p) => _resolve_contour_grid(p, copy)).filter((s) => s.state === 'waiting').map((s) => s.url);
+    if (copy.size > _contour_cache_limit) break;
+    collected = copy;
+    for (const u of waits) if (!wait_urls.includes(u)) wait_urls.push(u);
+  }
+  for (const u of wait_urls) {
+    if (_contour_record === null || !_contour_record.has(u)) _contour_record = contour_tile_cache(_contour_record, 'request', u).record;
+  }
+  return wait_urls.filter((u) => _contour_record.has(u) && _contour_record.get(u).status === 'loading');
+}
+
+function draw_contours(bounds, zoom) {
+  if (_map === null || !_map.hasLayer(_overlay_layers.contour)) return;
+  void bounds;
+  const layer = _overlay_layers.contour;
+  for (const tile of Object.values(layer._tiles)) {
+    if (tile.coords.z !== zoom || tile.el.dataset.painted === '1') continue;
+    const w = layer._wrapCoords(tile.coords);
+    _paint_contour_tile(zoom, w.x, w.y, tile.el);
+  }
+}
+
+function _on_contour_result(url, result) {
+  if (_contour_record === null) return;
+  const cur = _contour_record.get(url);
+  if (cur === undefined) return;
+  if (result.kind === 'value') _contour_record = contour_tile_cache(_contour_record, 'loaded', url, cur, result.value).record;
+  else _contour_record = contour_tile_cache(_contour_record, 'failed', url, cur).record;
+  if (result.kind === 'failed') _notify_tile_failure('contour');
+  const layer = _overlay_layers.contour;
+  for (const tile of Object.values(layer._tiles)) {
+    if (tile.el.dataset.waiting !== url) continue;
+    const w = layer._wrapCoords(tile.coords);
+    _paint_contour_tile(tile.coords.z, w.x, w.y, tile.el);
+  }
+}
+
+function draw_mesh_grid(bounds, zoom) {
+  if (!_map.hasLayer(_overlay_layers.mesh)) return;
+  _mesh_labels.clearLayers();
+  for (const code of _mesh_codes) {
+    const label = mesh_label_layout(code, bounds, zoom).label;
+    if (label === null) continue;
+    const span = document.createElement('span');
+    span.textContent = code;
+    span.style.cssText = 'font-size: ' + label.font_size + 'px; color: #7B2FBE; font-weight: bold; white-space: nowrap; text-shadow: 1px 1px 0 #fff,-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff,0 0 3px #fff;';
+    L.marker([label.lat, label.lon], {icon: L.divIcon({html: span, className: '', iconSize: [42, label.font_size + 2], iconAnchor: [0, label.font_size + 2]}), interactive: false, pane: 'markerPane'}).addTo(_mesh_labels);
+  }
+}
+
+function _benchmark_needed() {
+  if (_map === null || !_map.hasLayer(_overlay_layers.benchmark) || _benchmark_state.z === null) return [];
+  const z = _benchmark_state.z;
+  return visible_tiles(_map_bounds(), z).map(([x, y]) => 'https://cyberjapandata.gsi.go.jp/xyz/cp/' + z + '/' + x + '/' + y + '.geojson').filter((u) => !_benchmark_state.tiles.has(u));
+}
+
+function draw_benchmarks(bounds, zoom) {
+  if (_map === null || !_map.hasLayer(_overlay_layers.benchmark)) return;
+  void bounds;
+  const z = benchmark_zoom(zoom);
+  if (z !== _benchmark_state.z) {
+    _overlay_layers.benchmark.clearLayers();
+    _benchmark_state = {z, tiles: new Map()};
+  }
+}
+
+function _on_benchmark_result(url, result) {
+  const m = url.match(/\/cp\/([0-9]+)\//);
+  if (!m || Number(m[1]) !== _benchmark_state.z || !_map.hasLayer(_overlay_layers.benchmark)) return;
+  if (result.kind === 'not_found' || result.kind === 'failed') {
+    _benchmark_state.tiles.set(url, 'failed');
+    if (result.kind === 'failed') _notify_tile_failure('benchmark');
+    return;
+  }
+  _benchmark_state.tiles.set(url, 'loaded');
+  const colors = {'電子基準点': '#0055cc', '一等三角点': '#cc0000', '二等三角点': '#e07000', '三等三角点': '#ccaa00'};
+  let broken = false;
+  for (const f of result.value.features) {
+    if (f.geometry === null || f.geometry === undefined || f.geometry.type !== 'Point') continue;
+    const c = f.geometry.coordinates;
+    if (!Array.isArray(c) || c.length < 2 || !Number.isFinite(c[0]) || !Number.isFinite(c[1]) || f.properties === null || typeof f.properties !== 'object') {
+      broken = true;
+      continue;
+    }
+    const p = f.properties;
+    const kind = p['基準点種別'];
+    const color = Object.prototype.hasOwnProperty.call(colors, kind) ? colors[kind] : '#888';
+    const mk = L.circleMarker([c[1], c[0]], {renderer: _renderers.summit, radius: 4, color, fillColor: '#fff', fillOpacity: 1, weight: 1.5});
+    const div = document.createElement('div');
+    const name = document.createElement('b');
+    name.textContent = p['点名'] === undefined || p['点名'] === null ? '−' : String(p['点名']);
+    const kind_el = document.createElement('span');
+    kind_el.textContent = kind === undefined || kind === null ? '−' : String(kind);
+    const code = document.createElement('small');
+    code.textContent = p['基準点コード'] === undefined || p['基準点コード'] === null ? '' : String(p['基準点コード']);
+    div.append(name, document.createElement('br'), kind_el, document.createElement('br'), code);
+    mk.bindPopup(div);
+    _overlay_layers.benchmark.addLayer(mk);
+  }
+  if (broken) _notify_tile_failure('benchmark');
+}
+
+async function fetch_tile(url, layer, signal) {
+  if (typeof url !== 'string' || (layer !== 'contour' && layer !== 'benchmark') || Object.prototype.toString.call(signal) !== '[object AbortSignal]') {
+    throw new TypeError('fetch_tile');
+  }
+  try {
+    const res = await fetch(url, {signal, cache: 'default'});
+    if (res.status === 404) return {kind: 'not_found'};
+    if (res.status < 200 || res.status > 299) return {kind: 'failed'};
+    if (layer === 'contour') {
+      const chunks = parse_png_chunks(new Uint8Array(await res.arrayBuffer()));
+      if (!chunks.ok) return {kind: 'failed'};
+      const stream = new Blob([chunks.idat]).stream().pipeThrough(new DecompressionStream('deflate'));
+      const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+      const u = unfilter_png_rows(256, 256, raw);
+      if (!u.ok) return {kind: 'failed'};
+      return {kind: 'value', value: build_elevation_grid(u.rgb)};
+    }
+    const v = JSON.parse(await res.text());
+    if (v === null || typeof v !== 'object' || !Array.isArray(v.features)) return {kind: 'failed'};
+    for (const f of v.features) {
+      if (f === null || typeof f !== 'object') return {kind: 'failed'};
+      if (f.geometry !== null && f.geometry !== undefined && typeof f.geometry !== 'object') return {kind: 'failed'};
+    }
+    return {kind: 'value', value: v};
+  } catch (e) {
+    return signal.aborted ? {kind: 'cancelled'} : {kind: 'failed'};
+  }
 }
 
 function _refresh_export_controls() {
