@@ -1074,7 +1074,7 @@ per-mesh 出力（通常モード・広域モード）を全国スケールで�
     - `summitslist_date`: `$DATA_DIR/ref/summitslist.csv` 1行目（`SOTA Summits List (Date=DD/MM/YYYY)` 形式）からパースした日付文字列
     - `generated_at`: 本 FR 実行時の ISO 8601 形式の日時文字列（パイプライン最終実行日時）
     - `updatelist_file`: 採った山岳データ登録変更リストのファイル名（[7.2.9 参照](#729-山岳データ登録変更リスト)）
-    - `updatelist_updates`: 年の表ごとの年と Update の日付（日付が読めない年の表は日付を空文字にする）。並びは表の順（新しい年から）
+    - `updatelist_update`: 年の表の Update の日付（`YYYY-MM-DD`）のうち、読めたものの最も新しい日付。年の表の並びの順ではなく、日付の値で最も新しいものを採る。どの年の表の日付も読めなければ空文字にする（読めない年の表は `updatelist_notices` に残す。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）
     - `updatelist_notices`: 知らせる行。要素は、種類、理由、年の表、その表の中の申請の行の通し番号（見出しの後の 1 から）、アクションの欄の値、山岳 ID か県名、申請者、申請日、問題の値。並びはファイルの中の順
     - `gsi_tile_latest_date`: `$DATA_DIR/tiles/` 配下の全 PNG ファイルの mtime 最大値（ISO 8601 UTC 形式）。タイルの提供元更新日を表す（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)。部分解析時は過大評価の可能性あり）。PNG が 1 枚も無いか、ディレクトリをたどれないときは空文字とし、警告して続行する（[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)）
     - `attribution`: `"地理院タイル（標高タイル）を加工して作成。出典: 国土地理院"`（固定文字列。[UR-011](10_URD.md#ur-011)・[ADR-URD-014](decisions/ADR-URD-014-gsi-tile-attribution-policy.md) 準拠）
@@ -1449,7 +1449,7 @@ dominant で削除候補サミットが複数の場合、各 `coord_diff` LineSt
     - `pending_match=different` の候補は申請書から外さない。申請済みの印とは別の印「申請あり（内容が違う）」を付け、「同じ対象に内容の違う申請がある」と `pending_note` を示す。
     - 担当者指定削除との組み合わせ: 担当者が `unmatched` のサミットを削除申請に含めたとき、保持していた申請（`pending_applications`）を申請ごとに評価し直し、当たり方を「同じ内容」「違う内容」にして、`pending_match` と [8.2.4](#824-申請に戻した記録) の判断時条件をその結果から作る（同じ内容の削除の申請があれば申請済みとして外れ、その旨を示す）。「要確認に戻す」では当たり方を「保持」に戻し、`pending_match` を空文字、`pending_return` を false に戻す（申請に戻した記録は残し、担当者指定削除を選び直したときに再び適用する）。担当者指定削除の候補にも「申請に戻す」を設ける。
     - 申請済みで外れた追加の候補に従属する削除の候補は、保留にしない（除外の `parent_add` と違う）。申請書には残し、「親の追加は申請済み（{申請日}）。この削除の根拠の文は申請書に無い追加を指す」と示す。根拠の文は書き換えない（担当者が直す）。
-    - 「登録変更リスト」の欄に、採ったファイル名、年の表ごとの Update の日付（古さの判断は利用者に任せるので目立たせる）、知らせる行（読めない行、SOTA サミットリストに無い ID の行、当たらなかった追加の申請、Update の日付が読めない年の表。論理項目は [7.2.9](#729-山岳データ登録変更リスト) と ADR）、出典（「山岳データ登録変更リスト（ジオサミットでひとこえ）」と入手の入口の URL）を示す。
+    - 「登録変更リスト」の欄に、採ったファイル名、最新の Update の日付（`updatelist_update`。日本時間として `(JST)` を付ける。空文字なら「不明」。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）、知らせる行（読めない行、SOTA サミットリストに無い ID の行、当たらなかった追加の申請、Update の日付が読めない年の表。論理項目は [7.2.9](#729-山岳データ登録変更リスト) と ADR）、出典（「山岳データ登録変更リスト（ジオサミットでひとこえ）」と入手の入口の URL）を示す。
     - 登録変更リスト由来の文字列（申請者、県名、山岳 ID など）は文字として表示し、HTML やコードとして実行しない。
     - 申請に戻した記録の適用中/未適用の一覧と件数、未適用の識別子・理由・判断時条件を示す（未適用の記録は一覧から消せる）。
   - **除外判断の保存・読込操作**:
@@ -1627,7 +1627,7 @@ dominant で削除候補サミットが複数の場合、各 `coord_diff` LineSt
 | `no_change.geojson` | 変更なし既存サミットおよび関連フィーチャ | `category="no_change"` のフィーチャ全て（フィーチャ構成は [FR-009 参照](#fr-009-sotaリスト突合match_status-判定)） |
 | `review.geojson` | 要確認サミット・複数登録の保留組全体 | `category="review"` のフィーチャ全て（[ADR-SRS-037](decisions/ADR-SRS-037-unmatched-summit-needs-review.md)） |
 
-  - 各 GeoJSON には `metadata`（`summitslist_date` / `gsi_tile_latest_date` / `generated_at` / `software_version` / `attribution` / `source_url` / `license_url` / `updatelist_file` / `updatelist_updates`）を複製する（`updatelist_file`・`updatelist_updates` は、公開用ビューアが Update の日付を画面に示すために（[FR-020](#fr-020-公開用ビューア配信)）、また公開用データだけで、どの登録変更リストに基づく申請済みかを後から確かめられるようにするために複製する。`updatelist_notices` は担当者の作業の材料なので複製しない。[ADR-SRS-086](decisions/ADR-SRS-086-pending-applications-input-and-state.md)。`attribution` 等は [UR-011](10_URD.md#ur-011) 準拠の固定値。定義は [FR-009 メタデータ付与](#fr-009-sotaリスト突合match_status-判定) を参照）
+  - 各 GeoJSON には `metadata`（`summitslist_date` / `gsi_tile_latest_date` / `generated_at` / `software_version` / `attribution` / `source_url` / `license_url` / `updatelist_file` / `updatelist_update`）を複製する（`updatelist_file`・`updatelist_update` は、公開用ビューアが Update の日付を画面に示すために（[FR-020](#fr-020-公開用ビューア配信)）、また公開用データだけで、どの登録変更リストに基づく申請済みかを後から確かめられるようにするために複製する。`updatelist_notices` は担当者の作業の材料なので複製しない。[ADR-SRS-086](decisions/ADR-SRS-086-pending-applications-input-and-state.md)・[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)。`attribution` 等は [UR-011](10_URD.md#ur-011) 準拠の固定値。定義は [FR-009 メタデータ付与](#fr-009-sotaリスト突合match_status-判定) を参照）
   - 各 GeoJSON は [FR-009](#fr-009-sotaリスト突合match_status-判定) で定義した category 別フィーチャ構成に基づき、関連フィーチャ（key_col・activation_zone・delete_zone・peak_col_link・coord_diff）を通常は同一 `summit_code`、複数登録の保留組は `review_group_id` で紐付けて格納する（category によって含まれるフィーチャ種類は異なる）
   - 対象 category のフィーチャが 0 件の場合も空 FeatureCollection（`{"type":"FeatureCollection","metadata":{...},"features":[]}`。`metadata` は省略不可）として ZIP に同梱する（5 ファイルを常に出力し、エビデンスの完全性を保つ）
   - GeoJSON の生成は [FR-019](#fr-019-html-ビューア機能仕様) が入力の適格性を検証して構成した現在の表示・編集状態（許可された山岳名JP/EN・rationale 編集値、担当者指定削除の判断・根拠、申請除外状態・理由、申請に戻した記録から適用した状態）を使う。localStorage を直接読まず、出力側で category や判断を再導出しない。
@@ -1674,7 +1674,7 @@ dominant で削除候補サミットが複数の場合、各 `coord_diff` LineSt
   - 担当者指定削除の孤立 Point は親ピーク・コル・線なしで正常表示する。削除カテゴリの popup に「担当者判断による削除申請」、根拠（未記入ならその旨）と元の unmatched を示す。配信データの category・判断を再導出せず、採用・取消・入力 UI は設けない。
   - 除外状態・理由（空欄なら未記入）と元の category を表示する。除外を含む表示切替（初期 ON）・検索時の必要フィルター ON・parent_add から親への移動は作業用と同様。除外/解除/理由編集・台帳一覧/入出力は提供せず、配信された除外属性を再計算しない。
   - 申請済みの候補は、元の category のまま、申請済みの印と `pending_note`（申請者を含まない）と出典（「山岳データ登録変更リスト（ジオサミットでひとこえ）」と入手の入口の URL）を示す。申請者は示さない（「全データ」でも `pending_applications` の申請者を示さない）。「申請済みを含む」表示切替（初期 ON。切り替えの対象は申請済みとして外れた候補だけ）・検索時の必要フィルター ON は作業用と同様。`pending_match=different` の候補は、申請済みの印とは別の印「申請あり（内容が違う）」を付け、`pending_note` と「同じ対象に内容の違う申請がある」ことを示す（作業用と同様。申請者は示さない）。`pending_return=true`（申請に戻した）候補は、申請済みの印を付けず、申請に戻したことを示す。申請に戻す/申請済みに戻す操作・知らせる行・「登録変更リスト」の欄は提供せず、配信された申請済みの属性を再計算しない。登録変更リスト由来の文字列は文字として表示し、HTML やコードとして実行しない（[ADR-SRS-086](decisions/ADR-SRS-086-pending-applications-input-and-state.md)）。
-  - **メタデータ表示**: 各 GeoJSON に複製された `metadata`（`summitslist_date`・`gsi_tile_latest_date`・`generated_at`・`software_version`）から、[FR-019](#fr-019-html-ビューア機能仕様) と同様に基準日等を画面表示する（UTC 付記）。あわせて `updatelist_updates` から、登録変更リストの年の表ごとの Update の日付を画面表示する（ページの日付のまま示し、UTC は付記しない。日付が読めない年の表は日付が不明であることを示す。[ADR-SRS-086](decisions/ADR-SRS-086-pending-applications-input-and-state.md)）
+  - **メタデータ表示**: 各 GeoJSON に複製された `metadata`（`summitslist_date`・`gsi_tile_latest_date`・`generated_at`・`software_version`）から、[FR-019](#fr-019-html-ビューア機能仕様) と同様に基準日等を画面表示する（UTC 付記）。あわせて `updatelist_update` から、登録変更リストの最新の Update の日付を画面表示する（日本時間として `(JST)` を付ける。空文字なら日付が不明であることを示す。`updatelist_update` を持たない前の版のデータでは、登録変更リストの記録が無いことを示す。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）
   - **帰属表示**: [UR-011](10_URD.md#ur-011) に従い、公開用テンプレートにも [FR-019](#fr-019-html-ビューア機能仕様) の「地図帰属表示」と同じ表示を備える（[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)）
   - リリース版と開発版を同時に配信でき、閲覧者がどちらかを判別できること（判別手段は URL と画面表示。詳細は HLD。`software_version` は解析ソフトウェアの版として併記する）。リリース版も開発版も、ログインを求めずに誰でも閲覧できること。版ごとに、配信のたびに変わらない URL を 1 つずつ持ち、閲覧者が同じ URL で最新の配信を開けること（[ADR-SRS-074](decisions/ADR-SRS-074-public-viewer-access-url-and-build-failure.md)）。ブランチとの対応・配信サービス・組み立て手順・URL の形・公開用データ置き場のパスは HLD
   - 詳細仕様は [6.2.7 公開用ビューア](#627-公開用ビューア閲覧専用静的ホスティング配信) を参照
@@ -1972,7 +1972,7 @@ ZIP 内のサミット一覧（申請内容反映版）XLSX・5分類 GeoJSON �
 | ファイル | `$DATA_DIR/results/merged_summit.geojson` |
 | 形式 | GeoJSON（RFC 7946） |
 | 座標参照系 | WGS84（EPSG:4326） |
-| メタデータ | トップレベルに `metadata` オブジェクトを付与。定義は [FR-009 参照](#fr-009-sotaリスト突合match_status-判定)（`summitslist_date` / `generated_at` / `gsi_tile_latest_date` / `software_version` / `attribution` / `source_url` / `license_url` / `updatelist_file` / `updatelist_updates` / `updatelist_notices`） |
+| メタデータ | トップレベルに `metadata` オブジェクトを付与。定義は [FR-009 参照](#fr-009-sotaリスト突合match_status-判定)（`summitslist_date` / `generated_at` / `gsi_tile_latest_date` / `software_version` / `attribution` / `source_url` / `license_url` / `updatelist_file` / `updatelist_update` / `updatelist_notices`） |
 | 担当者判断属性 | review_decision・review_note・application_exclusion・exclusion_note は全フィーチャ空文字。pending_return は全フィーチャ `false`。pending_applications・pending_match・pending_note はバッチが書く（申請済みの判定。[FR-009](#fr-009-sotaリスト突合match_status-判定)）。ビューアでの判断はこのバッチファイルへ書き戻さない |
 | フィーチャ構成 | [FR-009 参照](#fr-009-sotaリスト突合match_status-判定)（Point / Polygon / MultiPolygon / LineString 全フィーチャ含む） |
 | `rationale` プロパティ | new / dominant ピーク Point に ※2 フォーマット、category=delete サミット Point に ※4 フォーマット（全 review の rationale は空文字）、`is_band_change_candidate=true` の matched ピーク Point に ※5 フォーマットで付与。HTML ビューアで編集可能。フォーマット定義は [FR-009 参照](#fr-009-sotaリスト突合match_status-判定) |
@@ -2021,7 +2021,7 @@ ZIP 内のサミット一覧（申請内容反映版）XLSX・5分類 GeoJSON �
 | GeoJSON 参照方式 | 公開用データの GeoJSON 5 本をそのまま配信し表示する（配置したファイルとバイト単位で同一。読み込み機構は HLD）。公開用データが 0 本でも配信する（[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)） |
 | 版の区分 | 組み立てが版の区分（リリース版か開発版か）、ブランチの名前、commit の ID を持つ `site.json` を書いて配信し、画面はそれで版の区分を示す（キーの名前と読み方は HLD。[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)） |
 | 提供機能 | [FR-019](#fr-019-html-ビューア機能仕様) の閲覧系機能のうち編集 UI・エクスポート・localStorage・除外台帳と申請に戻した記録の管理/読込を除く全て（「全データ」popup を含む。申請済みの印・`pending_note`・出典の表示を含み、申請者は示さない）。詳細は [FR-020](#fr-020-公開用ビューア配信) 参照 |
-| メタデータ表示 | 各 GeoJSON に複製された `metadata` から SOTA サミットリスト基準日・地理院タイル更新日（いずれも UTC）・解析実行日時・解析ソフトウェアバージョンを画面表示。登録変更リストの年の表ごとの Update の日付も画面表示（[FR-020](#fr-020-公開用ビューア配信)） |
+| メタデータ表示 | 各 GeoJSON に複製された `metadata` から SOTA サミットリスト基準日・地理院タイル更新日（いずれも UTC）・解析実行日時・解析ソフトウェアバージョンを画面表示。登録変更リストの最新の Update の日付も画面表示（[FR-020](#fr-020-公開用ビューア配信)） |
 | 帰属表示 | [FR-019](#fr-019-html-ビューア機能仕様) の「地図帰属表示」のとおり（`© 国土地理院` と `解析データ: 標高タイルを加工して作成` を基図選択によらず常時表示。[UR-011](10_URD.md#ur-011)・[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)） |
 | 特徴 | 閲覧専用（編集 UI なし・エクスポートなし・localStorage 不使用）。Leaflet（CDN）・各タイルサーバー・同一サイトの GeoJSON への疎通を要する |
 
@@ -2043,7 +2043,7 @@ ZIP 内のサミット一覧（申請内容反映版）XLSX・5分類 GeoJSON �
 | `no_change.geojson` | 変更なし既存サミットおよび関連フィーチャ（申請対象外・参照用同梱） | `category="no_change"` のフィーチャ全て。[FR-021](#fr-021-申請エビデンス-zip-生成) 参照 |
 | `review.geojson` | 要確認サミットと複数登録の保留組全体（申請対象外・参照用同梱） | `category="review"` のフィーチャ全て。[FR-021](#fr-021-申請エビデンス-zip-生成) 参照 |
 
-各 GeoJSON には `metadata`（`summitslist_date` / `gsi_tile_latest_date` / `generated_at` / `software_version` / `attribution` / `source_url` / `license_url` / `updatelist_file` / `updatelist_updates`）を複製する（`updatelist_notices` は複製しない。定義は [FR-009 メタデータ付与](#fr-009-sotaリスト突合match_status-判定) を参照）。フィーチャ 0 件の空 FeatureCollection にも複製する。
+各 GeoJSON には `metadata`（`summitslist_date` / `gsi_tile_latest_date` / `generated_at` / `software_version` / `attribution` / `source_url` / `license_url` / `updatelist_file` / `updatelist_update`）を複製する（`updatelist_notices` は複製しない。定義は [FR-009 メタデータ付与](#fr-009-sotaリスト突合match_status-判定) を参照）。フィーチャ 0 件の空 FeatureCollection にも複製する。
 
 除外された候補も上記5 GeoJSON と一覧に保持する。5 GeoJSON の `pending_applications` では申請者を空文字にする（[FR-021](#fr-021-申請エビデンス-zip-生成)）。除外判断 JSON は同梱しない。今回適用した理由は公開データにも含まれる。
 

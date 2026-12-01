@@ -5,6 +5,8 @@
 | 状態 | 採用・未実装 |
 | 決定日 | 2026-10-19 |
 
+> ※ 本 ADR の Decision 9（示し方）の日付の部分と、Decision 10（記録と出典）の `updatelist_updates` の部分は、[ADR-SRS-091](ADR-SRS-091-updatelist-latest-update-date.md) で、最新の Update の日付 1 つ（`updatelist_update`。日本時間として示す）に改めた（2026-12-01）。年の表ごとに Update の日付を読み、読めない年の表を知らせる行に足す決定は変えない。
+
 ---
 
 ## Context
