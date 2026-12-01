@@ -2673,7 +2673,8 @@ function init_map(leaflet_state, mode) {
   });
   _map.on('zoomend', () => {
     const r = marker_radius(_map.getZoom());
-    for (const fl of _feature_layers) if (typeof fl.layer.setRadius === 'function' && fl.group === 'category') fl.layer.setRadius(r);
+    // 組にある点だけ（フィルターで組から外した点は、組に戻すときに apply_filters が替える。LLD 9.2.3 の init_map の 8）
+    for (const c of Object.keys(_category_groups)) _category_groups[c].eachLayer((l) => { if (typeof l.setRadius === 'function') l.setRadius(r); });
   });
   _map.on('overlayadd', (e) => {
     if (e.name === '基準点') {
@@ -2752,6 +2753,11 @@ function draw_features(features) {
       const p = f.properties;
       if (p.category !== cat) return;
       const t = p.feature_type;
+      // geometry.type が feature_type に合わないフィーチャは描かない（LLD 9.2.3 の draw_features）
+      const gt = f.geometry.type;
+      if ((t === 'peak' || t === 'key_col' || t === 'summit') && gt !== 'Point') return;
+      if ((t === 'peak_col_link' || t === 'coord_diff') && gt !== 'LineString') return;
+      if ((t === 'activation_zone' || t === 'delete_zone') && gt !== 'Polygon' && gt !== 'MultiPolygon') return;
       const dim = _ui_is_dimmed(p);
       let layer = null;
       let group = 'category';
@@ -2953,7 +2959,8 @@ async function fetch_tile(url, layer, signal) {
   if (typeof url !== 'string' || (layer !== 'contour' && layer !== 'benchmark') || Object.prototype.toString.call(signal) !== '[object AbortSignal]') {
     throw new TypeError('fetch_tile');
   }
-  try {
+  // 本文の処理を終えて返す直前にも取りやめを見る（LLD 9.2.3 の fetch_tile の 5）
+  const work = async () => {
     const res = await fetch(url, {signal, cache: 'default'});
     if (res.status === 404) return {kind: 'not_found'};
     if (res.status < 200 || res.status > 299) return {kind: 'failed'};
@@ -2973,6 +2980,10 @@ async function fetch_tile(url, layer, signal) {
       if (f.geometry !== null && f.geometry !== undefined && typeof f.geometry !== 'object') return {kind: 'failed'};
     }
     return {kind: 'value', value: v};
+  };
+  try {
+    const r = await work();
+    return signal.aborted ? {kind: 'cancelled'} : r;
   } catch (e) {
     return signal.aborted ? {kind: 'cancelled'} : {kind: 'failed'};
   }
@@ -3060,7 +3071,7 @@ function _run_search() {
     const p = _all_features[i].properties;
     const item = _ui_el('div', {'class': 'suggest-item', 'role': 'option', 'data-index': String(i)});
     const name = [p.summit_name_jp, p.summit_name].filter((x) => typeof x === 'string' && x !== '').join(' / ');
-    const elev = p.feature_type === 'peak' ? p.peak_elev : p.sota_alt_m;
+    const elev = p.feature_type === 'peak' ? p.peak_elev : p.feature_type === 'summit' ? p.sota_alt_m : null;
     item.append(_ui_el('span', {class: 'suggest-code'}, typeof p.summit_code === 'string' ? p.summit_code : ''),
       _ui_el('span', {class: 'suggest-name'}, name),
       _ui_el('span', {class: 'suggest-elev'}, elev === undefined || elev === null ? '' : elev + 'm'));
@@ -3515,9 +3526,8 @@ function _ui_popup_edits(box, feature, index) {
   const lat = feature.geometry.coordinates[1];
   const new_peak = p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant');
   const existing = (p.feature_type === 'peak' && p.category === 'band_change') || _is_normal_delete_point(p);
-  const name_rec = new_peak
-    ? _record.names.find((n) => n.target === 'new' && n.lon === lon && n.lat === lat)
-    : existing ? _record.names.find((n) => n.target === 'existing' && n.summit_code === p.summit_code && n.action === p.category) : undefined;
+  const name_probe = new_peak ? {target: 'new', lon, lat} : existing ? {target: 'existing', summit_code: p.summit_code, action: p.category} : null;
+  const name_rec = name_probe === null ? undefined : _record.names.find((n) => _same_name_target(n, name_probe));
   const field_row = (label, field, value, multiline, base_op) => {
     const row = _ui_el('div', {class: 'popup-row popup-edit-row'});
     row.appendChild(_ui_el('span', {class: 'popup-label'}, label));
@@ -3784,7 +3794,7 @@ function _render_work_panel() {
     up.appendChild(document.createTextNode(ut.note !== null ? ut.note : ut.update));
     ul_sec.appendChild(up);
     const src = _ui_el('div', {class: 'wp-source'}, '出典: ');
-    src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, 'https://little-ctc.com/sota_hp/'));
+    src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, '山岳データ登録変更リスト（ジオサミットでひとこえ）'));
     ul_sec.appendChild(src);
     const notices = Array.isArray(md.updatelist_notices) ? md.updatelist_notices : [];
     if (notices.length === 0) {
@@ -3798,7 +3808,9 @@ function _render_work_panel() {
         const tr = _ui_el('tr');
         for (const k of ['kind', 'reason', 'year', 'row', 'action', 'target', 'applicant', 'applied_on', 'value']) {
           const v = n !== null && typeof n === 'object' ? n[k] : undefined;
-          tr.appendChild(_ui_el('td', null, v === null || v === undefined ? '' : String(v)));
+          const kind_names = {unreadable_row: '読めない行', unknown_id: 'SOTA サミットリストに無い ID の行', ambiguous_region: '地域コードが複数のアソシエーションに重なる行', unmatched_add: '当たらなかった追加の申請', unreadable_update: 'Update の日付が読めない年の表'};
+          const text = v === null || v === undefined ? '' : (k === 'kind' && Object.prototype.hasOwnProperty.call(kind_names, v) ? kind_names[v] : String(v));
+          tr.appendChild(_ui_el('td', null, text));
         }
         table.appendChild(tr);
       }
