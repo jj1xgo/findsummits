@@ -5688,7 +5688,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 9.1.3 関数の細部
 
-群ごとに `#####` の見出し（群の名前。HLD 3.7.3 の表の太字の名前のまま。「起動」「3.9 と同じ決まり」。HLD 3.8.3 の公開用の関数は「公開用」）を立て、その下に関数ごとの `######` の見出し（関数の名前だけ。2.1 と同じ名前の `mesh_to_latlon`・`latlon_to_tile` は `（JavaScript）` を添える。[5.1.3](#513-関数の細部)の `read_mesh_arg（bash）` と同じく、同じ決まりを別の言語で実装したものを言語の名前で見分けるため）を立てる。群の並びは HLD 3.7.3 の表の順で、その後に「公開用」を置く（「起動」、「編集の記録と現在の状態」、「保存と引き継ぎ」、「除外判断ファイル」、「出力」、「地図の描画」、「3.9 と同じ決まり」、「画面」、「公開用」の順）。止まり方は [1.2](#12-lld-の規約)の JavaScript の規約のとおり。
+群ごとに `#####` の見出し（群の名前。HLD 3.7.3 の表の太字の名前のまま。「起動」「3.9 と同じ決まり」。HLD 3.8.3 の公開用の関数は「公開用」）を立て、その下に関数ごとの `######` の見出し（関数の名前だけ。2.1 と同じ名前の `mesh_to_latlon`・`latlon_to_tile` は `（JavaScript）` を添える。[5.1.3](#513-関数の細部)の `read_mesh_arg（bash）` と同じく、同じ決まりを別の言語で実装したものを言語の名前で見分けるため）を立てる。群の並びは HLD 3.7.3 の表の順で、その後に「公開用」を置く（「起動」、「編集の記録と現在の状態」、「保存と引き継ぎ」、「除外判断ファイル」、「出力」、「地図の描画」、「3.9 と同じ決まり」、「画面」、「公開用」の順）。止まり方は [1.2](#12-lld-の規約)の JavaScript の規約のとおり。この節の止まり方の「オブジェクトでない（`null` を含む）」は、`null` か、`typeof` が `'object'` でない値を指し、配列はオブジェクトとして通す。配列も外す所は「オブジェクトでない（`null` と配列を含む）」と書き分ける（書き分けの無い所で配列を外さない）。
 
 ##### 起動
 
@@ -5823,7 +5823,7 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 | `delete` | 通常の削除のサミットの点 | `{target: 'existing', lon: null, lat: null, summit_code: サミットの点の summit_code, action: 'delete'}` | `match_status`（サミットの点）、`summit_lon`・`summit_lat`（サミットの点の座標）、`sota_alt_m`（サミットの点）、`parent_summit_code`（親のピークの点の `match_status` が `'matched'` ならその `summit_code`、ほかは null）、`parent_lon`・`parent_lat`（親の座標）、`parent_elev`（親の `peak_elev`）、`parent_prominence`（親の `prominence`） |
 
 - 「AZ の中のサミットの点」は、`feature_type === 'summit'`・`match_status === 'matched'` で、`summit_code` がピークの点と等しい点（[HLD 4.12.2](30_HLD.md#4122-処理の流れ)の 2「行ごとに、関わるフィーチャを結ぶ」の結び方。[DEC110](30_HLD.md#4124-設計判断)「列の値は行を生む点と鍵で結んだフィーチャから取る」）。「親のピークの点」は、`feature_type === 'peak'` で、`summit_code` がサミットの点の `dominant_peak_code` と等しい点。
-- 空文字のコードは結ばない。`child_delete_codes` の子と「親のピークの点」は、比べるコード（ピークの点の `summit_code`、サミットの点の `dominant_peak_code`）が空文字なら、無いものとする（子は空の配列、親は 0 個）。線の数の確かめ（下の「行に集約するフィーチャと線の数」）と、除外を当てるときの `add` の子の選び方も同じで、`dominant_peak_code` が空文字の削除の候補は、線を拾わず（線は 0 本。組の点が 1 つ以上あるので数が違い、線の数の不一致の誤りになる）、どの `add` の子にもしない。理由は、SRS [FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定) では `dominant_peak_code` の空文字は親が `ambiguous`（親のコードが無い）ことを表し、`ambiguous` のピークの `summit_code` も空文字なので、空文字どうしの一致は親子を表さないため（正しいバッチでは、その削除の候補は `category=review` で、通常の削除にならない）。
+- 空文字のコードは結ばない。`child_delete_codes` の子と「親のピークの点」は、比べるコード（ピークの点の `summit_code`、サミットの点の `dominant_peak_code`）が空文字か文字列でないなら、無いものとする（子は空の配列、親は 0 個。比べるコードは `typeof <値> === 'string' && <値> !== ''` のときだけ使う。出力の群の「結ぶ鍵」と同じ）。線の数の確かめ（下の「行に集約するフィーチャと線の数」）と、除外を当てるときの `add` の子の選び方も同じで、`dominant_peak_code` が空文字の削除の候補は、線を拾わず（線は 0 本。組の点が 1 つ以上あるので数が違い、線の数の不一致の誤りになる）、どの `add` の子にもしない。理由は、SRS [FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定) では `dominant_peak_code` の空文字は親が `ambiguous`（親のコードが無い）ことを表し、`ambiguous` のピークの `summit_code` も空文字なので、空文字どうしの一致は親子を表さないため（正しいバッチでは、その削除の候補は `category=review` で、通常の削除にならない）。
 - ピークの点の `summit_code` が空文字のときも、そのコードで結ぶものは無いとする。`add` と `band_change` の `members` は行を生む点だけにし、`band_change` の AZ の中のサミットの点は 0 個とする（相手から取る項目は null）。正しいバッチでは起きないので、壊れたバッチで結果が割れないための決めである。
 - 相手がちょうど 1 つでなければ（0 個か 2 個以上）、相手から取る項目（`band_change` は `summit_lon`・`summit_lat`・`sota_alt_m`、`delete` は `parent_` で始まる 5 つ）をすべて null にする。理由は、正しいバッチでは起きないため。変更の候補と AZ の中のサミットの点の結び付きの失敗は、エクスポートの側が [DEC114](30_HLD.md#4124-設計判断)「結び付かない行があればエクスポートを止める」で止める。null の入った条件で除外した記録は、判断ファイルに書いて読み直すときの型の検査（数でなければ拒む）に外れるが、壊れたバッチでだけ起きることなので、ここでは止めない。
 - プロパティから取る項目は、そのキーが `properties` に無ければ null にする（`Object.prototype.hasOwnProperty.call` で見る。値が `undefined` のときも null にする。`JSON.stringify` で落ちるキーを作らないため）。値は写すだけで型を確かめない（バッチの値の型は CMP5 が決める。`prominence` の null はバッチの値のまま）。
@@ -5831,7 +5831,7 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 **行に集約するフィーチャと線の数**: 候補ごとの `members`（行に集約するフィーチャの位置を昇順に並べた配列。重なりを入れない。行を生む点を含む）は次のとおり。
 
 - `add`: `category === 'add'` で、`summit_code` がピークの点と等しいフィーチャ（`feature_type` を問わない。SRS [FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定) の割り当てでは、ピークの点・`key_col`・`activation_zone`・`delete_zone`・`peak_col_link`）。
-- `band_change`: `category === 'band_change'` で、`summit_code` がピークの点と等しいフィーチャ（ピークの点・`key_col`・`activation_zone`・`delete_zone`・`peak_col_link` に加えて、AZ の中のサミットの点と、それへの `coord_diff`）。並びで隣り合うフィーチャや一部の種類だけで選ばない（`delete_zone` などは離れて置かれうる）。
+- `band_change`: `category === 'band_change'` で、`summit_code` がピークの点と等しいフィーチャ（当たるのは、ピークの点・`key_col`・`activation_zone`・`delete_zone`・`peak_col_link`、AZ の中のサミットの点、それへの `coord_diff` など。括弧は当たるものの例で、選ぶ条件は `category` とコードだけ。`category` が `band_change` でない点は、AZ の中のサミットの点でも入れない）。並びで隣り合うフィーチャや一部の種類だけで選ばない（`delete_zone` などは離れて置かれうる）。
 - `delete`: サミットの点と、それに結んだ `coord_diff`（下）。変更の親から削除の候補への線は `category=delete` なので、変更の候補の `members` に入らない（SRS [FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定) の割り当てルールで、削除の線の `category` は親によらず `delete`）。
 
 通常の削除の線の結び方（DEC135）: 通常の削除のサミットの点を、`dominant_peak_code` と座標の組（3 つの値が `===` で等しいもの）で組に分ける。組ごとに、`feature_type === 'coord_diff'`・`category === 'delete'` で、`summit_code` が組の `dominant_peak_code` と等しく、線の終点が組の座標と等しいフィーチャを拾う（`dominant_peak_code` が空文字の組は何も拾わない）。組の点と拾った線を、それぞれ状態の並びの順に並べ、数が等しければ同じ順位どうしを結ぶ（1 つの点と 1 本の線の組もこの規則で結ぶ。同じ親と同じ座標の削除の候補が 2 つあるとき、終点だけで線を拾うと両方の線が両方に付くので、順位で 1 対 1 に結ぶ。コードの順に並べ替えてから結ばない）。数が違えば、その組の点には線を結ばず（`members` は点だけ）、`{kind: 'coord_diff_count_mismatch', parent_summit_code: string, summit_codes: Array<string>, summit_count: number, line_count: number}` を `errors` に 1 つ入れる。`parent_summit_code` は組の `dominant_peak_code`、`summit_codes` は組の点の `summit_code` を並びの順に、`summit_count` は組の点の数、`line_count` は拾った線の数（[HLD 4.19.3](30_HLD.md#4193-異常系)の「親と削除候補のコードを示す」）。`errors` の並びは、組の最初の点の並びの順。
@@ -5894,7 +5894,7 @@ HLD 4.19.2 の導き方の 5 である（[DEC191](30_HLD.md#4194-設計判断)�
 
 **親が申請済みの削除**: 当てた後に、状態のフィーチャを並びの順に見て、次の親ごとに、子を並びの順に `ParentPendingDelete` にして入れる（並びは親の順、同じ親の中は子の順）。
 
-- 親: `feature_type === 'peak'`・`category === 'add'`・`summit_code !== ''`・`pending_match === 'same'`・`pending_return === false`・`application_exclusion === ''` の点。
+- 親: `feature_type === 'peak'`・`category === 'add'`・`summit_code` が空でない文字列（`typeof <値> === 'string' && <値> !== ''`）・`pending_match === 'same'`・`pending_return === false`・`application_exclusion === ''` の点。
 - 子: 通常の削除のサミットの点で、`dominant_peak_code` が親の `summit_code` と等しく、`application_exclusion === ''` で、申請済みとして外れていない点。外れているのは `pending_match === 'same'` かつ `pending_return === false` の点で、これは子に入れない（`pending_match` が `'same'` でない点と、`pending_return` が `true` の点〈申請に戻された点〉は入れる）。
 - 親が除外されているときは、4 で子に `parent_add` が付いており、親の `application_exclusion` も空でないので入らない（HLD のとおり）。親の `summit_code` が空文字のときは親にしない（`apply_exclusions` の「空文字のコードは結ばない」と同じ理由）。
 
@@ -6364,7 +6364,7 @@ HLD 4.19.2 の「標高タイルの復号」の、シグネチャと IHDR の確
    - 最初のチャンクの種類が `IHDR` でないか、2 つ目以降に `IHDR` があれば `{ok: false, reason: 'bad_ihdr'}`。
    - `IHDR` は、長さが 13 で、幅（中身の位置 0 の 4 バイト）と高さ（位置 4 の 4 バイト）がどちらも 256、ビット深度（位置 8）が 8、カラータイプ（位置 9）が 2、圧縮の方式（位置 10）・フィルタの方式（位置 11）・インターレース（位置 12）がどれも 0 でなければ `{ok: false, reason: 'bad_ihdr'}`。
    - `IDAT` は中身を順に控える。
-   - `IEND` で読むのをやめる（`IEND` の後のバイトは見ない。`IEND` の長さは見ない）。
+   - `IEND` で読むのをやめる（`IEND` の後のバイトは見ない。`IEND` の長さが 0 かは見ない。上の最初の箇条の長さの確かめは、`IEND` にも当てる）。
    - ほかの種類（補助のチャンク、`PLTE`、小文字の `idat` など）は読み飛ばす（HLD の「補助のチャンクは読まない」）。
 4. `IEND` に当たらずに終わりまで読んだら（位置がちょうど `bytes.length` になったら）、`IHDR` が無ければ `{ok: false, reason: 'bad_ihdr'}`（シグネチャだけのとき）、あれば `{ok: false, reason: 'no_iend'}`。
 5. `IEND` に当たって `IDAT` が 1 つも無ければ `{ok: false, reason: 'no_idat'}`。
