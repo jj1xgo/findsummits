@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-04-30 |
-| 最終更新日 | 2026-11-23 |
+| 最終更新日 | 2026-12-01 |
 | ステータス | 確定 |
 | 参照 URD | [`10_URD.md`](10_URD.md) |
 
@@ -1388,7 +1388,10 @@ dominant で削除候補サミットが複数の場合、各 `coord_diff` LineSt
   - **補助参照レイヤー**（いずれもレイヤーコントロールから ON/OFF・デフォルト OFF）:
     - **1次メッシュグリッド**: 日本国土の1次メッシュ境界を表示する（一定ズーム以上でメッシュコードのラベルを表示）。解析単位の確認用
     - **基準点レイヤー**: 国土地理院の基準点（電子基準点・一等／二等／三等三角点）を表示する。種別ごとに配色し、点名・基準点種別・基準点コードを popup 表示する。データは地理院基準点タイルをブラウザから実行時取得する（出典・利用形態は [SOURCES.md](../ref/SOURCES.md) 参照。採用経緯: [ADR-SRS-034](decisions/ADR-SRS-034-viewer-reference-layers.md)）
-  - 地図帰属表示: peak/key_col/activation_zone/delete_zone 等のフィーチャは地理院標高タイルを解析して作ったものであるため（[ADR-SRS-083](decisions/ADR-SRS-083-srs-fr-019-second-review-zone-points-and-attribution-wording.md)）、**基図の選択に関わらず** `© 国土地理院`（リンク先: `https://maps.gsi.go.jp/`）を常時表示する。等高線レイヤー ON/OFF 状態によらず同 attribution を維持する。OSM 選択時は加えて `© OpenStreetMap contributors`、OpenTopoMap 選択時は `© OpenTopoMap contributors` を表示する。基準点レイヤー ON 時は基準点データの出典として `国土地理院` を併記する（地理院由来のため提供元は上記 `© 国土地理院` と同一）。地理院タイルデータを加工して作成した旨を明示する（[UR-011](10_URD.md#ur-011)）
+  - 地図帰属表示: peak/key_col/activation_zone/delete_zone 等のフィーチャは地理院標高タイルを解析して作ったものであるため（[ADR-SRS-083](decisions/ADR-SRS-083-srs-fr-019-second-review-zone-points-and-attribution-wording.md)）、**基図の選択に関わらず**次の 2 項目を常時表示する（[UR-011](10_URD.md#ur-011)・[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)）。等高線レイヤー ON/OFF 状態によらず同じ表示を維持する。
+    - `© 国土地理院`（リンク先: `https://maps.gsi.go.jp/development/ichiran.html`）
+    - `解析データ: 標高タイルを加工して作成`
+    - 国土地理院標準地図・国土地理院淡色地図を基図に選んでいるときも、基図の側の出典は足さない（上の `© 国土地理院` と重なるため）。OSM 選択時は加えて `© OpenStreetMap contributors`、OpenTopoMap 選択時は `© OpenTopoMap contributors` を表示する。基準点レイヤー ON 時は基準点データの出典として `国土地理院` を併記する（地理院由来のため提供元は上記 `© 国土地理院` と同一）
   - **ピーク popup の情報表示**: ピークの popup には標高・プロミネンスに加え、プロミネンスの根拠となる **Keyコル標高（`col_elev`）** を表示する。key_col Point が GeoJSON に含まれない場合（陸地最高峰・島嶼部最高峰は `col_lat/col_lon=0.0` sentinel のため key_col feature が除外される）は「海面（0m）」と表示する（Key コルが海面で確定しており、申請書の根拠 [FR-009](#fr-009-sotaリスト突合match_status-判定) の ※2 の「コル標高：0.00m」（`merged_peak.csv` の小数 2 桁）と同じコル標高を指す。[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)）。陸地最高峰と島嶼部最高峰はビューア上で区別しない（`is_island` プロパティは使用しない）。どちらも `col_lat`/`col_lon`=0.0 sentinel で統一されておりビューアが区別できる内部属性を持たないため、「海面（0m）」を統一ラベルとして使用する
   - **Keyコル（key_col）popup の表示**: Keyコルのマーカー popup には、Keyコル標高・対応するピークのコード（new / dominant の場合は仮コード）・緯度経度を表示する。ambiguous 親ではコードに代えて「要確認ピーク」と親座標・組の登録一覧を表示する
   - **ピーク↔Keyコル相互ジャンプ**: ピーク popup に「Keyコルへ移動」ボタン（対応する Keyコルの点がある場合のみ。Key コルが海面で確定したピークには出さない。[ADR-SRS-082](decisions/ADR-SRS-082-srs-fr-019-viewer-colors-key-col-jump-and-wording-review.md)）、Keyコル popup に「ピークへ移動」ボタンを設け、押下で対応するフィーチャへ地図移動して popup を開く
@@ -1672,7 +1675,7 @@ dominant で削除候補サミットが複数の場合、各 `coord_diff` LineSt
   - 除外状態・理由（空欄なら未記入）と元の category を表示する。除外を含む表示切替（初期 ON）・検索時の必要フィルター ON・parent_add から親への移動は作業用と同様。除外/解除/理由編集・台帳一覧/入出力は提供せず、配信された除外属性を再計算しない。
   - 申請済みの候補は、元の category のまま、申請済みの印と `pending_note`（申請者を含まない）と出典（「山岳データ登録変更リスト（ジオサミットでひとこえ）」と入手の入口の URL）を示す。申請者は示さない（「全データ」でも `pending_applications` の申請者を示さない）。「申請済みを含む」表示切替（初期 ON。切り替えの対象は申請済みとして外れた候補だけ）・検索時の必要フィルター ON は作業用と同様。`pending_match=different` の候補は、申請済みの印とは別の印「申請あり（内容が違う）」を付け、`pending_note` と「同じ対象に内容の違う申請がある」ことを示す（作業用と同様。申請者は示さない）。`pending_return=true`（申請に戻した）候補は、申請済みの印を付けず、申請に戻したことを示す。申請に戻す/申請済みに戻す操作・知らせる行・「登録変更リスト」の欄は提供せず、配信された申請済みの属性を再計算しない。登録変更リスト由来の文字列は文字として表示し、HTML やコードとして実行しない（[ADR-SRS-086](decisions/ADR-SRS-086-pending-applications-input-and-state.md)）。
   - **メタデータ表示**: 各 GeoJSON に複製された `metadata`（`summitslist_date`・`gsi_tile_latest_date`・`generated_at`・`software_version`）から、[FR-019](#fr-019-html-ビューア機能仕様) と同様に基準日等を画面表示する（UTC 付記）。あわせて `updatelist_updates` から、登録変更リストの年の表ごとの Update の日付を画面表示する（ページの日付のまま示し、UTC は付記しない。日付が読めない年の表は日付が不明であることを示す。[ADR-SRS-086](decisions/ADR-SRS-086-pending-applications-input-and-state.md)）
-  - **帰属表示**: [UR-011](10_URD.md#ur-011) に従い、公開用テンプレートにも [FR-019](#fr-019-html-ビューア機能仕様) と同等の地図帰属表示（`© 国土地理院` 常時表示＋OSM/OpenTopoMap 各選択時の attribution 併記＋「加工して作成」の旨の明示）を備える。詳細は [6.2.7](#627-公開用ビューア閲覧専用静的ホスティング配信) 参照
+  - **帰属表示**: [UR-011](10_URD.md#ur-011) に従い、公開用テンプレートにも [FR-019](#fr-019-html-ビューア機能仕様) の「地図帰属表示」と同じ表示を備える（[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)）
   - リリース版と開発版を同時に配信でき、閲覧者がどちらかを判別できること（判別手段は URL と画面表示。詳細は HLD。`software_version` は解析ソフトウェアの版として併記する）。リリース版も開発版も、ログインを求めずに誰でも閲覧できること。版ごとに、配信のたびに変わらない URL を 1 つずつ持ち、閲覧者が同じ URL で最新の配信を開けること（[ADR-SRS-074](decisions/ADR-SRS-074-public-viewer-access-url-and-build-failure.md)）。ブランチとの対応・配信サービス・組み立て手順・URL の形・公開用データ置き場のパスは HLD
   - 詳細仕様は [6.2.7 公開用ビューア](#627-公開用ビューア閲覧専用静的ホスティング配信) を参照
   - **異常系**: 公開用データの一部が取得できない、または読み取りエラーの場合も残りを表示し、欠落を利用者が判別できること（[FR-021](#fr-021-申請エビデンス-zip-生成) が出力する空 FeatureCollection は正常入力であり欠落ではない）。5 本の `metadata.generated_at` が一致しない場合は、異なる解析結果の混在として利用者に提示すること（同一解析の異なる編集状態の混在は本比較では検出しない。同一 ZIP の 5 本を一組で配置する責務は [7.2.7](#727-公開用データ申請エビデンス-geojson)）。全 5 本が取得できない場合の画面、不一致時にどの本の `metadata` を表示するかは HLD に委ねる。ホスティングの障害は外部境界（[§3.4](#34-外部システム依存関係環境)）。背景タイル・地理院標高タイル・基準点タイル・ライブラリ（CDN 経由: [§3.4](#34-外部システム依存関係環境)）の実行時取得も失敗しうる外部境界であり、取得失敗時も公開用ビューア全体は停止せず、該当機能が利用できないことを利用者が判別できること（[FR-019](#fr-019-html-ビューア機能仕様) と同じ。機能別の詳細挙動は HLD に委ねる。[ADR-SRS-084](decisions/ADR-SRS-084-srs-fr-011-021-020-review-blank-region-warning-and-public-viewer-fetch-failure.md)）。配信する物の組み立てが止まった場合は、止まった版を配信せず、前に配信していた版があればそれを配信し続け、無ければ何も配信しないこと（組み立ての手順と止める条件は HLD。[ADR-SRS-074](decisions/ADR-SRS-074-public-viewer-access-url-and-build-failure.md)）
@@ -1990,7 +1993,7 @@ ZIP 内のサミット一覧（申請内容反映版）XLSX・5分類 GeoJSON �
 | 背景タイル | 国土地理院標準地図・国土地理院淡色地図・OSM・OpenTopoMap（切り替え可能。既定: 国土地理院標準地図） |
 | GeoJSON 参照方式 | 同一ディレクトリのデータファイル（`merged_viewer_data.js`）を読み込む（内部形式・読み込み機構は HLD） |
 | 動作環境 | `file://` で直接開くだけで動作（HTTP サーバ不要。HTML とデータファイルは同一ディレクトリに置く） |
-| 帰属表示 | `© 国土地理院`（リンク先: `https://maps.gsi.go.jp/`）を基図選択によらず常時表示。OSM 選択時は `© OpenStreetMap contributors`、OpenTopoMap 選択時は `© OpenTopoMap contributors` を併記。地理院タイルデータを加工して作成した旨を明示する（[UR-011](10_URD.md#ur-011)。詳細は [FR-019](#fr-019-html-ビューア機能仕様) 参照） |
+| 帰属表示 | [FR-019](#fr-019-html-ビューア機能仕様) の「地図帰属表示」のとおり（`© 国土地理院` と `解析データ: 標高タイルを加工して作成` を基図選択によらず常時表示。[UR-011](10_URD.md#ur-011)・[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)） |
 
 #### 6.2.6 サミット一覧（突合後）
 
@@ -2019,7 +2022,7 @@ ZIP 内のサミット一覧（申請内容反映版）XLSX・5分類 GeoJSON �
 | 版の区分 | 組み立てが版の区分（リリース版か開発版か）、ブランチの名前、commit の ID を持つ `site.json` を書いて配信し、画面はそれで版の区分を示す（キーの名前と読み方は HLD。[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)） |
 | 提供機能 | [FR-019](#fr-019-html-ビューア機能仕様) の閲覧系機能のうち編集 UI・エクスポート・localStorage・除外台帳と申請に戻した記録の管理/読込を除く全て（「全データ」popup を含む。申請済みの印・`pending_note`・出典の表示を含み、申請者は示さない）。詳細は [FR-020](#fr-020-公開用ビューア配信) 参照 |
 | メタデータ表示 | 各 GeoJSON に複製された `metadata` から SOTA サミットリスト基準日・地理院タイル更新日（いずれも UTC）・解析実行日時・解析ソフトウェアバージョンを画面表示。登録変更リストの年の表ごとの Update の日付も画面表示（[FR-020](#fr-020-公開用ビューア配信)） |
-| 帰属表示 | `© 国土地理院`（リンク先: `https://maps.gsi.go.jp/`）を基図選択によらず常時表示。OSM 選択時は `© OpenStreetMap contributors`、OpenTopoMap 選択時は `© OpenTopoMap contributors` を併記。「加工して作成」の旨を明示する（[UR-011](10_URD.md#ur-011)） |
+| 帰属表示 | [FR-019](#fr-019-html-ビューア機能仕様) の「地図帰属表示」のとおり（`© 国土地理院` と `解析データ: 標高タイルを加工して作成` を基図選択によらず常時表示。[UR-011](10_URD.md#ur-011)・[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)） |
 | 特徴 | 閲覧専用（編集 UI なし・エクスポートなし・localStorage 不使用）。Leaflet（CDN）・各タイルサーバー・同一サイトの GeoJSON への疎通を要する |
 
 #### 6.2.8 申請エビデンス ZIP（パッケージング仕様）

@@ -4,6 +4,8 @@
 | 決定日 | 2026-06-02 |
 
 > ※ 本 ADR の dem1a の扱い（Decision の「dem1a…は…現時点では採用しない。HLD で改めて評価する」と Consequences の「dem1a（z=17）の採用可否は HLD フェーズで再評価する」）は、[ADR-SRS-067](ADR-SRS-067-contour-uses-dem1a-at-high-zoom.md) で評価し、ズーム 17 以上で使うと改めた（2026-10-05）。ズームごとのタイルの選び方、描画パラメータの最終値は [HLD 4.19](../30_HLD.md#419-fr-019-html-ビューア機能仕様) の DEC143 で定めた。
+>
+> ※ 本 ADR の Decision の「帰属表示」のリンク先 `https://maps.gsi.go.jp/` は、[ADR-SRS-090](ADR-SRS-090-viewer-attribution-two-items.md) で一覧ページ `https://maps.gsi.go.jp/development/ichiran.html` に改めた（2026-12-01）。
 
 ## Context
 
