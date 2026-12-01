@@ -9,7 +9,7 @@
 
 ---
 
-**読み方**: この文書は詳細設計書（LLD）である。概要設計書（HLD）が決めたプログラムと関数の名前、受け取るもの、返すものの上に、関数ごとの細部（型、内部のデータの持ち方、メッセージの文面、ファイルへの割り付け）を足す（書き分けは[文書管理ルール](CLAUDE.md#hld-と-lld-の書き分け)）。LLD の次は実装フェーズ（COD）と単体テスト（UT）で、LLD の字句と上位の文書だけで、コードと単体テストのコードを書ける細かさにすることを目標にする（2026-10-18 に jj1xgo が決めた）。コードを書く側は、LLD に加えて、ユーザー要件定義書（URD）、ソフトウェア要件仕様書（SRS）、HLD と、関連する文書を読める前提にする。上位の文書に決まっていることは写さずにリンクで指し、どの文書にも決まっていないことをこの文書で決め切る。章立てとモジュールの単位は、アーキテクチャ決定記録（ADR）の [ADR-LLD-001](decisions/ADR-LLD-001-lld-format-module-granularity-and-t2-timing.md) による。モジュールの節は、2.1 共通部品と 3.1 `preprocess_boundaries`（行政区域前処理）と 4.1 `fetch_tiles`（タイル取得）と 5.1 `run_pipeline`（パイプライン制御）と 5.2 `resolve_config`（設定解決）と 6.1 `analyze_terrain_launch`（地形解析エンジンの起動）と 6.2 `analyze_terrain_target`（地形解析エンジンの対象）と 6.3 `analyze_terrain_window`（地形解析エンジンの窓と省略）と 6.4 `analyze_terrain_grid`（地形解析エンジンのタイルとグリッド）と 6.5 `analyze_terrain_image`（地形解析エンジンの標高地形図）と 6.6 `analyze_terrain_scan`（地形解析エンジンの走査）と 6.7 `analyze_terrain_csv`（地形解析エンジンの CSV と早期終了）と 6.8 `analyze_terrain_zone`（地形解析エンジンのゾーン）と 6.9 `analyze_terrain_record`（地形解析エンジンの出力の記録）と 6.10 `analyze_terrain_convert`（地形解析エンジンの変換）と 6.11 `analyze_terrain_stage`（地形解析エンジンの段の進行）と 6.12 `analyze_terrain_common`（地形解析エンジンの共通部品）と 7.1 `cmp5_common`（統合・突合のコンポーネント内の共通部品）と 7.2 `merge_peaks`（ピーク候補の統合）と 7.3 `merge_zones`（ゾーンの統合）と 7.4 `check_cols`（コル充足判定）と 7.5 `match_summits`（SOTA リストとの突合）と 8.1 `generate_viewer`（HTML ビューア生成）と 9.1 `index_calc`（`index.html` の計算。「起動」と「編集の記録と現在の状態」〈7 つの関数すべて〉と「保存と引き継ぎ」〈計算の 7 つすべて〉と「除外判断ファイル」〈計算の 4 つすべて〉と「出力」〈計算の 10 すべて〉と「地図の描画」〈計算の 19 すべて〉と「3.9 と同じ決まり」と「画面」〈計算の 2 つすべて〉と「公開用」〈計算の 5 つすべて〉の群。HLD 3.7.3・3.8.3 の計算の関数のすべて）と 9.2 `index_screen`（`index.html` の画面。HLD 3.7.3・3.8.3 の画面の関数のすべて。「起動」の 4 つと「保存と引き継ぎ」の 5 つと「除外判断ファイル」の 2 つと「出力」の 1 つと「地図の描画」の 6 つと「画面」の 8 つと「公開用」の 2 つの群）と 10.1 `build_public_site`（公開用ビューアの配信の組み立て）の 26 で、ほかに 1 章と 2.2〜2.6（2.6 はブラウザを動かすテストの層）を置く。UT 候補を単体テスト仕様書へ移したモジュールは、UT 候補の小節から `50_UT.md` を指す。
+**読み方**: この文書は詳細設計書（LLD）である。概要設計書（HLD）が決めたプログラムと関数の名前、受け取るもの、返すものの上に、関数ごとの細部（型、内部のデータの持ち方、メッセージの文面、ファイルへの割り付け）を足す（書き分けは[文書管理ルール](CLAUDE.md#hld-と-lld-の書き分け)）。LLD の次は実装フェーズ（COD）と単体テスト（UT）で、LLD の字句と上位の文書だけで、コードと単体テストのコードを書ける細かさにすることを目標にする（2026-10-18 に jj1xgo が決めた）。コードを書く側は、LLD に加えて、ユーザー要件定義書（URD）、ソフトウェア要件仕様書（SRS）、HLD と、関連する文書を読める前提にする。上位の文書に決まっていることは写さずにリンクで指し、どの文書にも決まっていないことをこの文書で決め切る。章立てとモジュールの単位は、アーキテクチャ決定記録（ADR）の [ADR-LLD-001](decisions/ADR-LLD-001-lld-format-module-granularity-and-t2-timing.md) による。モジュールの節は、2.1 共通部品と 3.1 `preprocess_boundaries`（行政区域前処理）と 4.1 `fetch_tiles`（タイル取得）と 5.1 `run_pipeline`（パイプライン制御）と 5.2 `resolve_config`（設定解決）と 6.1 `analyze_terrain_launch`（地形解析エンジンの起動）と 6.2 `analyze_terrain_target`（地形解析エンジンの対象）と 6.3 `analyze_terrain_window`（地形解析エンジンの窓と省略）と 6.4 `analyze_terrain_grid`（地形解析エンジンのタイルとグリッド）と 6.5 `analyze_terrain_image`（地形解析エンジンの標高地形図）と 6.6 `analyze_terrain_scan`（地形解析エンジンの走査）と 6.7 `analyze_terrain_csv`（地形解析エンジンの CSV と早期終了）と 6.8 `analyze_terrain_zone`（地形解析エンジンのゾーン）と 6.9 `analyze_terrain_record`（地形解析エンジンの出力の記録）と 6.10 `analyze_terrain_convert`（地形解析エンジンの変換）と 6.11 `analyze_terrain_stage`（地形解析エンジンの段の進行）と 6.12 `analyze_terrain_common`（地形解析エンジンの共通部品）と 7.1 `cmp5_common`（統合・突合のコンポーネント内の共通部品）と 7.2 `merge_peaks`（ピーク候補の統合）と 7.3 `merge_zones`（ゾーンの統合）と 7.4 `check_cols`（コル充足判定）と 7.5 `match_summits`（SOTA リストとの突合）と 8.1 `generate_viewer`（HTML ビューア生成）と 9.1 `index_calc`（`index.html` の計算。「起動」と「編集の記録と現在の状態」〈7 つの関数すべて〉と「保存と引き継ぎ」〈計算の 7 つすべて〉と「除外判断ファイル」〈計算の 4 つすべて〉と「出力」〈計算の 10 すべて〉と「地図の描画」〈計算の 20 すべて〉と「3.9 と同じ決まり」と「画面」〈計算の 2 つすべて〉と「公開用」〈計算の 5 つすべて〉の群。HLD 3.7.3・3.8.3 の計算の関数のすべて）と 9.2 `index_screen`（`index.html` の画面。HLD 3.7.3・3.8.3 の画面の関数のすべて。「起動」の 4 つと「保存と引き継ぎ」の 5 つと「除外判断ファイル」の 2 つと「出力」の 1 つと「地図の描画」の 6 つと「画面」の 8 つと「公開用」の 2 つの群）と 10.1 `build_public_site`（公開用ビューアの配信の組み立て）の 26 で、ほかに 1 章と 2.2〜2.6（2.6 はブラウザを動かすテストの層）を置く。UT 候補を単体テスト仕様書へ移したモジュールは、UT 候補の小節から `50_UT.md` を指す。
 
 ## 目次
 
@@ -5567,7 +5567,7 @@ dominant_peak = min(candidates, key=key)
 
 関数の名前と役割は、[HLD 3.7.3](30_HLD.md#373-関数)の表の「置き場」が「計算」の関数と、[3.8.3](30_HLD.md#383-関数)の表の同じ列が「計算」の関数で、処理の正本は表の「処理の正本」の列の節である。この節は、それを JavaScript で書くための細部（要素の置き方、型、止まり方、UT 候補）だけを足す。HLD 3.7.3 の前置きのとおり、計算の要素の関数は DOM・地図・localStorage に触れず、`tests/public/` から Node.js の `node:test` で UT を行う（[DEC131](30_HLD.md#4134-設計判断)「バイト列の処理は名前付き script 要素に置く」、[DEC141](30_HLD.md#4194-設計判断)「DOM に触れない処理は DEC131 の要素に置く」、[DEC147](30_HLD.md#4194-設計判断)「DOM に触れない描画の計算も script 要素に置く」）。
 
-- 「関数の細部」の中と、単体テスト仕様書の [9.1](50_UT.md#91-index_calc) のケースの表は、HLD 3.7.3 の表の群ごとの見出しで分ける（ADR-LLD-001 の Decision 2）。HLD 3.8.3 の表の公開用の関数は、群の名前を「公開用」とする 1 つの群にする（3.8.3 の表は群に分けておらず、表の見出しが「`index.html`（公開用）の関数」のため）。「起動」の群の `decide_open_mode` と、「編集の記録と現在の状態」の群の `apply_edit`・`derive_current_state`・`copy_features`・`apply_manual_deletes`・`apply_name_edits`・`apply_exclusions`・`apply_pending_returns`（この群の 7 つすべて）と、「保存と引き継ぎ」の群の計算の 7 つすべて（`storage_key`・`build_storage_value`・`parse_storage_value`・`select_inherit_source`・`decide_inherit_prompt`・`inherit_records`・`summarize_storage_entry`）と、「除外判断ファイル」の群の計算の 4 つすべて（`compare_code_points`・`build_exclusion_file`・`parse_exclusion_file`・`diff_exclusion_ledgers`）と、「出力」の群の計算の 10 すべて（`collect_export_warnings`・`select_row_points`・`join_row_features`・`build_application_rows`・`build_application_xlsx`・`build_list_rows`・`build_list_xlsx`・`split_by_category`・`build_evidence_geojson`・`build_evidence_zip`。HLD 3.7.3 の表の順）と、「地図の描画」の群の計算の 19 すべて（標高タイルの復号と等高線の 12（`parse_png_chunks`・`unfilter_png_rows`・`decode_elevation`・`build_elevation_grid`・`contour_interval`・`classify_contour_pixel`・`contour_tile_plan`・`scale_candidate_grid`・`fill_invalid_pixels`・`extend_contour_grid`・`paint_contour_tile`・`contour_tile_cache`）と、`band_color`・`marker_radius`・`mesh_label_layout`・`benchmark_zoom`・`visible_tiles`・`find_own_az`・`tile_queue`。HLD 3.7.3 の表の順）と、「3.9 と同じ決まり」の群の `mesh_to_latlon`・`latlon_to_tile` と、「画面」の群の計算の 2 つすべて（`format_metadata`・`match_search`）と、「公開用」の群の計算の 5 つすべて（`classify_public_file`・`combine_public_files`・`check_generated_at_mix`・`pick_metadata_file`・`accept_site_json`。HLD 3.8.3 の表の順）を書いてある。HLD 3.7.3・3.8.3 の表で「置き場」が「計算」の関数は、これですべてである。
+- 「関数の細部」の中と、単体テスト仕様書の [9.1](50_UT.md#91-index_calc) のケースの表は、HLD 3.7.3 の表の群ごとの見出しで分ける（ADR-LLD-001 の Decision 2）。HLD 3.8.3 の表の公開用の関数は、群の名前を「公開用」とする 1 つの群にする（3.8.3 の表は群に分けておらず、表の見出しが「`index.html`（公開用）の関数」のため）。「起動」の群の `decide_open_mode` と、「編集の記録と現在の状態」の群の `apply_edit`・`derive_current_state`・`copy_features`・`apply_manual_deletes`・`apply_name_edits`・`apply_exclusions`・`apply_pending_returns`（この群の 7 つすべて）と、「保存と引き継ぎ」の群の計算の 7 つすべて（`storage_key`・`build_storage_value`・`parse_storage_value`・`select_inherit_source`・`decide_inherit_prompt`・`inherit_records`・`summarize_storage_entry`）と、「除外判断ファイル」の群の計算の 4 つすべて（`compare_code_points`・`build_exclusion_file`・`parse_exclusion_file`・`diff_exclusion_ledgers`）と、「出力」の群の計算の 10 すべて（`collect_export_warnings`・`select_row_points`・`join_row_features`・`build_application_rows`・`build_application_xlsx`・`build_list_rows`・`build_list_xlsx`・`split_by_category`・`build_evidence_geojson`・`build_evidence_zip`。HLD 3.7.3 の表の順）と、「地図の描画」の群の計算の 20 すべて（標高タイルの復号と等高線の 12（`parse_png_chunks`・`unfilter_png_rows`・`decode_elevation`・`build_elevation_grid`・`contour_interval`・`classify_contour_pixel`・`contour_tile_plan`・`scale_candidate_grid`・`fill_invalid_pixels`・`extend_contour_grid`・`paint_contour_tile`・`contour_tile_cache`）と、`band_color`・`marker_radius`・`mesh_label_layout`・`benchmark_zoom`・`visible_tiles`・`build_az_index`・`find_own_az`・`tile_queue`。HLD 3.7.3 の表の順）と、「3.9 と同じ決まり」の群の `mesh_to_latlon`・`latlon_to_tile` と、「画面」の群の計算の 2 つすべて（`format_metadata`・`match_search`）と、「公開用」の群の計算の 5 つすべて（`classify_public_file`・`combine_public_files`・`check_generated_at_mix`・`pick_metadata_file`・`accept_site_json`。HLD 3.8.3 の表の順）を書いてある。HLD 3.7.3・3.8.3 の表で「置き場」が「計算」の関数は、これですべてである。
 - 結合のつなぎ目は、`CMP7-EXT1`（CMP6（可視化生成）の `generate_viewer` → `index.html`）のうち、データファイルの変数があれば作業用とし、無くて `file:` ならどちらでもないとする判定を `decide_open_mode` が受ける（変数の値を渡すのは 9.2 の `start_page`。[HLD 3.7.5](30_HLD.md#375-結合のつなぎ目)）。IT のケースは `60_IT.md` の `IT-CMP7-EXT1-01`（作業用として動く）と `IT-CMP7-EXT1-02`（データファイルを消すか JavaScript として読めない中身にすると、変数が無いので `'neither'` になり、読めない旨を出す）。`CMP8-INT1`（`build_public_site` → 静的ホスティング → `index.html`〈公開用〉）と `CMP8-EXT1`（CMP7 の ZIP から取り出した 5 本 → `index.html`〈公開用〉）のうち、ページが受けた 5 本と `site.json` の応答を判定するところ（読めた・取れない・読めない、区分）は `classify_public_file`・`combine_public_files`・`accept_site_json` が受ける（応答を取るのは 9.2 の `start_public`。[HLD 3.8.5](30_HLD.md#385-結合のつなぎ目)）。IT のケースは `60_IT.md` の `IT-CMP8-INT1-01`〜`03`（区分と、5 本の無い配信で 404 を「取れない」とすること）と `IT-CMP8-EXT1-02`（置いた 5 本を読んで描けること）。
 - [5.3](30_HLD.md#53-nfr-003-再現性決定論的出力)（再現性）は、`mesh_to_latlon`・`latlon_to_tile` の値を [2.4](#24-言語ごとに別に実装する式のテストベクトル)の表で Python・C++ とそろえることで受ける（ADR-LLD-001 の Decision 6 の 5.3 の行の「言語ごとに別に実装する式のテストベクトル」）。[5.2](30_HLD.md#52-nfr-002-メモリ使用量)（メモリ）のうち、現在の状態を導き直すときのメモリは、`derive_current_state` で受ける（[9.1.3](#913-関数の細部)）。除外判断ファイルのバイト列の決定性（[SRS 6.2.10](20_SRS.md#6210-除外判断-json) の「並び」と [NFR-003](20_SRS.md#nfr-003-再現性決定論的出力)）は、`build_exclusion_file` で受ける（9.1.3）。申請エビデンスの GeoJSON のバイト列の決定性（[NFR-003](20_SRS.md#nfr-003-再現性決定論的出力)）は `build_evidence_geojson` で受ける（[9.1.3](#913-関数の細部)）。申請書と一覧の XLSX のバイト列の決定性（[NFR-003](20_SRS.md#nfr-003-再現性決定論的出力)）は `build_application_xlsx`・`build_list_xlsx` で、ZIP の中身の決定性は `build_evidence_zip` で受ける（[9.1.3](#913-関数の細部)）。出力を作るときのメモリ（[HLD 5.2](30_HLD.md#52-nfr-002-メモリ使用量)の「実測の計画」の 6・8）は、3 つの関数が中間の値を持つ範囲を決めて受け（9.1.3）、量は HLD 5.2 の実測で確かめる。等高線の読んだタイルのメモリ（[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「地図の描画のメモリ」）は、`contour_tile_cache` が持つ件数の上限（600）で受け（9.1.3）、量は [HLD 5.2](30_HLD.md#52-nfr-002-メモリ使用量)の「実測の計画」の 7 で確かめる。公開用で 5 本の値を写して持たないこと（[HLD 4.20.2](30_HLD.md#4202-処理の流れ)の「メモリ」）は、`combine_public_files`・`pick_metadata_file` が受け取ったフィーチャと `metadata` をそのまま返すことで受ける（[9.1.3](#913-関数の細部)）。
 
@@ -5630,6 +5630,7 @@ dominant_peak = min(candidates, key=key)
 - メッシュの配置（`MeshLayout`）: `{bounds: [[number, number], [number, number]], label: {lat: number, lon: number, font_size: number} | null}`（キーはどれもこの順）。`bounds` は `mesh_to_latlon` の返す値の形（`[[南端の緯度, 西端の経度], [北端の緯度, 東端の経度]]`）、`label` はラベルの位置と文字の大きさ（ピクセル）で、出さないときは null。
 - 待ち行列（`TileQueue`）: `{active: Array<string>, waiting: Array<string>}`（キーはこの順）。`active` は読んでいる途中の URL を読み始めた順に、`waiting` は待っている URL を入った順に並べたもの。同じ URL は 2 つの配列を合わせて 1 つまで。待ち行列は値で受けて新しい値で返す（`contour_tile_cache` のように書き換えない）。持つのは同時 6 と待ちの数十件で、写しても軽く、UT で前後の値を比べやすいため。画面は返した `queue` を次の呼び出しに渡す。
 - 待ち行列の結果（`TileQueueResult`）: `{queue: TileQueue, start: Array<string>, cancel: Array<string>, dropped: Array<string>}`（キーはこの順）。意味は `tile_queue`。
+- AZ の索引（`AzIndex`）: `{by_code: Map<string, Array<number>>, by_group: Map<string, Array<number>>}`（キーはこの順）。`build_az_index` が作り、`find_own_az` が引く。`by_code` は `summit_code`、`by_group` は `review_group_id` を鍵にし、鍵は空でない文字列だけ。値は、`feature_type === 'activation_zone'` のフィーチャの `build_az_index` に渡した `features` の中の位置（0 から）を昇順に並べた配列（同じ鍵のフィーチャが 2 つ以上あれば、すべて持つ）。1 つのフィーチャは、`summit_code` が空でない文字列なら `by_code` に、`review_group_id` が空でない文字列なら `by_group` に、それぞれ入る（両方に入ることがある）。
 - メタデータの表示（`MetadataText`）: `{summitslist_date: string, gsi_tile_latest_date: string, generated_at: string, software_version: string, updatelist: {update: string | null, note: string | null}}`（キーはどれもこの順。`updatelist` は、`update` と `note` のどちらか一方だけが文字列で、もう一方は `null`）。意味は `format_metadata`。見出しの字句は含めない。見出しは画面の並べ方で、`format_metadata` は値の字句だけを決めるため（見出しは 9.2 が書く）。
 - 検索の結果（`SearchResult`）: `{kind: 'empty'} | {kind: 'latlon', lat: number, lon: number, inside: boolean} | {kind: 'text', indices: Array<number>}`（キーはこの順）。意味は `match_search`。
 - 応答の結果（`FetchOutcome`）: `{failed: boolean, status: number | null, body: string | null}`（キーはこの順）。画面が `fetch` の結果をこの形にして渡す。`failed` は、通信に失敗したか、待つ時間の上限を超えたか（本文を受け終わる前を含む）、本文を読めなかったときに真で、そのとき `status` と `body` は null。偽のときは、`status` が応答の状態（整数）、`body` が本文を UTF-8 の文字列にしたもの（`Response.text()` の値。2xx でない応答も読む）。`Response` でなくこの値で受けるのは、計算の要素が `fetch` に触れず（[9.1.1](#911-ファイル割付)）、UT で応答を作りやすいため。待つ時間の上限を超えたことと通信の失敗は、どちらも「取れない」なので 1 つの `failed` にまとめる（画面の `start_public` が、取りやめと本文の読み取りの失敗を `failed: true` にする）。2xx でない応答でも本文を読んで `body` を文字列にするのは、形を 1 つにして確かめを短くするため（404 の本文は小さい）。`body` が null になるのは `failed` が真のときだけ。
@@ -5714,6 +5715,11 @@ dominant_peak = min(candidates, key=key)
 - 書き換えるキーが `properties` に無ければ（`Object.prototype.hasOwnProperty.call(properties, <キー>)` が偽）、そのキーは書かずに飛ばし、ほかのキーは書く（HLD 4.19.2 の導き方の 1 の「バッチのフィーチャに無いキーは足さない」。欠けは `copy_features` がプログラムの誤りとして返しているので、2・3 は通知にも誤りにも入れない）。キーの有無は `Object.hasOwn`（ECMAScript 2022）を使えないので、`Object.prototype.hasOwnProperty.call` で見る（[1.2](#12-lld-の規約)）。
 - 通知は記録の配列の順に入れる。結果の並びは `derive_current_state` が決める（記録を入れた順は結果に効かない。HLD 4.19.2 の導き方の 6）。
 - `structuredClone` は ECMAScript の組み込みでなくブラウザの API（HTML の仕様）なので、計算の要素では使わない（UT の空の `vm` の文脈には無い。[1.2](#12-lld-の規約)）。
+- **引き当ての索引**（[DEC197](30_HLD.md#4194-設計判断)「導き方と描画の計算は全件を繰り返し走査しない」）: 導き方の 2〜5 の 4 つの関数と、内部の `_row_members`・除外前の候補・申請に戻す候補は、全フィーチャの走査を、点・記録の要素ごとに繰り返さない。引き当て（同じコードの点を探す、親の子を探す、候補の鍵を照らす、点の有無を確かめる、など）は、その関数の始めに状態を 1 回見て作る `Map` で行う（各関数が作る索引は、下の各関数の「索引」の箇条）。結果は、走査して探す定義と同じにする（並び・重なりの扱い・数・通知と誤りの中身と順を変えない）。次の 4 つを守る。
+  - 鍵は、走査で `===` で比べていた値と同じ区別にする。値をそのまま鍵にする（複数の値の組は入れ子の `Map`）か、文字列につなぐなら型を含める。`135.1` と `'135.1'`、`null` と `'null'` を同じ鍵にしない。座標が `NaN` の点は、走査では何にも等しくないので、索引に入れず、`NaN` で引いても当たらないとする（`Map` は `NaN` どうしを同じ鍵とみなすので、そのままでは当たってしまう）。
+  - 1 つの鍵に当たる位置は、すべて並びの順（位置の昇順）に持つ。最後の 1 件だけを持たない（名前の編集は当たる全件に当て、除外・申請に戻すの照らしは 2 つ以上あれば `'not_unique'` にするため）。
+  - 関数の中で値を書き換えて、点の適格性が変わるもの（`apply_manual_deletes` の担当者指定削除の点）は、索引から引いた位置の適格性を、引いたときの状態でもう一度確かめる（その関数の「索引」の箇条）。
+  - 索引は関数の中だけに置く。呼び出しの間に持ち回らず、引数にも返す値にも出さない（隠れた cache を持たない。毎回初めから導く形は変えない。[DEC133](30_HLD.md#4194-設計判断)「現在の状態は、バッチと編集の記録から毎回導く」）。
 
 ###### apply_edit
 
@@ -5791,6 +5797,8 @@ HLD 4.19.2 の導き方の 2 である。引数を確かめない（`copy_featur
 
 3. その点の `pending_applications` に `match === 'held'` の要素が 1 つでもあれば、各要素を写した新しい配列にし（要素のキーの順は元のまま）、`held` の要素の `match` を、`action === 'delete'` なら `'same'`、`action === 'change'` なら `'different'` にする（ほかの `action` の `held` は変えない。HLD は削除と変更だけを挙げ、追加の申請はサミットに当たらないため）。続いて `pending_match` を、`match === 'same'` の要素があれば `'same'`、無ければ `'different'` にする。`held` の要素が無ければ、`pending_applications`・`pending_match` は変えない。`pending_return` は変えない。
 
+- **索引**（群の前置きの「引き当ての索引」）: 関数の始めに、`copy_features` の 2 の適格の形の点の `summit_code` → 位置の配列（昇順）の `Map` を作る。要素ごとの 1 の数え方は、索引で引いた位置のうち、その時点で適格の形のままの点だけを数える（前の要素が `category` を `'delete'` にした点は適格でなくなる。同じコードの 2 つ目の要素は、1 つ目が `category` を `'delete'` にした後の状態を数えるので、`found: 0` の通知になる。走査して数える定義と同じ）。コードが文字列でない要素は、文字列の鍵に当たらないので `found: 0` になる。
+
 ###### apply_name_edits
 
 `apply_name_edits(state: State, names: Array<NameEdit>) -> {state: State, notices: Array<Notice>}`
@@ -5803,6 +5811,8 @@ HLD 4.19.2 の導き方の 3 である（[DEC134](30_HLD.md#4194-設計判断)�
 
 当たる点が 2 つ以上なら、すべてに当てる（[SRS §8.2.2](20_SRS.md#822-localstorage-編集内容詳細仕様)は名前と根拠の保存値を「一致した対象にだけ適用」とし、除外の台帳〈[SRS §8.2.3](20_SRS.md#823-除外台帳)〉のような一意の要求を置いていない。追加のピークの座標と、変更・通常の削除の候補のコードとアクションは、バッチの中で重ならないので、ふつうは起きない）。当たる点が無ければ、`{kind: 'name_edit_not_applied', target: 'new' | 'existing', lon: number | null, lat: number | null, summit_code: string | null, action: 'band_change' | 'delete' | null}` を通知に入れる（新設は `summit_code`・`action` を null、既存は `lon`・`lat` を null）。`category === 'review'` のフィーチャと、`apply_manual_deletes` が当てた担当者指定削除の点（`match_status` が `'unmatched'`）は、上の条件に当たらないので当たらない。
 
+- **索引**（群の前置きの「引き当ての索引」）: 関数の始めに、次の 3 つを作る。位置の配列は昇順で、当たる点をすべて持つ。(1) 新設: 条件（`feature_type === 'peak'`・`category === 'add'`・`match_status` が `'new'` か `'dominant'`）に合う点の、ジオメトリの `coordinates[0]`・`coordinates[1]`（経度・緯度）の組 → 位置。(2) 既存の `band_change`: `feature_type === 'peak'`・`category === 'band_change'` の点の `summit_code` → 位置。(3) 既存の `delete`: 通常の削除のサミットの点の `summit_code` → 位置。要素の座標・コードで引いて当てる。
+
 ###### apply_exclusions
 
 `apply_exclusions(state: State, exclusions: Array<ExclusionRecord>) -> {state: State, ledger: Array<LedgerEntry>, candidates: Array<ExclusionCandidate>, errors: Array<ProgramError>}`
@@ -5811,7 +5821,7 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 
 - `ledger` は `exclusions` と同じ順・同じ数、`candidates` は下の「除外前の候補」の並び、`errors` は線の数の不一致を見つけた順。台帳の一覧を画面へ出す並びは、`derive_current_state` が決める。
 - 受け取った状態のフィーチャの `properties` のキーの値を書き換え、同じ配列を `state` として返す（群の前置きのとおり。書き換えるキーが `properties` に無ければ、書かずに飛ばす）。台帳の要素とその `conditions` は書き換えない。`ledger` の `record` は、受け取った台帳の要素そのものを入れる。
-- 全フィーチャを何度も見なくて済むように、`summit_code` などで引く `Map` を作ってよい（内部の作りで、結果は下の定義と同じにする）。
+- 引き当ては、群の前置きの「引き当ての索引」のとおり、関数の始めに作る索引で行う（作る索引は、下の「除外前の候補」「`_row_members`」「台帳を照らす」「除外を当てる」の「索引」の箇条）。
 - 以下で使う言葉。「通常の削除のサミットの点」は `copy_features` の 4 の形（`feature_type === 'summit'`・`match_status === 'delete'`・`category === 'delete'`・`review_reason === ''`）。「座標」は点のジオメトリの `coordinates[0]`（経度）・`coordinates[1]`（緯度）、「線の終点」は LineString のジオメトリの `coordinates` の最後の要素の `[0]`・`[1]`。コードと値は `===` で比べる。
 
 **除外前の候補**: 状態のフィーチャを並びの順に見て、次の 3 種の点ごとに候補を作り、その順に並べる（`candidates` の並び）。`key` と `conditions` は、キーをこの順に持つ新しいオブジェクトにする（画面がそのまま `apply_edit` の `exclude` に渡し、記録と判断ファイルのキーの順になる）。
@@ -5827,6 +5837,7 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 - ピークの点の `summit_code` が空文字か文字列でない（`typeof <値> === 'string' && <値> !== ''` でない）ときも、そのコードで結ぶものは無いとする（`null` どうしも結ばない）。`add` と `band_change` の `members` は行を生む点だけにし、`band_change` の AZ の中のサミットの点は 0 個とする（相手から取る項目は null）。正しいバッチでは起きないので、壊れたバッチで結果が割れないための決めである。
 - 相手がちょうど 1 つでなければ（0 個か 2 個以上）、相手から取る項目（`band_change` は `summit_lon`・`summit_lat`・`sota_alt_m`、`delete` は `parent_` で始まる 5 つ）をすべて null にする。理由は、正しいバッチでは起きないため。変更の候補と AZ の中のサミットの点の結び付きの失敗は、エクスポートの側が [DEC114](30_HLD.md#4124-設計判断)「結び付かない行があればエクスポートを止める」で止める。null の入った条件で除外した記録は、判断ファイルに書いて読み直すときの型の検査（数でなければ拒む）に外れるが、壊れたバッチでだけ起きることなので、ここでは止めない。
 - プロパティから取る項目は、そのキーが `properties` に無ければ null にする（`Object.prototype.hasOwnProperty.call` で見る。値が `undefined` のときも null にする。`JSON.stringify` で落ちるキーを作らないため）。値は写すだけで型を確かめない（バッチの値の型は CMP5 が決める。`prominence` の null はバッチの値のまま）。
+- **索引**（群の前置きの「引き当ての索引」。除外前の候補を作る処理の始めに、状態を 1 回見て作る）: (1) 通常の削除のサミットの点の `dominant_peak_code` → その `summit_code` の配列（並びの順。`child_delete_codes` が重なりを除いて並べ替える）。(2) AZ の中のサミットの点（`feature_type === 'summit'`・`match_status === 'matched'`）の `summit_code` → 位置の配列。(3) `feature_type === 'peak'` の点の `summit_code` → 位置の配列。相手が「ちょうど 1 つ」かの数え方は、(2)(3) の配列の長さで決める。空文字と文字列でないコードは、上の「空文字のコードは結ばない」のとおり引かない。
 
 **行に集約するフィーチャと線の数**: 候補ごとの `members`（行に集約するフィーチャの位置を昇順に並べた配列。重なりを入れない。行を生む点を含む）は次のとおり。
 
@@ -5841,6 +5852,8 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 
 この規則（`add` と `band_change` のピークの点と通常の削除のサミットの点ごとの `members` と、線の数の不一致）は、内部の関数 `_row_members(state: State) -> {members: Map<number, Array<number>>, errors: Array<ProgramError>}` にまとめる。キーは行を生む点の位置、値は `members`。`apply_exclusions` と `apply_pending_returns` の両方がこれを呼ぶ。
 
+- **`_row_members` の索引**（群の前置きの「引き当ての索引」。関数の始めに状態を 1 回見て作る）: (1) `category` と `summit_code` の組 → 位置の配列（昇順。`feature_type` を問わない。`add` と `band_change` の `members` を、全フィーチャを走査せずに引く）。(2) 削除の線: `feature_type === 'coord_diff'`・`category === 'delete'` のフィーチャを、`(summit_code〈親のコード〉, 終点の経度, 終点の緯度)` の組 → 位置の配列（並びの順）。同じ親に座標の違う削除の点が多いとき、組ごとに同じ線の束を見直さないため、親のコードだけでは引かない。(3) 通常の削除のサミットの点を、`(dominant_peak_code, 経度, 緯度)` の組 → 組（点の位置の配列を持つ。組の並びは最初の点の並びの順）。組ごとに (2) を引いて、点と線の数を比べる。空のコードの組は線を引かない（線は 0 本）。位置の順、数が合わないときの `errors` の中身と順、点と線を順位で 1 対 1 に結ぶことは、上の定義のまま。
+
 **台帳を照らす**: 台帳の要素ごとに（`exclusions` の順に）、照らす候補を選ぶ。新設（`target === 'new'`）の要素は、アクションが `add` の候補のうち `key.lon`・`key.lat` が要素の `lon`・`lat` と等しいもの。既存（`target === 'existing'`）の要素は、アクションが `band_change` か `delete` の候補のうち `key.summit_code` が要素の `summit_code` と等しいもの（ここではアクションを比べない）。次の順に見て、最初に当たったものを `LedgerEntry` にする。
 
 1. 選んだ候補が 0 個: 未適用。新設は、座標が要素と等しい `feature_type === 'peak'` の点があれば `reason` を `'not_target'`、無ければ `'target_missing'`。既存は、`summit_code` が要素と等しく `feature_type` が `'peak'` か `'summit'` の点があれば `'not_target'`、無ければ `'target_missing'`（担当者指定削除の点〈`match_status` が `'unmatched'` で `category` が `'delete'`〉は通常の削除の形でないので候補にならず、ここで `'not_target'` になる）。`candidate` は null。
@@ -5851,12 +5864,16 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 
 3〜5 の `candidate` は、その候補の `candidates` の中の位置。未適用の要素のフィーチャには、何も当てない。
 
+- **台帳を照らす索引**（群の前置きの「引き当ての索引」。台帳を照らす前に 1 回作る）: (1) 候補の鍵 → `candidates` の位置の配列（昇順）。新設は `add` の候補の `(key.lon, key.lat)`、既存は `band_change` と `delete` の候補の `key.summit_code`（アクションを問わない。ここではアクションを比べない）。(2) 1 の存在の確かめ: 新設は `feature_type === 'peak'` の点の座標の組の集合、既存は `feature_type` が `'peak'` か `'summit'` の点の `summit_code` の集合（上の 1 の定義の点の形。`apply_pending_returns` の存在の索引とは条件が違うので共有しない）。照らしの結果（選んだ候補の数、`reason`）は、走査して選ぶ定義と同じにする。
+
 **除外を当てる**: 照らしをすべて終えてから、次の 1・2 の順に当てる（結果が台帳の並びによらないため。台帳の順に当てながら `parent_add` を付けると、子の `manual` が後から来たときに上書きの順で結果が変わる）。
 
 1. 適用した要素ごとに、その候補の `members` のフィーチャの `application_exclusion` を `'manual'`、`exclusion_note` を要素の `note`（そのまま。前後の空白は `apply_edit` と判断ファイルの読み込みが除いている）にする。
 2. 続いて、適用した `add` の候補ごとに、`dominant_peak_code` がそのピークの点の `summit_code` と等しい `delete` の候補のうち、1 で `manual` にしなかったものの `members` のフィーチャの `application_exclusion` を `'parent_add'`、`exclusion_note` を `追加候補 {summit_code} を除外したため削除申請を保留`（`{summit_code}` は親のピークの点の `summit_code`。SRS の `exclusion_note` の文と同じ）にする。`summit_code` が空文字のピークは親にならない。変更の候補の子の削除には `parent_add` を付けない。
 
 適用しない候補のフィーチャは、`copy_features` が写したバッチの値のまま（バッチは全件空文字）。
+
+- **除外を当てる索引**（群の前置きの「引き当ての索引」）: 2 の `parent_add` は、`delete` の候補を `dominant_peak_code` → `candidates` の位置の配列（昇順）に引き、適用した `add` の候補の `summit_code`（空文字は親にならない）で引く。1 で `manual` にしなかったかは、`candidates` の位置ごとの印で見る。
 
 ###### apply_pending_returns
 
@@ -5897,6 +5914,8 @@ HLD 4.19.2 の導き方の 5 である（[DEC191](30_HLD.md#4194-設計判断)�
 - 親: `feature_type === 'peak'`・`category === 'add'`・`summit_code` が空でない文字列（`typeof <値> === 'string' && <値> !== ''`）・`pending_match === 'same'`・`pending_return === false`・`application_exclusion === ''` の点。
 - 子: 通常の削除のサミットの点で、`dominant_peak_code` が親の `summit_code` と等しく、`application_exclusion === ''` で、申請済みとして外れていない点。外れているのは `pending_match === 'same'` かつ `pending_return === false` の点で、これは子に入れない（`pending_match` が `'same'` でない点と、`pending_return` が `true` の点〈申請に戻された点〉は入れる）。
 - 親が除外されているときは、4 で子に `parent_add` が付いており、親の `application_exclusion` も空でないので入らない（HLD のとおり）。親の `summit_code` が空文字のときは親にしない（`apply_exclusions` の「空文字のコードは結ばない」と同じ理由）。
+
+- **索引**（群の前置きの「引き当ての索引」。それぞれの段の前に状態を 1 回見て作る）: (1) 候補の鍵 → `candidates` の位置の配列（昇順）。新設は `key.target === 'new'` の候補の `(key.lon, key.lat)`、既存は `key.target === 'existing'` の候補の `(key.summit_code, key.action)`（アクションも鍵に入れる）。(2) 「記録を照らす」の 1 の存在の確かめは、`apply_exclusions` の索引と別に 2 つ作る。「同じキーの点」は、上の 4 種の点の形のうち `pending_match !== 'same'` の点を、新設は座標の組、既存の `band_change` は `summit_code`、既存の `delete`（通常の削除のサミットの点か担当者指定削除の点）は `summit_code` で引く集合。「`no_change`・`review` の点」は、`category` が `'no_change'` か `'review'` の点を、新設は `feature_type === 'peak'` の点の座標の組、既存は `feature_type` が `'peak'` か `'summit'` の点の `summit_code` で引く集合。(3) 「親が申請済みの削除」は、子（通常の削除のサミットの点）を `dominant_peak_code` → 位置の配列（昇順）に引き、親ごとに、その配列を並びの順に見る（親の順、同じ親の中は子の順は、上の定義のまま）。
 
 ##### 保存と引き継ぎ
 
@@ -6344,7 +6363,7 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 
 ##### 地図の描画
 
-この群は、[HLD 3.7.3](30_HLD.md#373-関数)の表の「地図の描画」の群の計算の 19 の関数（標高タイルの復号と等高線の 12 と、点・1 次メッシュ・基準点・delete判定ゾーン・タイルの待ち行列の 7）を、表の順に書く。処理の正本は、[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「等高線」「標高タイルの復号」「点」「1 次メッシュ」「基準点」「delete判定ゾーン」「地図の描画の計算の置き場」「ブラウザ内の並行処理」と、HLD の [DEC143](30_HLD.md#4194-設計判断)「等高線はズーム 17 以上で DEM1a を読む」・[DEC194](30_HLD.md#4194-設計判断)「標高タイルは Canvas を通さずに復号する」・[DEC142](30_HLD.md#4194-設計判断)「delete判定ゾーンは自分の AZ を消して重ねる」・[DEC145](30_HLD.md#4194-設計判断)「1 次メッシュのグリッドは政府の一覧の 176 件を描く」・[DEC159](30_HLD.md#4194-設計判断)「ブラウザの処理は 1 本で、自分で読むタイルは同時 6」である。HLD に無い値の形（格子、候補、塗りの値、記録、メッシュの配置、待ち行列）と、引数の確かめをここで決める。画面の `fetch_tile`・`draw_features`・`draw_mesh_grid`・`draw_contours`・`draw_benchmarks` は 9.2 で、展開（`DecompressionStream`）、タイルの取得と取りやめ、候補を順に読む流れ、Canvas への書き込み、点の描き直し、ラベルの `divIcon`、待ち行列を持って読み込みを起動・取りやめることは、そちらが行う。
+この群は、[HLD 3.7.3](30_HLD.md#373-関数)の表の「地図の描画」の群の計算の 20 の関数（標高タイルの復号と等高線の 12 と、点・1 次メッシュ・基準点・delete判定ゾーン・タイルの待ち行列の 8）を、表の順に書く。処理の正本は、[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「等高線」「標高タイルの復号」「点」「1 次メッシュ」「基準点」「delete判定ゾーン」「地図の描画の計算の置き場」「ブラウザ内の並行処理」と、HLD の [DEC143](30_HLD.md#4194-設計判断)「等高線はズーム 17 以上で DEM1a を読む」・[DEC194](30_HLD.md#4194-設計判断)「標高タイルは Canvas を通さずに復号する」・[DEC142](30_HLD.md#4194-設計判断)「delete判定ゾーンは自分の AZ を消して重ねる」・[DEC145](30_HLD.md#4194-設計判断)「1 次メッシュのグリッドは政府の一覧の 176 件を描く」・[DEC159](30_HLD.md#4194-設計判断)「ブラウザの処理は 1 本で、自分で読むタイルは同時 6」である。HLD に無い値の形（格子、候補、塗りの値、記録、メッシュの配置、待ち行列）と、引数の確かめをここで決める。画面の `fetch_tile`・`draw_features`・`draw_mesh_grid`・`draw_contours`・`draw_benchmarks` は 9.2 で、展開（`DecompressionStream`）、タイルの取得と取りやめ、候補を順に読む流れ、Canvas への書き込み、点の描き直し、ラベルの `divIcon`、待ち行列を持って読み込みを起動・取りやめることは、そちらが行う。
 
 - 受け取った引数（配列・格子・オブジェクト）を書き換えない。ただし `contour_tile_cache` は、受け取った記録（`Map`）を書き換えて返す（記録は 600 件まで持つので、呼ぶたびに写さない）。
 - 型付き配列と `Map` の種類は `Object.prototype.toString.call(<値>)` の字句（`'[object Uint8Array]'`・`'[object Float32Array]'`・`'[object Map]'`）で見る（`instanceof` で見ない。UT の文脈の外で作ったものも受けるため。出力の群の `Date` と同じ理由）。Node.js の `Buffer` は `'[object Uint8Array]'` になるので受ける。
@@ -6574,20 +6593,33 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
 - 表示範囲の東端・南端がタイルの境にちょうど乗るときも、その境から始まるタイルを含める（`Math.floor` の値をそのまま両端に使う）。余分な 1 列・1 行を読むだけで、欠けない。
 - 呼ぶ側は、等高線では返した番号ごとに `contour_tile_plan` を呼ぶ（右と下の隣は `contour_tile_plan` の 5 のとおり呼ぶ側が足す）。基準点では URL を組み立てる。
 
-###### find_own_az
+###### build_az_index
 
-`find_own_az(zone: Feature, features: Array<Feature>) -> number | null`
+`build_az_index(features: Array<Feature>) -> AzIndex`
 
-[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「delete判定ゾーン」の自分の AZ の探し方（[DEC142](30_HLD.md#4194-設計判断)「delete判定ゾーンは自分の AZ を消して重ねる」、[DEC148](30_HLD.md#4194-設計判断)「モックアップで描けない形は SRS とデータに従う」）。HLD 3.7.3 の表の返すもの「ちょうど 1 つの AZ、または『一意に見つからない』」は、その AZ の `features` の中の位置（0 から）と null で表す。
+[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「delete判定ゾーン」の自分の AZ の探し方が引く索引（[DEC197](30_HLD.md#4194-設計判断)「導き方と描画の計算は全件を繰り返し走査しない」）を作る。HLD 3.7.3 の表の返すもの「`summit_code` ごと・`review_group_id` ごとの AZ の位置の索引」は、9.1.2 の `AzIndex` で表す。`features` を書き換えない。
 
-1. `zone` が null かオブジェクトでないか、`zone.properties` が null かオブジェクトでないなら `TypeError`。`features` が配列でないか、要素のどれかが null かオブジェクトでないか、その `properties` が null かオブジェクトでないなら `TypeError`。
-2. `zone.properties.summit_code` が空でない文字列なら、`feature_type` が `'activation_zone'` で `summit_code` がそれと `===` で等しいフィーチャを探す。そうでなく（空文字、無い、文字列でない）、`zone.properties.review_group_id` が空でない文字列なら、`feature_type` が `'activation_zone'` で `review_group_id` がそれと `===` で等しいフィーチャを探す。どちらでもなければ null（探さない）。
-3. 当たったフィーチャがちょうど 1 つならその位置、0 か 2 以上なら null（HLD の「ちょうど 1 つ見つからなければ、消さずに塗る」）。
+1. `features` が配列でないか、要素のどれかが null かオブジェクトでないか、その `properties` が null かオブジェクトでないなら `TypeError`。
+2. `by_code`・`by_group` を空の `Map` で作る。`features` を並びの順に（位置 0 から）見て、`properties.feature_type === 'activation_zone'` のフィーチャごとに、`properties.summit_code` が空でない文字列なら `by_code` のその文字列の鍵の配列の末尾に位置を足し（鍵が無ければ新しい配列で作る）、`properties.review_group_id` が空でない文字列なら `by_group` に同じく足す。2 つは独立で、1 つのフィーチャが両方に入ることがある。`feature_type` が `'activation_zone'` でないフィーチャ、キーが無いか文字列でないか空文字の値は、入れない。
+3. `AzIndex` を返す。
 
 - `features` は表示のフィルターを当てる前のすべてのフィーチャ（HLD の「AZ の表示や `category` の ON・OFF によらず」）。呼ぶ側が渡す。
+- 索引は、`features` の同じ状態に対して 1 回作り、そのゾーンのすべてで共有する（ゾーンごとに作り直さない）。持ち回って別の `features` に使わない（呼ぶ側の `draw_features` が、描く 1 回ごとに作る。[9.2.3](#923-関数の細部)）。
+
+###### find_own_az
+
+`find_own_az(zone: Feature, index: AzIndex) -> number | null`
+
+[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「delete判定ゾーン」の自分の AZ の探し方（[DEC142](30_HLD.md#4194-設計判断)「delete判定ゾーンは自分の AZ を消して重ねる」、[DEC148](30_HLD.md#4194-設計判断)「モックアップで描けない形は SRS とデータに従う」）を、`build_az_index` が作った索引から引く（[DEC197](30_HLD.md#4194-設計判断)「導き方と描画の計算は全件を繰り返し走査しない」）。HLD 3.7.3 の表の返すもの「ちょうど 1 つの AZ、または『一意に見つからない』」は、その AZ の、索引を作った `features` の中の位置（0 から）と null で表す。
+
+1. `zone` が null かオブジェクトでないか、`zone.properties` が null かオブジェクトでないなら `TypeError`。`index` が null かオブジェクトでないか、`index.by_code`・`index.by_group` のどちらかが `Map` でない（`Object.prototype.toString.call(<値>)` が `'[object Map]'` でない。この群の前置きの「型付き配列と `Map` の種類」）なら `TypeError`。
+2. `zone.properties.summit_code` が空でない文字列なら、`index.by_code` のその文字列の鍵の位置の配列を引く。そうでなく（空文字、無い、文字列でない）、`zone.properties.review_group_id` が空でない文字列なら、`index.by_group` のその文字列の鍵の位置の配列を引く。どちらでもなければ null（引かない）。鍵が無ければ空の配列とみなす。
+3. 引いた配列がちょうど 1 つならその位置、0 か 2 以上なら null（HLD の「ちょうど 1 つ見つからなければ、消さずに塗る」）。
+
+- `index` は、表示のフィルターを当てる前のすべてのフィーチャから `build_az_index` が作ったもの（HLD の「AZ の表示や `category` の ON・OFF によらず」）。呼ぶ側が渡す。
 - `summit_code` が空でない delete判定ゾーンは、`review_group_id` を見ない（HLD の「`summit_code` が空文字なら同じ `review_group_id`」）。
 - `summit_code` が文字列でない（無い、null）ときも空文字と同じに組で探す。HLD はコードが無いゾーンを組で結ぶとしていて、無いと空文字を分ける理由が無いため（`UT-index_calc-084` の (j)）。
-- コードも組も空なら探さずに null。空の組どうしは同じ山の組ではなく、空の組の AZ に当てると別の山の AZ を消すため（HLD の「ほかの山の AZ と重なる部分は消さない」。`UT-index_calc-084` の (g)）。
+- コードも組も空なら引かずに null。空の組どうしは同じ山の組ではなく、空の組の AZ に当てると別の山の AZ を消すため（HLD の「ほかの山の AZ と重なる部分は消さない」。`UT-index_calc-084` の (g)）。空文字の鍵は `build_az_index` が索引に入れない。
 
 ###### tile_queue
 
