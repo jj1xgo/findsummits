@@ -3,7 +3,7 @@ window.FINDSUMMITS_DATA = {
  "metadata": {
   "summitslist_date": "2026-11-01",
   "generated_at": "2026-11-30T00:00:00Z",
-  "gsi_tile_latest_date": "2026-10-01",
+  "gsi_tile_latest_date": "2026-10-01T00:00:00Z",
   "software_version": "820c3e6",
   "attribution": "地理院タイル（標高タイル）を加工して作成",
   "source_url": "https://maps.gsi.go.jp/development/ichiran.html",

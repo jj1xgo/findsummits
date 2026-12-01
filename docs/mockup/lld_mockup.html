@@ -1680,7 +1680,8 @@ function format_metadata(metadata) {
   if (!('updatelist_update' in metadata)) {
     updatelist = {update: null, note: _updatelist_none_text};
   } else {
-    updatelist = {update: typeof u === 'string' && _date_re.test(u) ? u : _unknown_text, note: null};
+    // 仮: M-10。登録変更リストのページの日付は日本時間として (JST) を付ける（jj1xgo の 2026-12-01 の指示。SRS FR-020 は「ページの日付のまま示し、UTC は付記しない」）
+    updatelist = {update: typeof u === 'string' && _date_re.test(u) ? u + ' (JST)' : _unknown_text, note: null};
   }
   return {
     summitslist_date: typeof s !== 'string' || s === '' ? _unknown_text : _date_re.test(s) ? s + _utc_suffix : s,
@@ -3008,7 +3009,7 @@ function render_header(texts, marks) {
   for (const [h, v] of rows) dl.append(_ui_el('dt', null, h), _ui_el('dd', null, v));
   const dd = _ui_el('dd');
   if (u.note !== null) dd.textContent = u.note;
-  else dd.appendChild(_ui_el('strong', {class: 'meta-update'}, u.update));
+  else dd.textContent = u.update;
   // 仮: M-07・M-10。作業用・公開用とも、ヘッダーに登録変更リストの最新の Update の日付を出す（jj1xgo の 2026-12-01 の指示。11-30 の「作業用には出さない」を改めた）
   dd.className = 'meta-updatelist';
   dl.append(_ui_el('dt', {class: 'meta-updatelist'}, '登録変更リスト'), dd);
@@ -3783,7 +3784,7 @@ function _render_work_panel() {
     if (typeof md.updatelist_file === 'string') ul_sec.appendChild(_ui_el('div', {class: 'wp-file'}, 'ファイル: ' + md.updatelist_file));
     // 仮: M-10。最新の Update の日付 1 つ
     const up = _ui_el('div', {class: 'wp-file'}, '最新の Update: ');
-    up.appendChild(_ui_el('strong', {class: 'meta-update'}, format_metadata(md).updatelist.update));
+    up.appendChild(document.createTextNode(format_metadata(md).updatelist.update));
     ul_sec.appendChild(up);
     const src = _ui_el('div', {class: 'wp-source'}, '出典: ');
     src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, 'https://little-ctc.com/sota_hp/'));
