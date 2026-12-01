@@ -3004,11 +3004,9 @@ function render_header(texts, marks) {
   const dd = _ui_el('dd');
   if (u.note !== null) dd.textContent = u.note;
   else dd.appendChild(_ui_el('strong', {class: 'meta-update'}, u.update));
-  // 仮: M-07。作業用のヘッダーには登録変更リストを出さない（作業パネルにある。jj1xgo の 2026-11-30 の指示）。公開用（marks が null）は出す
-  if (marks === null) {
-    dd.className = 'meta-updatelist';
-    dl.append(_ui_el('dt', {class: 'meta-updatelist'}, '登録変更リスト'), dd);
-  }
+  // 仮: M-07・M-10。作業用・公開用とも、ヘッダーに登録変更リストの最新の Update の日付を出す（jj1xgo の 2026-12-01 の指示。11-30 の「作業用には出さない」を改めた）
+  dd.className = 'meta-updatelist';
+  dl.append(_ui_el('dt', {class: 'meta-updatelist'}, '登録変更リスト'), dd);
   meta.replaceChildren(dl);
   if (marks === null) return;
   const toggle = document.getElementById('panel-toggle');
