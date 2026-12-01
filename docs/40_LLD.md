@@ -7267,7 +7267,7 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 7 �
   3. 終わったら、`_tile_requests.get(url) === req` のときだけ（今の要求の終わり。9.1.3 の `tile_queue` の「`finished` に入れるのは今 `active` にある要求の終わりだけ」）、`_tile_requests` から消し、結果を等高線なら `_on_contour_result(url, result)`、基準点なら `_on_benchmark_result(url, result)` に渡してから `_update_tile_queue([url])` を呼ぶ。結果を渡す処理が例外を投げても `_update_tile_queue([url])` は必ず呼ぶ（`try` と `finally`。呼ばないと、終えた URL が `tile_queue` の `active` に残り、同時の 6 つを使い切って、後続のタイルが読まれなくなる。例外は握りつぶさず、`finally` の後にそのまま投げる）。違えば（取りやめた要求の遅れた応答。同じ URL の新しい要求が `_tile_requests` に入っている）何もしない。
 - **知らせ** `_notify_tile_failure(name)`（内部）: `_tile_failure_notified` に `name` が無ければ足して、`notify('result', {text: <9.2.4 の文>})` を呼ぶ。あれば何もしない（[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「読めないとき」の「レイヤーごとに最初に起きたときに 1 回だけ」）。知らせた記録はページを開いている間持ち、レイヤーの OFF・ON や背景の切り替えでは消さない。
 - 名前の空間: この群の内部の名前は、計算の要素の最上位の名前（9.1 の関数と定数。`_contour_tile_base`・`_contour_cache_limit`・`_public_file_names` など）と同じ名前を宣言しない。計算の要素の名前は宣言し直さず、そのまま使う（[9.2.1](#921-ファイル割付)の「名前の空間」）。
-- 呼ぶ側の関数のうち、`start_working`・`start_public` は `init_map` を呼んでから `draw_features` を呼ぶ。地図の描画の群の UT（`UT-index_screen-026` から `UT-index_screen-050`）は、この 2 つの関数を動かさず、`init_map` や `draw_features` の呼び出しを UT のケースが行う。
+- 呼ぶ側の関数のうち、`start_working`・`start_public` は `init_map` を呼んでから `draw_features` を呼ぶ。地図の描画の群の UT（`UT-index_screen-026` から `UT-index_screen-050`）は、この 2 つの関数を動かさず、`init_map` や `draw_features` の呼び出しを UT のケースが行う。`restyle_features` の UT（`UT-index_screen-106` から `UT-index_screen-110`）も `start_working`・`start_public` を動かさず、`_redraw_state` を通して `draw_features` と `restyle_features` を呼ぶ。
 
 ###### `init_map`
 
