@@ -2673,7 +2673,8 @@ function init_map(leaflet_state, mode) {
   });
   _map.on('zoomend', () => {
     const r = marker_radius(_map.getZoom());
-    for (const fl of _feature_layers) if (typeof fl.layer.setRadius === 'function' && fl.group === 'category') fl.layer.setRadius(r);
+    // 組にある点だけ（フィルターで組から外した点は、組に戻すときに apply_filters が替える。LLD 9.2.3 の init_map の 8）
+    for (const c of Object.keys(_category_groups)) _category_groups[c].eachLayer((l) => { if (typeof l.setRadius === 'function') l.setRadius(r); });
   });
   _map.on('overlayadd', (e) => {
     if (e.name === '基準点') {
