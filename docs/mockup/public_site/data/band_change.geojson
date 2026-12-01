@@ -8,17 +8,8 @@
   "attribution": "地理院タイル（標高タイル）を加工して作成",
   "source_url": "https://maps.gsi.go.jp/development/ichiran.html",
   "license_url": "https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html",
-  "updatelist_file": "SOTA_update_list.xlsx",
-  "updatelist_updates": [
-   {
-    "year": 2025,
-    "update": "2025-12-01"
-   },
-   {
-    "year": 2026,
-    "update": "2026-10-15"
-   }
-  ]
+  "updatelist_file": "sota_updatelist_2026.xhtml",
+  "updatelist_update": "2026-10-14"
  },
  "features": [
   {
