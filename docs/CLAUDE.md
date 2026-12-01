@@ -43,7 +43,7 @@ docs/ 配下および `ref/SOURCES.md` を編集・作成するときはこの�
 
 ## モックアップの扱い
 
-`docs/mockup/`（`viewer_mockup.html` ＋ `summits_data.js`）は HTML ビューアの UI を確定させる
+`docs/mockup/`（LLD に合わせた今のモックアップ `lld_mockup.html` ＋ `merged_viewer_data.js` と、その公開用の写し `public_site/`。HLD の時点のモックアップ `viewer_mockup.html` ＋ `summits_data.js` も残す）は HTML ビューアの UI を確定させる
 プロトタイプ（紙芝居レベル）。**正は仕様書（SRS/HLD/LLD）**であり、モックアップは権威ではなく
 仕様と同期させる参照物（仕様優先原則を維持）。
 

@@ -123,7 +123,9 @@ body { margin: 0; font-family: sans-serif; font-size: 13px; }
 #search-wrapper { order: 6; flex-shrink: 0; margin-left: 24px; }
 #status-marks, #data-marks { order: 7; }
 #panel-toggle { order: 8; flex-shrink: 0; margin-left: auto; white-space: nowrap; }
-#status-marks { flex-wrap: wrap; min-width: 0; flex: 0 1 auto; }
+/* 印は 2 段目の残りの幅を使い、入りきらなければ箱の中で折り返す（後ろのボタン・版の区分を 2 段目の右端に残す） */
+#status-marks { flex-wrap: wrap; min-width: 0; flex: 1 1 0; }
+#data-marks { min-width: 0; flex: 1 1 0; }
 #status-marks:empty { display: none; }
 </style>
 <script id="leaflet-js" src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
@@ -467,7 +469,7 @@ function _row_members(state) {
     if (p.feature_type === 'peak' && (p.category === 'add' || p.category === 'band_change')) {
       const code = p.summit_code;
       const m = [];
-      if (code === '') m.push(i);
+      if (typeof code !== 'string' || code === '') m.push(i);  // 空でない文字列のコードだけで結ぶ（LLD 9.1.3 の行の集約）
       else state.forEach((g, j) => { if (g.properties.category === p.category && g.properties.summit_code === code) m.push(j); });
       members.set(i, m);
     }
@@ -486,7 +488,7 @@ function _row_members(state) {
   });
   for (const g of groups) {
     const lines = [];
-    if (g.parent !== '') {
+    if (typeof g.parent === 'string' && g.parent !== '') {
       state.forEach((f, j) => {
         const p = f.properties;
         if (p.feature_type !== 'coord_diff' || p.category !== 'delete' || p.summit_code !== g.parent) return;
@@ -2943,11 +2945,12 @@ function _on_benchmark_result(url, result) {
     const mk = L.circleMarker([c[1], c[0]], {renderer: _renderers.summit, radius: 4, color, fillColor: '#fff', fillOpacity: 1, weight: 1.5});
     const div = document.createElement('div');
     const name = document.createElement('b');
-    name.textContent = p['点名'] === undefined || p['点名'] === null ? '−' : String(p['点名']);
+    // 空でない文字列だけを出す（LLD 9.2.3 の draw_benchmarks）
+    name.textContent = typeof p['点名'] === 'string' && p['点名'] !== '' ? p['点名'] : '−';
     const kind_el = document.createElement('span');
-    kind_el.textContent = kind === undefined || kind === null ? '−' : String(kind);
+    kind_el.textContent = typeof kind === 'string' && kind !== '' ? kind : '−';
     const code = document.createElement('small');
-    code.textContent = p['基準点コード'] === undefined || p['基準点コード'] === null ? '' : String(p['基準点コード']);
+    code.textContent = typeof p['基準点コード'] === 'string' && p['基準点コード'] !== '' ? p['基準点コード'] : '';
     div.append(name, document.createElement('br'), kind_el, document.createElement('br'), code);
     mk.bindPopup(div);
     _overlay_layers.benchmark.addLayer(mk);
@@ -2955,10 +2958,15 @@ function _on_benchmark_result(url, result) {
   if (broken) _notify_tile_failure('benchmark');
 }
 
-async function fetch_tile(url, layer, signal) {
+// 引数の誤りは Promise を返さずに同期に投げる（LLD 9.2.3 の fetch_tile の 1）
+function fetch_tile(url, layer, signal) {
   if (typeof url !== 'string' || (layer !== 'contour' && layer !== 'benchmark') || Object.prototype.toString.call(signal) !== '[object AbortSignal]') {
     throw new TypeError('fetch_tile');
   }
+  return _ui_fetch_tile_body(url, layer, signal);
+}
+
+async function _ui_fetch_tile_body(url, layer, signal) {
   // 本文の処理を終えて返す直前にも取りやめを見る（LLD 9.2.3 の fetch_tile の 5）
   const work = async () => {
     const res = await fetch(url, {signal, cache: 'default'});

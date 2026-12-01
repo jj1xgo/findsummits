@@ -6841,7 +6841,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   - `_filter_state`（`{categories: {add, band_change, no_change, delete, review}, include_excluded: boolean, include_pending: boolean, enabled: boolean, unavailable: Array<string>}`。`categories` の 5 つの値は真偽値。初めは `categories` の 5 つと `include_excluded` と `include_pending` の 7 つの真偽値がどれも `true`、`enabled` が `false`、`unavailable` が `[]`。「出しているか」の状態、フィルターを使えるか、公開用で欠けた本の名前を持つ）。
   - `_feature_layers`（`Array<{layer, index: number, group: 'category' | 'delete_zone'}>`。`draw_features` が作ったレイヤーと、`_all_features` の中の位置。初めは `[]`）、`_search_timer`（`setTimeout` の値か `null`。検索の待ち）、`_popup_feature`（開いている popup のフィーチャの `_all_features` の中の位置か `null`。`draw_features` が点と線のレイヤーに付ける `popupopen` の受け手が位置を入れ、`popupclose` の受け手が、値がそのレイヤーの位置のときだけ `null` にする）。
 - 骨格の中で中身を決めてあるのは `#export-control`（`render_export_controls`）、`#status-marks`・`#toasts`・`#notice-history`・`#overlay`（`notify`）、`#exclusion-file`（`load_exclusion_file`）。`#map`（`init_map`。地図の部品は Leaflet が作る）。公開用だけが足す `#site-channel`・`#data-marks`・`#map-message`（骨格にない。足す場所は [9.2.3](#923-関数の細部)の `start_public`、中身は `render_public_status`）。`#meta`（`render_header`）、`#search-wrapper`（`show_search`）、`#filters`（`apply_filters`）、`#panel-toggle`・`#work-panel`（`open_work_panel`。パネルの中の節は内部の `_render_work_panel`）の中身と開閉は、それぞれの関数が決める（[9.2.3](#923-関数の細部)の「画面（画面の要素）」）。骨格の文言（題名の `findsummits viewer`、`作業パネル`、`知らせの履歴`）は [9.2.4](#924-メッセージ文面) の表に置く。
-- `<style>` の中身は、骨格の配置と、エクスポートの操作と知らせの要素と、地図を出せないときの表示と、ヘッダー・検索・フィルター・popup・作業パネルの見た目を次の表で決める。`body` の値はモックアップ（`docs/mockup/viewer_mockup.html`）に合わせる。ヘッダーの段の分け方と左右の位置は、骨格の要素の順を変えずに `order` で決める（HLD の [DEC196](30_HLD.md#4194-設計判断)「ヘッダーの見た目の順は CSS で決める」。作業用は `order` が 1・3 の題名とメタデータが 1 段目、5〜8 のフィルター・検索・状態の印・作業パネルの開閉が 2 段目。公開用は版の区分〈9〉が 2 段目の右端、データの印〈7〉が検索の後）。
+- `<style>` の中身は、骨格の配置と、エクスポートの操作と知らせの要素と、地図を出せないときの表示と、ヘッダー・検索・フィルター・popup・作業パネルの見た目を次の表で決める。`body` の文字の値（`font-family`・`font-size`）は、HLD の時点のモックアップ（`docs/mockup/viewer_mockup.html`）から採った。ヘッダーの段の分け方と左右の位置は、骨格の要素の順を変えずに `order` で決める（HLD の [DEC196](30_HLD.md#4194-設計判断)「ヘッダーの見た目の順は CSS で決める」。作業用は `order` が 1・3 の題名とメタデータが 1 段目、5〜8 のフィルター・検索・状態の印・作業パネルの開閉が 2 段目。公開用は版の区分〈9〉が 2 段目の右端、データの印〈7〉が検索の後）。
 
   | 選択子 | 性質と値 |
   |---|---|
@@ -6865,10 +6865,10 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   | `.export-btn:hover` | `background: #e0e0e0` |
   | `.lib-mark` | `font-size: 11px`・`white-space: nowrap` |
   | `.lib-mark[data-state="ok"]`・`[data-state="loading"]`・`[data-state="unavailable"]` | `color` がそれぞれ `#2e7d32`・`#666`・`#c62828` |
-  | `#status-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px`・`min-width: 0`・`flex: 0 1 auto`・`order: 7` |
+  | `#status-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px`・`min-width: 0`・`flex: 1 1 0`・`order: 7`（基準の幅を 0 にして、2 段目の残りの幅を使い、入りきらない印はこの箱の中で折り返す。`auto` にすると、印の幅の合計が残りの幅を超えたときに箱ごと次の段へ回り、後ろの `#panel-toggle` も次の段へ送られる。HLD 4.19.2 の「画面」のヘッダー） |
   | `#status-marks:empty` | `display: none` |
   | `.status-mark` | `padding: 2px 6px`・`border-radius: 3px`・`background: #fff3cd`・`border: 1px solid #e0c36a`・`font-size: 12px`・`white-space: nowrap` |
-  | `#data-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px`・`order: 7` |
+  | `#data-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px`・`min-width: 0`・`flex: 1 1 0`・`order: 7`（`#status-marks` と同じ理由。後ろの `#site-channel` を 2 段目の右端に残す） |
   | `#data-marks[hidden]` | `display: none`（`display: flex` が `hidden` 属性の既定の非表示を上書きするので、`#overlay[hidden]` と同じに足す） |
   | `.data-mark` | `padding: 2px 6px`・`border-radius: 3px`・`background: #fff3cd`・`border: 1px solid #e0c36a`・`font-size: 12px`・`white-space: nowrap` |
   | `.site-channel` | `padding: 2px 8px`・`border-radius: 3px`・`border: 1px solid #ccc`・`background: #f5f5f5`・`color: #555`・`font-size: 12px`・`white-space: nowrap` |
@@ -7217,7 +7217,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
 
 ##### 地図の描画（画面の要素）
 
-HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 つ（`init_map`・`draw_features`・`draw_contours`・`draw_mesh_grid`・`draw_benchmarks`・`fetch_tile`）。処理の正本は [HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「地図の描画」から「地図の描画のメモリ」までの各段落で、数値と色はモックアップ（`docs/mockup/viewer_mockup.html`）と同じにする。計算の関数（[9.1.3](#913-関数の細部)の「地図の描画」の群）は、名前でそのまま呼ぶ。見出しは、9.1.3 の群の見出し「地図の描画」とアンカーが重ならないよう、「地図の描画（画面の要素）」にする。関数の並びは HLD 3.7.3 の表の順。
+HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 つ（`init_map`・`draw_features`・`draw_contours`・`draw_mesh_grid`・`draw_benchmarks`・`fetch_tile`）。処理の正本は [HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「地図の描画」から「地図の描画のメモリ」までの各段落で、数値と色は HLD 4.19.2 のとおり（HLD がモックアップ `docs/mockup/viewer_mockup.html` から採った値。今のモックアップ `docs/mockup/lld_mockup.html` も同じ値）。計算の関数（[9.1.3](#913-関数の細部)の「地図の描画」の群）は、名前でそのまま呼ぶ。見出しは、9.1.3 の群の見出し「地図の描画」とアンカーが重ならないよう、「地図の描画（画面の要素）」にする。関数の並びは HLD 3.7.3 の表の順。
 
 この群の内部の決まり（どの関数も使う）を先に書く。
 
