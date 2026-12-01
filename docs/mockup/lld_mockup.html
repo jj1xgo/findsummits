@@ -3784,7 +3784,7 @@ function _render_work_panel() {
     up.appendChild(document.createTextNode(ut.note !== null ? ut.note : ut.update));
     ul_sec.appendChild(up);
     const src = _ui_el('div', {class: 'wp-source'}, '出典: ');
-    src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, 'https://little-ctc.com/sota_hp/'));
+    src.appendChild(_ui_el('a', {href: 'https://little-ctc.com/sota_hp/', target: '_blank', rel: 'noopener'}, '山岳データ登録変更リスト（ジオサミットでひとこえ）'));
     ul_sec.appendChild(src);
     const notices = Array.isArray(md.updatelist_notices) ? md.updatelist_notices : [];
     if (notices.length === 0) {
@@ -3798,7 +3798,9 @@ function _render_work_panel() {
         const tr = _ui_el('tr');
         for (const k of ['kind', 'reason', 'year', 'row', 'action', 'target', 'applicant', 'applied_on', 'value']) {
           const v = n !== null && typeof n === 'object' ? n[k] : undefined;
-          tr.appendChild(_ui_el('td', null, v === null || v === undefined ? '' : String(v)));
+          const kind_names = {unreadable_row: '読めない行', unknown_id: 'SOTA サミットリストに無い ID の行', ambiguous_region: '地域コードが複数のアソシエーションに重なる行', unmatched_add: '当たらなかった追加の申請', unreadable_update: 'Update の日付が読めない年の表'};
+          const text = v === null || v === undefined ? '' : (k === 'kind' && Object.prototype.hasOwnProperty.call(kind_names, v) ? kind_names[v] : String(v));
+          tr.appendChild(_ui_el('td', null, text));
         }
         table.appendChild(tr);
       }
