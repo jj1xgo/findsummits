@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-09-28 |
-| 最終更新日 | 2026-11-29 |
+| 最終更新日 | 2026-12-01 |
 | ステータス | 確定 |
 | 参照 SRS | [`20_SRS.md`](20_SRS.md) |
 
@@ -4445,7 +4445,7 @@ JavaScript の既定の文字列の比べ方は UTF-16 の符号単位の順で�
 
 **Cloudflare の設定**（[DEC184](#4204-設計判断)「組み立ては Workers Builds で動かす」）：
 
-1. 設定ファイルはリポジトリのルートの `wrangler.jsonc` とし、静的アセットの置き場（`assets.directory`）に組み立ての出力先を書く。Worker のスクリプトは置かない。資料には、静的アセットだけで Worker Previews を使う例として、最上位に空の `"previews": {}` を置く形がある。中身の残り（Worker の名前、互換の日付など）は CMP8（公開用ビューア）の実装の段で決める。
+1. 設定ファイルはリポジトリのルートの `wrangler.jsonc` とし、静的アセットの置き場（`assets.directory`）に組み立ての出力先を書く。Worker のスクリプトは置かない。資料には、静的アセットだけで Worker Previews を使う例として、最上位に空の `"previews": {}` を置く形がある。中身の残り（互換の日付など）は CMP8（公開用ビューア）の実装の段で決める。
 2. **存在しないパスは 404**。`assets.not_found_handling` を `"none"` と明示し、存在しないパスに 404 を返させる。既定と同じ値だが、`index.html` への置き換え（`"single-page-application"`）に変えると、無い本の要求に 200 でテンプレートが返り、下の「公開用データの読み込み」の「取れない」の判定が崩れるため、明示する。`/` と `/index.html` の扱い（`assets.html_handling`）は既定の `"auto-trailing-slash"` のままとし、`/` でテンプレートが返ることを実装の段で確かめる（[#200](https://github.com/jj1xgo/findsummits/issues/200)「CMP8 の実装の段で、組み立てを作り Cloudflare の設定を確かめる」）。
 3. **トリガーを 2 つ作る**。Workers Builds の組み立てのトリガーを本番とプレビューの 2 つにし、本番は `main` だけ、プレビューは `devel` だけを組み立ての対象にする（Builds API の `branch_includes`）。どちらも組み立てのコマンドは `bash scripts/build_public_site.sh --branch "$WORKERS_CI_BRANCH"` とする。配信のコマンドは、本番が `npx wrangler deploy`、プレビューが `npx wrangler preview --name devel` とする（プレビューの名前を明示し、ブランチの名前から名前を作る規則に頼らない）。組み立てのコマンドは `wrangler.jsonc` ではなく Workers Builds の側に置く（`wrangler.jsonc` の組み立ての設定は Workers Builds が使わない）。
 4. wrangler は 4.136.3 以上を使う（Worker Previews に要る版。資料によって 4.135.0 と 4.136.3 に分かれるので、高い方を採る）。版の指定のしかたは CMP8 の実装の段で決める。
