@@ -5065,7 +5065,7 @@ dominant_peak = min(candidates, key=key)
 1. `summitslist_date`: `ref_date.isoformat()`（`YYYY-MM-DD`）。
 2. `generated_at`: `now.astimezone(datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')`（秒より下は切り捨てる。UTC でない時差の `now` も UTC に直す）。
 3. `updatelist_file`: `updatelist.file_name`。
-4. `updatelist_updates`: `updatelist.updates` の順のまま（ファイルに年の表が現れる順で、実物は新しい年から。[HLD 4.9.2](30_HLD.md#492-処理の流れ)の「新しい年から」はこの順を指す）、`{'year': u.year, 'update': u.update}` の `list`。`update` が空文字の年は空文字のまま。
+4. `updatelist_update`: `max((u.update for u in updatelist.updates if u.update), default='')`。年の表の並び（ファイルに現れる順）の最初の値ではなく、空文字でない `update` の値で最も大きいものを採る。`update` は `read_updatelist` が `YYYY-MM-DD` と確かめた字句か空文字なので、字句の大小は日付の前後と同じになる。空文字でないものが無い（どの年の表の日付も読めない、または `updates` が空）なら空文字（[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)。読めない年の表は `updatelist_notices` に `unreadable_update` で残る）。
 5. `updatelist_notices`: `notices` の順のまま、`Notice` の 9 項目（`kind`・`reason`・`year`・`row`・`action`・`target`・`applicant`・`applied_on`・`value`）を、同じ名前の同じ順の `dict` にした `list`。`row` が `None` のものは `None`。
 6. `gsi_tile_latest_date`: 内部の関数 `_tile_latest_date(tiles_dir)` の値。理由が返ったら（`None` でなければ）、警告の材料 `('MT2', <1 行目>)`（[7.5.4](#754-メッセージ文面)）を `warnings` に足す。
 7. `attribution`・`source_url`・`license_url`: `_ATTRIBUTION`・`_SOURCE_URL`・`_LICENSE_URL`。
@@ -5618,7 +5618,7 @@ dominant_peak = min(candidates, key=key)
   - `_lon_abs_limit = 1000000`（`visible_tiles` が受ける経度の絶対値の上限。100 万度。ズーム 19 でもタイル番号が 2⁵³ より十分小さく、1 ずつ数えられる）。
   - `_tile_queue_limit = 6`（同時に読むタイルの数の上限。同「ブラウザ内の並行処理」）。
 - 内部の定数（画面の群が使う）:
-  - `_unknown_text = '不明'`・`_updatelist_none_text = '登録変更リストの記録なし'`・`_utc_suffix = ' (UTC)'`（先頭は半角の空白 1 つ。[HLD 4.20.2](30_HLD.md#4202-処理の流れ)の「メタデータ」の字句と、日時の添え方）。
+  - `_unknown_text = '不明'`・`_updatelist_none_text = '登録変更リストの記録なし'`・`_utc_suffix = ' (UTC)'`・`_jst_suffix = ' (JST)'`（どちらも先頭は半角の空白 1 つ。[HLD 4.20.2](30_HLD.md#4202-処理の流れ)の「メタデータ」の字句と、日時の添え方）。
   - `_date_re = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/`・`_utc_datetime_re = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/`（[HLD 4.9.2](30_HLD.md#492-処理の流れ)の「出力の組み立て」の 3「metadata を作る」が書く形。日付として正しいかは見ない）。
   - `_search_limit = 10`・`_search_lat_range = [20, 46]`・`_search_lon_range = [122, 154]`（[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「検索」の候補の数と、移る範囲。両端を含む）。
   - `_latlon_query_re = /^([+-]?[0-9]+\.?[0-9]*)(?:\s*,\s*|\s+)([+-]?[0-9]+\.?[0-9]*)$/`（緯度経度の形。半角にそろえて前後の空白を除いた入力の全体に当てる。数は符号と小数点と小数を含んでよく、`35.` も受ける。`.5` と指数の `1e2` は受けない。区切りはコンマ〈前後の空白を許す〉か 1 つ以上の空白）。
@@ -5630,7 +5630,7 @@ dominant_peak = min(candidates, key=key)
 - メッシュの配置（`MeshLayout`）: `{bounds: [[number, number], [number, number]], label: {lat: number, lon: number, font_size: number} | null}`（キーはどれもこの順）。`bounds` は `mesh_to_latlon` の返す値の形（`[[南端の緯度, 西端の経度], [北端の緯度, 東端の経度]]`）、`label` はラベルの位置と文字の大きさ（ピクセル）で、出さないときは null。
 - 待ち行列（`TileQueue`）: `{active: Array<string>, waiting: Array<string>}`（キーはこの順）。`active` は読んでいる途中の URL を読み始めた順に、`waiting` は待っている URL を入った順に並べたもの。同じ URL は 2 つの配列を合わせて 1 つまで。待ち行列は値で受けて新しい値で返す（`contour_tile_cache` のように書き換えない）。持つのは同時 6 と待ちの数十件で、写しても軽く、UT で前後の値を比べやすいため。画面は返した `queue` を次の呼び出しに渡す。
 - 待ち行列の結果（`TileQueueResult`）: `{queue: TileQueue, start: Array<string>, cancel: Array<string>, dropped: Array<string>}`（キーはこの順）。意味は `tile_queue`。
-- メタデータの表示（`MetadataText`）: `{summitslist_date: string, gsi_tile_latest_date: string, generated_at: string, software_version: string, updatelist: {items: Array<{year: string, update: string}>, note: string | null}}`（キーはどれもこの順）。意味は `format_metadata`。見出しの字句は含めない。見出しは画面の並べ方で、`format_metadata` は値の字句だけを決めるため（見出しは 9.2 が書く）。
+- メタデータの表示（`MetadataText`）: `{summitslist_date: string, gsi_tile_latest_date: string, generated_at: string, software_version: string, updatelist: {update: string | null, note: string | null}}`（キーはどれもこの順。`updatelist` は、`update` と `note` のどちらか一方だけが文字列で、もう一方は `null`）。意味は `format_metadata`。見出しの字句は含めない。見出しは画面の並べ方で、`format_metadata` は値の字句だけを決めるため（見出しは 9.2 が書く）。
 - 検索の結果（`SearchResult`）: `{kind: 'empty'} | {kind: 'latlon', lat: number, lon: number, inside: boolean} | {kind: 'text', indices: Array<number>}`（キーはこの順）。意味は `match_search`。
 - 応答の結果（`FetchOutcome`）: `{failed: boolean, status: number | null, body: string | null}`（キーはこの順）。画面が `fetch` の結果をこの形にして渡す。`failed` は、通信に失敗したか、待つ時間の上限を超えたか（本文を受け終わる前を含む）、本文を読めなかったときに真で、そのとき `status` と `body` は null。偽のときは、`status` が応答の状態（整数）、`body` が本文を UTF-8 の文字列にしたもの（`Response.text()` の値。2xx でない応答も読む）。`Response` でなくこの値で受けるのは、計算の要素が `fetch` に触れず（[9.1.1](#911-ファイル割付)）、UT で応答を作りやすいため。待つ時間の上限を超えたことと通信の失敗は、どちらも「取れない」なので 1 つの `failed` にまとめる（画面の `start_public` が、取りやめと本文の読み取りの失敗を `failed: true` にする）。2xx でない応答でも本文を読んで `body` を文字列にするのは、形を 1 つにして確かめを短くするため（404 の本文は小さい）。`body` が null になるのは `failed` が真のときだけ。
 - 1 本の結果（`PublicFileResult`）: `{kind: 'loaded', data: object} | {kind: 'unavailable'} | {kind: 'unreadable'}`（キーはこの順）。`'loaded'` は「読めた」で、`data` は解析した GeoJSON（`type`・`metadata`・`features` を持つオブジェクト）。`'unavailable'` は「取れない」、`'unreadable'` は「読めない」（[HLD 4.20.2](30_HLD.md#4202-処理の流れ)の 1 本の結果の表）。
@@ -5754,7 +5754,7 @@ HLD 4.19.2 の導き方の 1〜6 である（[DEC133](30_HLD.md#4194-設計判�
    | `notices` | `apply_manual_deletes` の通知を `summit_code` の `compare_code_points` の順に並べたものの後に、`apply_name_edits` の通知を、通知の `target`・`lon`・`lat`・`summit_code`・`action` を識別キーとみなした識別キーの順に並べたものを続けた新しい配列 |
    | `errors` | `copy_features` の `errors` の後に `apply_exclusions` の `errors` を続けた新しい配列 |
 
-- **識別キーの順**（内部の関数 `_compare_record_keys(a: RecordKey, b: RecordKey) -> -1 | 0 | 1`。HLD 4.19.2 の「除外判断ファイル」の `records` の並び。`build_exclusion_file` も使う）: `target` が違えば `'existing'` を前にする。既存どうしは `action` を、次に `summit_code` を `compare_code_points` で比べる。新設どうしは `lat` を、次に `lon` を数の昇順で比べる（新設の `action` は比べない。名前の通知の新設は `action` が null のため）。どれも同じなら 0。記録の中で識別キーは重ならない（`apply_edit` と読み込みが重ねない）ので、並びは一意に決まる。並べ替えは写した配列で行い、`record` の配列の並びを変えない。記録の要素は `target`・`lon`・`lat`・`summit_code`・`action` を持つので、そのまま渡せる（名前の通知も同じ 5 つのキーを持つ）。
+- **識別キーの順**（内部の関数 `_compare_record_keys(a: RecordKey, b: RecordKey) -> -1 | 0 | 1`。HLD 4.19.2 の「除外判断ファイル」の `records` の並び。`build_exclusion_file` も使う）: `target` が違えば `'existing'` を前にする。既存どうしは、`action` を `compare_code_points` で比べ、同じなら `summit_code` を `compare_code_points` で比べる（既存の `action` は `'band_change'` と `'delete'` で、`'band_change'` が前。`summit_code` の順より `action` の順を先に見る）。新設どうしは `lat` を、次に `lon` を数の昇順で比べる（新設の `action` は比べない。名前の通知の新設は `action` が null のため）。どれも同じなら 0。記録の中で識別キーは重ならない（`apply_edit` と読み込みが重ねない）ので、並びは一意に決まる。並べ替えは写した配列で行い、`record` の配列の並びを変えない。記録の要素は `target`・`lon`・`lat`・`summit_code`・`action` を持つので、そのまま渡せる（名前の通知も同じ 5 つのキーを持つ）。
 - **一覧と通知の並び**: 台帳の一覧と申請に戻した記録の一覧は、記録の識別キーの順にし、通知は「担当者指定削除の通知（コードの順）→ 名前と根拠の通知（識別キーの順）」にする。記録を入れた順は結果に効かない（HLD 4.19.2 の導き方の 6）。候補の一覧・申請に戻す候補の一覧・親が申請済みの削除の一覧・プログラムの誤りは、状態の並びの順で作られるので、記録の順によらず、そのまま返す。
 - **申請可否**（台帳の一覧の `applicable`）: 台帳の要素の `candidate` が null なら null にする（`'not_unique'` は今の候補が 2 つ以上あって、どの候補の申請可否かが一意に決まらないため null にする）。そうでなければ、その候補の行を生む点（`candidates[candidate].index` の点）の、申請に戻した記録を当てた後のプロパティで決める。`application_exclusion === ''` で、かつ「`pending_match === 'same'` で `pending_return === false`（申請済みで、戻していない）」ではないとき `true`（今回は申請対象）、ほかは `false`。除外を適用した要素は、自分の除外で `false` になる。画面は、未適用で `applicable` が `true` の要素に「前回の除外は未適用。今回は申請対象」を出す（SRS [FR-019](20_SRS.md#fr-019-html-ビューア機能仕様)。文面は 9.2）。
 - **メモリ**（[HLD 5.2](30_HLD.md#52-nfr-002-メモリ使用量)の「実測の計画」の 7「ブラウザのビューア」）: 操作のたびに `copy_features` で全フィーチャを浅く写す（群の前置きのとおり）ことの重さは、CMP7 の実装の後に測る。LLD はこれ以上の手当てを決めない。
@@ -6637,7 +6637,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
 3. `gsi_tile_latest_date`: 値が文字列でないか空文字なら `_unknown_text`（HLD の「空の文字列のときは … 不明」）。`_utc_datetime_re` に合えば、値の先頭の 10 文字（日付）に `_utc_suffix` をつないだもの（`'2026-04-28 (UTC)'`）。ほかの文字列はそのまま。
 4. `generated_at`: 内部の関数 `_format_generated_at(<値>)` の値。`_format_generated_at(value: *) -> string` は、`value` が文字列でないか空文字なら `_unknown_text`。`_utc_datetime_re` に合えば、値の先頭の 10 文字（日付）、半角の空白 1 つ、値の 12 文字目から 19 文字目の 8 文字（`slice(11, 19)`。時刻）、`_utc_suffix` をこの順につないだもの（`'2026-05-13 00:00:00 (UTC)'`）。ほかの文字列はそのまま（公開用の群の `check_generated_at_mix` も使う）。
 5. `software_version`: 値が文字列でないか、空文字か、`'unknown'` なら `_unknown_text`（HLD の「`software_version` が `unknown` のとき … 不明」）。ほかはそのまま。
-6. `updatelist`: `updatelist_updates` が配列でない（無いときを含む）なら `{items: [], note: _updatelist_none_text}`（HLD の「`updatelist_updates` が無い古いデータでは … 登録変更リストの記録なし」）。配列なら `note` は null、`items` は要素ごとに `{year, update}` を並べたもの（並びは配列のまま。新しい年から）。`year` は、要素がオブジェクトで `year` が整数なら `String(<year>)`、ほかは `_unknown_text`。`update` は、要素がオブジェクトで `update` が文字列で `_date_re` に合えばそのまま（UTC を添えない。HLD の「ページの日付のまま」）、ほか（空文字を含む）は `_unknown_text`（HLD の「日付が空の年の表は「不明」」）。空の配列なら `items` は空で `note` は null。
+6. `updatelist`: `metadata` が `updatelist_update` のキーを持たない（`'updatelist_update' in metadata` が偽。年の表ごとの `updatelist_updates` だけを持つ前の版のデータを含む）なら `{update: null, note: _updatelist_none_text}`（HLD の「`updatelist_update` が無い古いデータでは … 登録変更リストの記録なし」）。キーを持てば `note` は `null` で、`update` は、値が文字列で `_date_re` に合えば値に `_jst_suffix` をつないだもの（`'2026-10-14 (JST)'`。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）、ほか（空文字、形の違う文字列、`null`、数などの文字列でない値）は `_unknown_text`。
 
 - 形に合わない値（文字列の形が違う、型が違う）を止めずに字句で出す。ヘッダーの表示で画面全体を止めないため（HLD 4.19.2 の「読めないとき」の「使えないものだけをそれと分かるように示し、ビューア全体は止めない」の趣旨）。形が違う文字列は加工せず、そのまま出す（UTC を添えない。形が分からない値に UTC と書かないため）。
 
@@ -6841,13 +6841,15 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   - `_filter_state`（`{categories: {add, band_change, no_change, delete, review}, include_excluded: boolean, include_pending: boolean, enabled: boolean, unavailable: Array<string>}`。`categories` の 5 つの値は真偽値。初めは `categories` の 5 つと `include_excluded` と `include_pending` の 7 つの真偽値がどれも `true`、`enabled` が `false`、`unavailable` が `[]`。「出しているか」の状態、フィルターを使えるか、公開用で欠けた本の名前を持つ）。
   - `_feature_layers`（`Array<{layer, index: number, group: 'category' | 'delete_zone'}>`。`draw_features` が作ったレイヤーと、`_all_features` の中の位置。初めは `[]`）、`_search_timer`（`setTimeout` の値か `null`。検索の待ち）、`_popup_feature`（開いている popup のフィーチャの `_all_features` の中の位置か `null`。`draw_features` が点と線のレイヤーに付ける `popupopen` の受け手が位置を入れ、`popupclose` の受け手が、値がそのレイヤーの位置のときだけ `null` にする）。
 - 骨格の中で中身を決めてあるのは `#export-control`（`render_export_controls`）、`#status-marks`・`#toasts`・`#notice-history`・`#overlay`（`notify`）、`#exclusion-file`（`load_exclusion_file`）。`#map`（`init_map`。地図の部品は Leaflet が作る）。公開用だけが足す `#site-channel`・`#data-marks`・`#map-message`（骨格にない。足す場所は [9.2.3](#923-関数の細部)の `start_public`、中身は `render_public_status`）。`#meta`（`render_header`）、`#search-wrapper`（`show_search`）、`#filters`（`apply_filters`）、`#panel-toggle`・`#work-panel`（`open_work_panel`。パネルの中の節は内部の `_render_work_panel`）の中身と開閉は、それぞれの関数が決める（[9.2.3](#923-関数の細部)の「画面（画面の要素）」）。骨格の文言（題名の `findsummits viewer`、`作業パネル`、`知らせの履歴`）は [9.2.4](#924-メッセージ文面) の表に置く。
-- `<style>` の中身は、骨格の配置と、エクスポートの操作と知らせの要素と、地図を出せないときの表示と、ヘッダー・検索・フィルター・popup・作業パネルの見た目を次の表で決める。`body` の値はモックアップ（`docs/mockup/viewer_mockup.html`）に合わせる。
+- `<style>` の中身は、骨格の配置と、エクスポートの操作と知らせの要素と、地図を出せないときの表示と、ヘッダー・検索・フィルター・popup・作業パネルの見た目を次の表で決める。`body` の値はモックアップ（`docs/mockup/viewer_mockup.html`）に合わせる。ヘッダーの段の分け方と左右の位置は、骨格の要素の順を変えずに `order` で決める（HLD の [DEC196](30_HLD.md#4194-設計判断)「ヘッダーの見た目の順は CSS で決める」。作業用は `order` が 1・3 の題名とメタデータが 1 段目、5〜8 のフィルター・検索・状態の印・作業パネルの開閉が 2 段目。公開用は版の区分〈9〉が 2 段目の右端、データの印〈7〉が検索の後）。
 
   | 選択子 | 性質と値 |
   |---|---|
   | `body` | `margin: 0`・`font-family: sans-serif`・`font-size: 13px` |
   | `#app` | `display: flex`・`flex-direction: column`・`height: 100vh` |
-  | `#header` | `display: flex`・`align-items: center`・`gap: 16px`・`padding: 6px 12px`・`border-bottom: 1px solid #ccc`・`flex-shrink: 0` |
+  | `#header` | `display: flex`・`flex-wrap: wrap`・`align-items: center`・`gap: 16px`・`row-gap: 4px`・`padding: 6px 12px`・`border-bottom: 1px solid #ccc`・`flex-shrink: 0` |
+  | `#header::after` | `content: ''`・`order: 4`・`flex-basis: 100%`・`height: 0`（1 段目と 2 段目の区切り。`order` が 4 以下の要素が 1 段目、5 以上が 2 段目に並ぶ） |
+  | `#title` | `margin: 0`・`font-size: 14px`・`font-weight: bold`・`white-space: nowrap`・`order: 1` |
   | `#main` | `display: flex`・`flex: 1`・`min-height: 0` |
   | `#map-wrap` | `position: relative`・`flex: 1` |
   | `#map` | `position: absolute`・`inset: 0` |
@@ -6863,12 +6865,14 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   | `.export-btn:hover` | `background: #e0e0e0` |
   | `.lib-mark` | `font-size: 11px`・`white-space: nowrap` |
   | `.lib-mark[data-state="ok"]`・`[data-state="loading"]`・`[data-state="unavailable"]` | `color` がそれぞれ `#2e7d32`・`#666`・`#c62828` |
-  | `#status-marks` | `display: flex`・`gap: 6px` |
+  | `#status-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px`・`min-width: 0`・`flex: 0 1 auto`・`order: 7` |
+  | `#status-marks:empty` | `display: none` |
   | `.status-mark` | `padding: 2px 6px`・`border-radius: 3px`・`background: #fff3cd`・`border: 1px solid #e0c36a`・`font-size: 12px`・`white-space: nowrap` |
-  | `#data-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px` |
+  | `#data-marks` | `display: flex`・`flex-wrap: wrap`・`gap: 6px`・`order: 7` |
   | `#data-marks[hidden]` | `display: none`（`display: flex` が `hidden` 属性の既定の非表示を上書きするので、`#overlay[hidden]` と同じに足す） |
   | `.data-mark` | `padding: 2px 6px`・`border-radius: 3px`・`background: #fff3cd`・`border: 1px solid #e0c36a`・`font-size: 12px`・`white-space: nowrap` |
   | `.site-channel` | `padding: 2px 8px`・`border-radius: 3px`・`border: 1px solid #ccc`・`background: #f5f5f5`・`color: #555`・`font-size: 12px`・`white-space: nowrap` |
+  | `#site-channel` | `order: 9`・`margin-left: auto`（公開用の版の区分を 2 段目の右端に置く） |
   | `.site-channel[data-channel="release"]` | `background: #e8f5e9`・`border-color: #2e7d32`・`color: #2e7d32` |
   | `.site-channel[data-channel="dev"]` | `background: #fff3e0`・`border-color: #e65100`・`color: #e65100` |
   | `.site-channel[data-channel="unknown"]` | `background: #ffebee`・`border-color: #c62828`・`color: #c62828` |
@@ -6880,11 +6884,16 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   | `.overlay-button` | `margin: 8px 8px 0 0`・`padding: 4px 12px`・`font-size: 13px`・`cursor: pointer` |
   | `.storage-keys` | `border-collapse: collapse`・`font-size: 12px` |
   | `.storage-keys th`・`.storage-keys td` | `border: 1px solid #ccc`・`padding: 2px 6px`・`text-align: left` |
-  | `#meta` | `color: #666`・`font-size: 12px` |
-  | `.meta-list` | `display: grid`・`grid-template-columns: max-content auto`・`row-gap: 2px`・`column-gap: 6px`・`align-items: baseline`・`margin: 0` |
+  | `#meta` | `color: #666`・`font-size: 12px`・`flex-shrink: 0`・`order: 3`・`margin-left: auto` |
+  | `.meta-list` | `display: grid`・`grid-template-columns: repeat(6, max-content)`・`row-gap: 2px`・`column-gap: 6px`・`align-items: baseline`・`margin: 0` |
   | `.meta-list dt`・`.meta-list dd` | `margin: 0` |
-  | `.meta-update strong` | `color: #000` |
-  | `#search-wrapper` | `position: relative` |
+  | `.meta-list dd` | `white-space: nowrap` |
+  | `.meta-list dt:nth-of-type(1)`・`.meta-list dd:nth-of-type(1)` | `grid-row: 1`。`grid-column` は `dt` が `1`、`dd` が `2`（サミットリスト基準日） |
+  | `.meta-list dt:nth-of-type(2)`・`.meta-list dd:nth-of-type(2)` | `grid-row: 1`。`grid-column` は `dt` が `3`、`dd` が `4`（解析日時） |
+  | `.meta-list dt:nth-of-type(3)`・`.meta-list dd:nth-of-type(3)` | `grid-row: 1`。`grid-column` は `dt` が `5`、`dd` が `6`（ソフトウェアVer.） |
+  | `.meta-list dt:nth-of-type(4)`・`.meta-list dd:nth-of-type(4)` | `grid-row: 2`。`grid-column` は `dt` が `1`、`dd` が `2`（地理院タイル更新日。基準日の下） |
+  | `.meta-list dt.meta-updatelist`・`.meta-list dd.meta-updatelist` | `grid-row: 2`。`grid-column` は `dt` が `3`、`dd` が `4`（登録変更リスト） |
+  | `#search-wrapper` | `position: relative`・`order: 6`・`flex-shrink: 0`・`margin-left: 24px` |
   | `#search` | `width: 280px`・`padding: 4px 8px`・`font-size: 12px`・`border: 1px solid #bbb`・`border-radius: 4px` |
   | `#search:focus` | `border-color: #4D7A20`・`outline: none`・`box-shadow: 0 0 0 2px rgba(77,122,32,0.15)` |
   | `#suggest` | `position: absolute`・`top: calc(100% + 3px)`・`left: 0`・`width: 360px`・`max-height: 240px`・`overflow-y: auto`・`background: #fff`・`border: 1px solid #bbb`・`border-radius: 4px`・`box-shadow: 0 4px 12px rgba(0,0,0,0.15)`・`z-index: 2000` |
@@ -6895,7 +6904,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   | `.suggest-name` | `color: #555`・`flex: 1`・`overflow: hidden`・`text-overflow: ellipsis`・`white-space: nowrap` |
   | `.suggest-elev` | `color: #888`・`font-size: 11px`・`white-space: nowrap` |
   | `.suggest-empty` | `padding: 5px 10px`・`font-size: 12px`・`color: #888` |
-  | `#filters` | `display: flex`・`flex-wrap: wrap`・`align-items: center`・`gap: 4px 10px` |
+  | `#filters` | `display: grid`・`grid-template-columns: repeat(4, max-content)`・`align-items: center`・`gap: 4px 10px`・`flex-shrink: 0`・`order: 5` |
   | `.filter-label` | `font-size: 12px`・`color: #555`・`white-space: nowrap` |
   | `#filters label` | `display: flex`・`align-items: center`・`gap: 4px`・`font-size: 12px`・`cursor: pointer`・`white-space: nowrap` |
   | `#filters input[type="checkbox"]` | `cursor: pointer`・`width: 13px`・`height: 13px`・`accent-color: currentColor` |
@@ -6926,11 +6935,11 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   | `.popup-raw summary` | `font-size: 11px`・`color: #888`・`cursor: pointer` |
   | `.popup-raw-row` | `font-size: 11px`・`font-family: monospace`・`color: #555`・`margin: 1px 0` |
   | `.popup-raw-row span` | `color: #333`・`font-weight: bold` |
-  | `#panel-toggle` | `padding: 4px 12px`・`font-size: 13px`・`cursor: pointer`・`border: 1px solid #888`・`background: #f5f5f5`・`border-radius: 3px` |
+  | `#panel-toggle` | `padding: 4px 12px`・`font-size: 13px`・`cursor: pointer`・`border: 1px solid #888`・`background: #f5f5f5`・`border-radius: 3px`・`flex-shrink: 0`・`margin-left: auto`・`white-space: nowrap`・`order: 8` |
   | `#work-panel` | `box-sizing: border-box`・`width: 360px`・`flex-shrink: 0`・`overflow-y: auto`・`border-left: 1px solid #ccc`・`padding: 8px 12px` |
   | `.wp-section` | `margin-bottom: 12px` |
   | `.wp-section h2` | `margin: 0 0 4px`・`font-size: 13px` |
-  | `.wp-list`・`.wp-updates` | `margin: 4px 0`・`padding-left: 16px` |
+  | `.wp-list` | `margin: 4px 0`・`padding-left: 16px` |
   | `.wp-item` | `margin: 4px 0`・`font-size: 12px` |
   | `.wp-status`・`.wp-reason` | `margin-left: 6px`・`color: #555` |
   | `.wp-cond`・`.wp-note`・`.wp-file`・`.wp-source`・`.wp-count` | `font-size: 11px`・`color: #555` |
@@ -7071,7 +7080,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
   8. `p` が null でなく、`_map` が null でなく、位置 `p` のレイヤー（`_feature_layers` の `index` が `p` の要素）が地図にあれば、そのレイヤーの `openPopup()`。描き直しでレイヤーが作り直されるので、操作の後も同じ点の popup を開いたまま保つ（[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「フィルター」の「対象の点と popup を開いたまま保つ」）。6 の後に開くので、操作で隠れる点も表示に戻してから開く。入力欄の途中の値は、作り直しで捨てる。
   9. `_derived.notices` は出さない（出すのは `start_working` と、記録を入れ替える関数。編集のたびには出し直さない）。
 - `_check_writable() -> boolean`: `_readonly` が偽なら `true`。真なら `notify('result', {text: <「読み直すまで受け付けない」の文>})` を呼んで `false` を返す（[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「別の画面での変更」の、読み直すまで記録を書く操作・除外判断の読み込み・エクスポートを受けない）。記録を書く操作と、除外判断の読み込みと、`run_export` は、始めにこれを呼び、`false` なら記録も保存も変えずに止める。止めた後の画面の扱いは各関数の節で決める（`show_storage_keys` の 4 は一覧に戻し、`load_exclusion_file` の 3 の `置き換える` は確認を閉じ、`build_popup` の 6 の、入力欄の `change` から来た操作と「申請から除外」は、その欄〈「申請から除外」は理由の欄〉の `value` を popup を作ったときの値に戻す。ほかは画面も変えない）。文は [9.2.4](#924-メッセージ文面)。
-- `_record_label(r: {target, lon, lat, summit_code, action}) -> string`: 台帳・申請に戻した記録の要素と、名前の識別値（`IgnoredName` の `target`・`lon`・`lat`・`summit_code`・`action`）の両方に使う識別の文字列。`target` が `'existing'` なら `<summit_code> の<アクションの名>`、`'new'` なら `新設 緯度 <lat>・経度 <lon> の追加`。アクションの名は `add` が `追加`、`band_change` が `バンド変更`、`delete` が `削除`。新設のアクションは追加だけなので、新設は `action` を見ない（名前の識別値の新設は `action` が null）。`target` が `'existing'` でも `'new'` でもない値の動きは決めない（呼ぶ側はそのような値を渡さず、UT でも確かめない）。数は `String(<数>)` で文字にする。
+- `_record_label(r: {target, lon, lat, summit_code, action}) -> string`: 台帳・申請に戻した記録の要素と、名前の識別値（`IgnoredName` の `target`・`lon`・`lat`・`summit_code`・`action`）の両方に使う識別の文字列。`target` が `'existing'` なら `<summit_code> の<アクションの名>`、`'new'` なら `新設 緯度 <lat>・経度 <lon> の追加`。アクションの名は `add` が `追加`、`band_change` が `バンド変更`、`delete` が `削除`。新設のアクションは追加だけなので、新設は `action` を見ない（名前の識別値の新設は `action` が null）。`target` が `'existing'` でも `'new'` でもない値の動きは決めない（呼ぶ側はそのような値を渡さず、UT でも確かめない）。数は `String(<数>)` で文字にする。新設の識別キーの `lat`・`lon` はバッチの出力から来る値で、CMP4（地形解析エンジン）が [6.7](#67-analyze_terrain_csv) の `format_coord` で小数点 8 桁に書き、CMP5（統合突合）が字句を変えずに写したもの（HLD の [DEC104](30_HLD.md#494-設計判断)「入力から来る数は 10 進の値を変えずに書く」）なので、解析の範囲の座標（日本の緯度経度。絶対値が `1e-6` より大きい）では、`String()` は元の字句から末尾の `0` を除いたものになり、計算の誤差を持つ長い数にはならない（一般の数ではそう言えない。`String(1e-7)` は `'1e-7'`、`String(-0)` は `'0'` になる）。
 - `_ignored_name_text(item: IgnoredName) -> string`・`_ignored_manual_delete_text(item: IgnoredManualDelete) -> string`: [9.2.4](#924-メッセージ文面)の「外した名前の要素」「外した担当者指定削除の要素」の形。識別値が null（`IgnoredName` は `target` が null、`IgnoredManualDelete` は `summit_code` が null）なら、識別の部分を `<index + 1> 番目` にする（識別値が無い要素は位置だけで示す）。理由は `invalid` が `形が違う`、`duplicate` が `重なる`。`IgnoredName` の識別は `_record_label`、`IgnoredManualDelete` の識別は `summit_code`。
 - `_failure_text(f: ExclusionFileFailure) -> string`: `<kind の文>（<所>）`。`<所>` は `path` が `[]` なら括弧ごと書かない。そうでなければ、`path` の最初の要素をそのまま、後ろの要素は文字列なら `.<文字列>`、数なら `[<数>]` にしてつなぐ（例 `records[3].conditions.peak_lon`）。`kind` が `duplicate_key` のときは `（<所>。<path[0]>[<first>] と同じ識別キー）` にする。`kind` の文は [9.2.4](#924-メッセージ文面)。
 - `_notify_parse_result(p: StorageParseResult) -> undefined`: 今回の世代の値を受け入れた結果を知らせる（「読み直す」と、`start_working` が使う）。`p.rejected` が真なら [9.2.4](#924-メッセージ文面)の「今回の記録を採らない」を 1 つ出す。偽なら、`names_ignored` の要素ごとに `_ignored_name_text`、`manual_deletes_ignored` の要素ごとに `_ignored_manual_delete_text`、`exclusions_failure` が null でなければ「保存した除外台帳を採らない」、`pending_returns_failure` が null でなければ「保存した申請に戻した記録を採らない」を、この順に `notify('result', {text})` で 1 つずつ出す。
@@ -7234,7 +7243,7 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 �
 2. `leaflet_state` が `'ok'` でなければ（`'loading'` も同じ。`<head>` の同期の要素なので、画面の要素が動く時点で読み込み中なら使えない）、`#map` の中身を `<p class="map-unavailable">` 1 つにし、その `textContent` を [9.2.4](#924-メッセージ文面)の「地図を出せない」の文（`mode` が `'working'` なら、続けて「同、作業用で添える文」を空白なしで足す）にして、`_map` を null のままにして null を返す。
 3. Leaflet を広げるクラスを作る: `_triangle_marker_class`・`_delete_zone_renderer_class`（`draw_features` の 6）・`_contour_layer_class`（`draw_contours`）。`_contour_layer_class` の定義は `draw_contours` の「等高線のレイヤーのクラス」に書いてある（`init_map` の中で、ここで代入する）。続けて `_map = L.map('map', {preferCanvas: true, zoomControl: false, zoomSnap: 1, zoomDelta: 1, wheelDebounceTime: 100, wheelPxPerZoomLevel: 120, maxBounds: [[-85, -45], [85, 315]], maxBoundsViscosity: 1.0})` を作り、`setView([35.0, 134.4], 5)` を呼ぶ。`L.control.zoom({position: 'topright'})` と `L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 150})` を足す。Leaflet を広げるクラスを最上位の `const` で作らないのは、Leaflet を読めなかったページで、画面の要素の全体が `ReferenceError` で止まり、この関数の代わりの表示も出せなくなるため。
 4. pane を作る: `contourPane`（`zIndex` が `'250'`、`pointerEvents` が `'none'`）、`deleteZonePane`（`'350'`、`'none'`）、`azPane`（`'450'`、`'none'`）、`summitPane`（`'550'`。`pointerEvents` は指定しない）。`_renderers` は `{line: L.canvas({pane: 'overlayPane'}), az: L.canvas({pane: 'azPane'}), summit: L.canvas({pane: 'summitPane'}), delete_zone: new _delete_zone_renderer_class({pane: 'deleteZonePane'})}`。
-5. 背景: `_base_layers` に、[9.2.4](#924-メッセージ文面)の 4 つの背景の名前の順で `L.tileLayer` を作る。URL は `https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png`（`地理院（標準）`、`maxZoom` 18）・`https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png`（`地理院（淡色）`、18）・`https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png`（`OSM`、19）・`https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png`（`OpenTopoMap`、17）、`attribution` は 9.2.4 の背景ごとの字句。地理院の標準地図を地図に加える。帰属表示の接頭辞（Leaflet の既定の `Leaflet` へのリンク）は変えない。固定の帰属表示（9.2.4 の「固定の帰属表示」の 2 つ）を `_map.attributionControl.addAttribution` で別々に足す。足す順は、背景の地図を地図に加えた後に固定の帰属表示の 2 つ（`.leaflet-control-attribution` の中のリンクの並びが「背景のリンク、固定のリンク」の順になる。固定を先に足すと逆になる）。
+5. 背景: `_base_layers` に、[9.2.4](#924-メッセージ文面)の 4 つの背景の名前の順で `L.tileLayer` を作る。URL は `https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png`（`地理院（標準）`、`maxZoom` 18）・`https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png`（`地理院（淡色）`、18）・`https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png`（`OSM`、19）・`https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png`（`OpenTopoMap`、17）、`attribution` は 9.2.4 の背景ごとの字句（地理院の 2 つは空文字。[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)）。地理院の標準地図を地図に加える。帰属表示の接頭辞（Leaflet の既定の `Leaflet` へのリンク）は変えない。固定の帰属表示（9.2.4 の「固定の帰属表示」の 2 つ）を `_map.attributionControl.addAttribution` で別々に足す。足す順は、背景の地図を地図に加えた後に、固定の帰属表示の 1 つ目、2 つ目の順。地理院の背景は帰属表示を持たないので、地理院の背景のときの帰属表示は接頭辞の後に固定の 2 つ（`© 国土地理院, 解析データ: 標高タイルを加工して作成`）だけになる。OSM・OpenTopoMap の背景に切り替えると、その背景の帰属表示が足される。
 6. **背景の読めないタイル**（[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「読めないとき」。404 は知らせず、通信の失敗・500・復号できない中身は知らせる）: 各背景の `L.tileLayer` に `tileerror` の受け手を付ける。受け手は次のとおり。
    - その背景の名前が `_tile_failure_notified` にあれば何もしない。
    - そうでなければ `e.tile.src` を `_tile_check_queue` のその名前の並びの末尾に足し（同じ URL が並びにあれば足さない）、並びの長さが 1 になったときだけ `_check_base_tile(<名前>)`（内部）を呼ぶ。
@@ -7356,8 +7365,8 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 �
 
 `render_header(texts: MetadataText, marks: HeaderMarks | null) -> undefined`（型は [9.2.2](#922-型とデータ)。`marks` が `null` なのは公開用で、状態の印と作業パネルの開閉に触れない）
 
-1. 引数の誤りは `TypeError`。`texts` が `null` か、オブジェクトでないか、`MetadataText` の 5 つのキー（`summitslist_date`・`gsi_tile_latest_date`・`generated_at`・`software_version`・`updatelist`）のどれかが無いか、値の型が違うとき（先の 4 つが文字列でない、`updatelist` が `null` かオブジェクトでない、`updatelist.items` が配列でないか要素の `year`・`update` が文字列でない、`updatelist.note` が文字列でも `null` でもない）。`marks` が `null` でも `HeaderMarks` の形でもないとき（`undefined` を含む。`unsynced` が真偽値でない、`ledger`・`pending_returns` のどちらかが、`applied`・`not_applied` を 0 以上の整数で持つオブジェクトでない。`-1` と `1.5` は誤り）。
-2. `#meta` の子をすべて除き、`<dl class="meta-list">` を作り直す。`<dt>` と `<dd>` の組を、[9.2.4](#924-メッセージ文面)の表の「ヘッダーの見出し」の順（サミットリスト基準日、地理院タイル更新日、解析日時、ソフトウェアの版）に置き、値は `texts` の字句を `textContent` で入れる。続けて、登録変更リストの見出しと値の組を置く。値は、`texts.updatelist.note` が `null` なら `items` の各 `{year, update}` を 1 年ごとに `<div class="meta-update">` に `<年>: <日付>` の形で入れて並べ（日付は `<strong>` に入れる。目立つ文字にする。HLD 4.19.2 の「ヘッダー」）、`note` が `null` でなければ `note` の字句を `textContent` で出す。`note` が `null` で `items` が空のとき（`updatelist_updates` が空の配列。[9.1.3](#913-関数の細部)の `format_metadata`）は、見出しを出し、値に表の「年の表なし」を出す（見出しを消すと、記録が無い古いデータと区別できないため）。
+1. 引数の誤りは `TypeError`。`texts` が `null` か、オブジェクトでないか、`MetadataText` の 5 つのキー（`summitslist_date`・`gsi_tile_latest_date`・`generated_at`・`software_version`・`updatelist`）のどれかが無いか、値の型が違うとき（先の 4 つが文字列でない、`updatelist` が `null` かオブジェクトでない、`updatelist.update` と `updatelist.note` のそれぞれが文字列でも `null` でもない、または 2 つとも `null` か 2 つとも文字列）。`marks` が `null` でも `HeaderMarks` の形でもないとき（`undefined` を含む。`unsynced` が真偽値でない、`ledger`・`pending_returns` のどちらかが、`applied`・`not_applied` を 0 以上の整数で持つオブジェクトでない。`-1` と `1.5` は誤り）。
+2. `#meta` の子をすべて除き、`<dl class="meta-list">` を作り直す。`<dt>` と `<dd>` の組を、[9.2.4](#924-メッセージ文面)の表の「ヘッダーの見出し」の順（サミットリスト基準日、解析日時、ソフトウェアVer.、地理院タイル更新日）に置き、値はそれぞれ `texts.summitslist_date`・`texts.generated_at`・`texts.software_version`・`texts.gsi_tile_latest_date` の字句を `textContent` で入れる。続けて、登録変更リストの組を置く。`<dt>` と `<dd>` のどちらにも class `meta-updatelist` を付け、`<dt>` は表の「ヘッダーの見出し」の `登録変更リスト`、`<dd>` は `texts.updatelist.note` が `null` でなければ `note` の字句、`null` なら `texts.updatelist.update` の字句を `textContent` で入れる（`<strong>` などの子の要素は作らない）。作業用・公開用とも登録変更リストの組を出す。並べた後の見た目の位置（2 行の格子）は [9.2.1](#921-ファイル割付)の `<style>` の表の `.meta-list` の行で決まる。
 3. `marks` が `null` でなければ、`#panel-toggle` に `aria-controls="work-panel"` を付け、`aria-expanded` が無ければ `"false"` を付ける（骨格の `<button>` に属性が無いため。`aria-expanded` を `open_work_panel` がそろえる）。`click` で `open_work_panel()` を呼ぶ受け手を 1 度だけ付ける（付けたかは `dataset.bound` で見分ける）。
 4. `marks` が `null` でなければ、状態の印のうち `unsynced`・`ledger`・`pending_returns` を `notify('status', …)` で出し分ける（`unsaved`・`changed_elsewhere` は `write_storage`・`watch_other_tabs` が出すので触れない）。
    - `unsynced`: `marks.unsynced` が真なら `{key: 'unsynced', text: <字句>, action: null}`（`<字句>` は表の「状態の印 `unsynced`」）、偽なら `{key: 'unsynced', text: null, action: null}`。
@@ -7500,11 +7509,11 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 �
 2. 内部の `_render_work_panel() -> undefined`: `#work-panel` の `#notice-history-section` より前の子をすべて除き、次の節をこの順に作り直す（`#notice-history-section` は作り直さない）。節は `<section class="wp-section">` で、`id` は順に `wp-ledger`・`wp-pending-returns`・`wp-updatelist`・`wp-exclusion-file`・`wp-storage`。各節の最初の子は `<h2>`（`_render_work_panel` が作る。字は表の「作業パネルの見出し」の、節と同じ順の 5 つ。`#notice-history-section` の `<h2>` は骨格のもの）で、節の中身はその後ろに置く。並びは HLD 4.19.2 の「作業パネル」の順。中の文字（台帳と申請に戻した記録の値、登録変更リストのファイル名・山岳 ID・県名・申請者・問題の値）はすべて `textContent` で入れる（HLD 4.19.2 の「登録変更リストの欄」の末尾。popup と同じ規則）。
    - 台帳の一覧: 見出し、適用中と未適用の数、`_derived.ledger` の順の要素。各要素に、`_record_label(<record の識別キー>)`（`.wp-label`）、状態（`.wp-status`）、未適用の要素にだけ、`reason` の字句（`.wp-reason`。表の「台帳の理由」）と判断時の条件（`.wp-cond`。`conditions` のキーと値を順に。表の「台帳の理由」の末尾の形）、`applicable` が真なら表の「前回の除外は未適用。今回は申請対象」（`.wp-note`）を置く。適用中の要素には `.wp-reason`・`.wp-cond`・`.wp-note` を置かない。どの要素にも「削除」のボタンを置く。「削除」は `_check_writable()` で始め、`apply_edit` の `{kind: 'exclusion_remove', key: <record の識別キー>, keep_note_draft: false}` を `_commit_record` に渡す。
    - 申請に戻した記録の一覧: 台帳の一覧と同じ要素を、`_derived.pending_returns` の順に置く（`_record_label(<record の識別キー>)`〈`.wp-label`〉、状態〈`.wp-status`〉、未適用の要素にだけ `reason` の字句〈`.wp-reason`。表の「台帳の理由」。申請に戻した記録に `アクション変化` は出ない〉と判断時の条件〈`.wp-cond`。台帳と同じ形〉、どの要素にも「削除」のボタン）。適用中の要素には `.wp-reason`・`.wp-cond` を置かない。`PendingReturnEntry` は `applicable` を持たないので、`.wp-note` は置かない。「削除」は `{kind: 'pending_return_remove', key: <record の識別キー>}`。
-   - 登録変更リストの欄: `_batch.metadata` の `updatelist_file`・`updatelist_updates`・`updatelist_notices` から HLD の 3 つ（ファイル名と出典、年の表ごとの日付、知らせる行の一覧）。年の表ごとの日付は `<strong>` に入れ、出典はリンク（`https://little-ctc.com/sota_hp/`、`target="_blank"`・`rel="noopener"`）にする。知らせる行の列は HLD の 9 つで、各行の値は `Notice` の `kind`・`reason`・`year`・`row`・`action`・`target`（山岳 ID・県名）・`applicant`・`applied_on`・`value` を、見出しの順に文字にしたもの（`null` と無い値は空の欄）。0 件（`updatelist_notices` が配列でないときも含む）なら表の「登録変更リストの欄」の `知らせる行はありません`。古いデータの判定は `Array.isArray(_batch.metadata.updatelist_updates)` が偽のとき（`updatelist_file` や `updatelist_notices` の有無では決めない。`format_metadata` の `updatelist.note` が `null` でないときと同じ）で、そのときは表の「登録変更リストの欄」の `登録変更リストの記録なし` だけを出す。配列なら、`updatelist_file` が文字列のときだけ `ファイル: <名前>` を出し、年の表は生の `updatelist_updates` でなく `format_metadata(_batch.metadata).updatelist.items` の各要素を、`<li class="meta-update">` に文字 `<year>:` と半角の空白 1 つ、続けて `<update>` を入れた `<strong>` をこの順に入れて出す（ヘッダーと同じ作りと字句。`update` が空の年は 9.1 が `不明` にしている）。
+   - 登録変更リストの欄: `_batch.metadata` の `updatelist_file`・`updatelist_update`・`updatelist_notices` から HLD の 3 つ（ファイル名と出典、最新の Update の日付、知らせる行の一覧）。出典はリンク（`https://little-ctc.com/sota_hp/`、`target="_blank"`・`rel="noopener"`）にする。知らせる行の列は HLD の 9 つで、各行の値は `Notice` の `kind`・`reason`・`year`・`row`・`action`・`target`（山岳 ID・県名）・`applicant`・`applied_on`・`value` を、見出しの順に文字にしたもの（`null` と無い値は空の欄）。0 件（`updatelist_notices` が配列でないときも含む）なら表の「登録変更リストの欄」の `知らせる行はありません`。欄の全体を記録なしにするのは、`_batch.metadata.updatelist_file` が文字列でないとき（無いときを含む。HLD の「`updatelist_file` が無いデータでは、欄に『登録変更リストの記録なし』とだけ出す」）で、そのときは表の「登録変更リストの欄」の `登録変更リストの記録なし` だけを出す。文字列なら、`ファイル: <名前>` を出し、続けて日付の行 `最新の Update: <日付>`（`<div class="wp-file">`。`<日付>` は `format_metadata(_batch.metadata).updatelist` の `note` が `null` でなければ `note`、`null` なら `update` の字句。`<strong>` は使わず、ほかの行と同じ見え方。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）、知らせる行、出典の順に出す。`updatelist_update` を持たない前の版のデータでも、ファイル名と知らせる行は出し、日付の行が `最新の Update: 登録変更リストの記録なし` になる。
    - 除外判断: 「除外判断を保存」ボタンは `save_exclusion_file()`、「除外判断を読み込む」ボタンは `load_exclusion_file()` を呼ぶ。
    - 前回データの破棄: 「キーの一覧」ボタンは `show_storage_keys()` を呼ぶ。
    - 知らせの履歴: 今の `#notice-history-section`。
-   - 節と要素の class: 台帳と申請に戻した記録の節は `.wp-count`、`ul.wp-list` の `li.wp-item`（`data-status` が `applied` か `not_applied`）、各要素に `.wp-label`・`.wp-status`・`.wp-reason`・`.wp-cond`・`.wp-note`・`button.wp-delete`。登録変更リストの節は `.wp-file`・`ul.wp-updates` の `li.meta-update`・`table.wp-notices`（列は 9）・`.wp-source`（出典のリンクを入れる）で、記録なしと知らせる行 0 件の文は `.wp-note`。`updatelist_updates` が空の配列のときは、年の表の行を出さない（`ファイル:` の行と知らせる行の欄は出す）。除外判断と前回データの破棄のボタンは `button.wp-button`。
+   - 節と要素の class: 台帳と申請に戻した記録の節は `.wp-count`、`ul.wp-list` の `li.wp-item`（`data-status` が `applied` か `not_applied`）、各要素に `.wp-label`・`.wp-status`・`.wp-reason`・`.wp-cond`・`.wp-note`・`button.wp-delete`。登録変更リストの節は `.wp-file`（`ファイル:` の行と日付の行）・`table.wp-notices`（列は 9）・`.wp-source`（出典のリンクを入れる）で、記録なしと知らせる行 0 件の文は `.wp-note`。除外判断と前回データの破棄のボタンは `button.wp-button`。
 3. 各節の見出しは表の「作業パネルの見出し」、要素の字句は表の「台帳の件数・状態」「台帳の理由」「前回の除外は未適用。今回は申請対象」「台帳の削除のボタン」「登録変更リストの欄」「作業パネルのボタン」。配置は [9.2.1](#921-ファイル割付)の `<style>` の表のとおり。`#work-panel` は `box-sizing: border-box` と `width: 360px` を持ち（枠と余白を含めてパネルの幅を 360px にし、地図の狭まりを 360 にする）、`#map-wrap` の右に並ぶ。
 
 ##### 公開用（画面の要素）
@@ -7521,7 +7530,7 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 �
 2. 骨格から作業用だけのものを除き、公開用だけのものを足す（HLD 4.20.2 の「画面に出すもの」。除く・足すのは `start_public` の 1 か所だけにし、`render_public_status` は在る箱の中身だけを作り直す）。
    - 除く（`Element.remove()`）: `#panel-toggle`・`#work-panel`（中の知らせの履歴を含む）・`#export-control`・`#overlay`・`#exclusion-file`。
    - 置き換える: `#status-marks` は、データの印の箱 `<div id="data-marks" hidden></div>` に `replaceWith` で置き換える（HLD のヘッダーの並びの「データの印」が、作業用の状態の印と同じ位置になる）。
-   - 足す: `#title` の直後に、版の区分の `<span id="site-channel" class="site-channel"></span>` を足す（HLD の「題名の隣」）。
+   - 足す: `#title` の直後に、版の区分の `<span id="site-channel" class="site-channel"></span>` を足す（骨格の位置。見た目の位置は [9.2.1](#921-ファイル割付)の `<style>` の表の `#site-channel` の `order` で、2 段目の右端。HLD 4.20.2 の「版の区分」）。
    - 足す: `#map-wrap` の終わりに `<div id="map-message" class="map-message" role="status" hidden></div>` を足す（地図の場所に重ねる知らせ。子は常に `<p>` だけを置く。`render_public_status` の 4 と、5 の読み込み中の文が使う）。
 3. `leaflet = check_libraries(['leaflet']).leaflet`、`init_map(leaflet, 'public')`、`show_search(leaflet)` をこの順に呼ぶ。SheetJS・JSZip は足さない。`localStorage` には触れない（`read_storage`・`watch_other_tabs` を呼ばない）。
 4. 読み始める: 5 本（`_public_file_names` の順の `data/<名前>.geojson`）と、`site.json`（ページと同じ場所の直下。`data/` の下ではない）について、それぞれ内部の関数 `_fetch_outcome(path: string) -> Promise<FetchOutcome>` を、待たずに一度に呼ぶ（同時に読む。`path` は、5 本が `'data/<名前>.geojson'`、`site.json` が `'site.json'`）。
@@ -7622,14 +7631,13 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 6 �
 | 同、作業用で添える文 | `地図の上の点を開けないため、編集の操作も使えません。`（前の文の後に空白なしで続ける） |
 | 背景の名前（`_base_layers` の鍵、レイヤーの切り替えの字句） | `地理院（標準）`・`地理院（淡色）`・`OSM`・`OpenTopoMap`（モックアップと同じ） |
 | 重ねるものの名前 | `等高線（目安）`・`1次メッシュ`・`基準点`・`delete判定ゾーン` |
-| 背景の帰属表示 | 地理院の 2 つ: `<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>`。OSM: `<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>`。OpenTopoMap: `<a href="https://opentopomap.org" target="_blank" rel="noopener">© OpenTopoMap contributors</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)` |
-| 固定の帰属表示 | `<a href="https://maps.gsi.go.jp/" target="_blank" rel="noopener">© 国土地理院</a>` と `地理院タイル（標高タイル）を加工して作成`（2 つを別々に `addAttribution`） |
+| 背景の帰属表示 | 地理院の 2 つ: 空文字（固定の帰属表示の `© 国土地理院` と重ねない。[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)）。OSM: `<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>`。OpenTopoMap: `<a href="https://opentopomap.org" target="_blank" rel="noopener">© OpenTopoMap contributors</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)` |
+| 固定の帰属表示 | 1 つ目 `<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>`、2 つ目 `解析データ: 標高タイルを加工して作成`（2 つを別々に `addAttribution`。[ADR-SRS-090](decisions/ADR-SRS-090-viewer-attribution-two-items.md)） |
 | 基準点の帰属表示 | `基準点データ: <a href="https://www.gsi.go.jp/" target="_blank" rel="noopener">国土地理院</a>` |
 | 背景のタイルを読めない（結果） | `背景の地図（<背景の名前>）のタイルを読み込めませんでした。地図の操作は続けられます。` |
 | 等高線のタイルを読めない（結果） | `等高線のタイルを読み込めませんでした。読めた範囲だけを描きます。` |
 | 基準点のタイルを読めない（結果） | `基準点のタイルを読み込めませんでした。読めた範囲だけを描きます。` |
-| ヘッダーの見出し（`<dt>`） | `サミットリスト基準日`・`地理院タイル更新日（提供元）`・`解析日時`・`ソフトウェアの版`（この順）。続く登録変更リストの見出しは `登録変更リスト` |
-| 年の表なし（登録変更リストの値） | `年の表なし`（`items` が空で `note` が `null` のとき） |
+| ヘッダーの見出し（`<dt>`） | `サミットリスト基準日`・`解析日時`・`ソフトウェアVer.`・`地理院タイル更新日（提供元）`（この順）。続く登録変更リストの見出しは `登録変更リスト` |
 | 状態の印 `unsynced` | `判断ファイルに未反映` |
 | 状態の印 `ledger` | `除外台帳 適用中 <n>・未適用 <m>` |
 | 状態の印 `pending_returns` | `申請に戻した記録 適用中 <n>・未適用 <m>` |
