@@ -2628,7 +2628,9 @@ function init_map(leaflet_state, mode) {
     'OpenTopoMap': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom: 17, attribution: '<a href="https://opentopomap.org" target="_blank" rel="noopener">© OpenTopoMap contributors</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>)'}),
   };
   _base_layers['地理院（標準）'].addTo(_map);
-  _map.attributionControl.addAttribution('<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>（地理院タイル（標高タイル）を加工して作成）');
+  // 仮: M-05 の続き。jj1xgo の 2026-12-01 の選択で、出典と加工の明示を 2 項目に分け、加工したもの（点とゾーン）を「解析データ」と名指しする（#416。SRS・HLD・LLD は未反映）
+  _map.attributionControl.addAttribution('<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">© 国土地理院</a>');
+  _map.attributionControl.addAttribution('解析データ: 標高タイルを加工して作成');
   // 6. 背景の読めないタイル
   for (const [name, layer] of Object.entries(_base_layers)) {
     layer.on('tileerror', (e) => {
