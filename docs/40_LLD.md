@@ -5852,7 +5852,7 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 
 この規則（`add` と `band_change` のピークの点と通常の削除のサミットの点ごとの `members` と、線の数の不一致）は、内部の関数 `_row_members(state: State) -> {members: Map<number, Array<number>>, errors: Array<ProgramError>}` にまとめる。キーは行を生む点の位置、値は `members`。`apply_exclusions` と `apply_pending_returns` の両方がこれを呼ぶ。
 
-- **`_row_members` の索引**（群の前置きの「引き当ての索引」。関数の始めに状態を 1 回見て作る）: (1) `category` と `summit_code` の組 → 位置の配列（昇順。`feature_type` を問わない。`add` と `band_change` の `members` を、全フィーチャを走査せずに引く）。(2) 削除の線: `feature_type === 'coord_diff'`・`category === 'delete'` のフィーチャを、`(summit_code〈親のコード〉, 終点の経度, 終点の緯度)` の組 → 位置の配列（並びの順）。同じ親に座標の違う削除の点が多いとき、組ごとに同じ線の束を見直さないため、親のコードだけでは引かない。(3) 通常の削除のサミットの点を、`(dominant_peak_code, 経度, 緯度)` の組 → 組（点の位置の配列を持つ。組の並びは最初の点の並びの順）。組ごとに (2) を引いて、点と線の数を比べる。空のコードの組は線を引かない（線は 0 本）。位置の順、数が合わないときの `errors` の中身と順、点と線を順位で 1 対 1 に結ぶことは、上の定義のまま。
+- **`_row_members` の索引**（群の前置きの「引き当ての索引」。関数の始めに状態を 1 回見て作る）: (1) `category` と `summit_code` の組 → 位置の配列（昇順。`feature_type` を問わない。`add` と `band_change` の `members` を、全フィーチャを走査せずに引く）。(2) 削除の線: `feature_type === 'coord_diff'`・`category === 'delete'` のフィーチャを、`(summit_code〈親のコード〉, 終点の経度, 終点の緯度)` の組 → 位置の配列（並びの順）。同じ親に座標の違う削除の点が多いとき、組ごとに同じ線の束を見直さないため、親のコードだけでは引かない。(3) 通常の削除のサミットの点を、`(dominant_peak_code, 経度, 緯度)` の組 → 組（点の位置の配列を持つ。組の並びは最初の点の並びの順）。組ごとに (2) を引いて、点と線の数を比べる。`dominant_peak_code` が空文字か文字列でない（`typeof <値> === 'string' && <値> !== ''` でない）組は、(2) を引かない（線は 0 本。上の「空文字のコードは結ばない」。`null` どうし、数どうしでも結ばない）。位置の順、数が合わないときの `errors` の中身と順、点と線を順位で 1 対 1 に結ぶことは、上の定義のまま。
 
 **台帳を照らす**: 台帳の要素ごとに（`exclusions` の順に）、照らす候補を選ぶ。新設（`target === 'new'`）の要素は、アクションが `add` の候補のうち `key.lon`・`key.lat` が要素の `lon`・`lat` と等しいもの。既存（`target === 'existing'`）の要素は、アクションが `band_change` か `delete` の候補のうち `key.summit_code` が要素の `summit_code` と等しいもの（ここではアクションを比べない）。次の順に見て、最初に当たったものを `LedgerEntry` にする。
 
@@ -5873,7 +5873,7 @@ HLD 4.19.2 の導き方の 4 である（[DEC135](30_HLD.md#4194-設計判断)�
 
 適用しない候補のフィーチャは、`copy_features` が写したバッチの値のまま（バッチは全件空文字）。
 
-- **除外を当てる索引**（群の前置きの「引き当ての索引」）: 2 の `parent_add` は、`delete` の候補を `dominant_peak_code` → `candidates` の位置の配列（昇順）に引き、適用した `add` の候補の `summit_code`（空文字は親にならない）で引く。1 で `manual` にしなかったかは、`candidates` の位置ごとの印で見る。
+- **除外を当てる索引**（群の前置きの「引き当ての索引」）: 2 の `parent_add` は、`delete` の候補を `dominant_peak_code` → `candidates` の位置の配列（昇順）に引き、適用した `add` の候補の `summit_code` で引く。`summit_code` と `dominant_peak_code` が空文字か文字列でないものは、索引に入れず、引きもしない（親にも子にもならない。上の「空文字のコードは結ばない」）。1 で `manual` にしなかったかは、`candidates` の位置ごとの印で見る。
 
 ###### apply_pending_returns
 
