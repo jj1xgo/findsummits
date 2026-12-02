@@ -383,16 +383,49 @@ function copy_features(batch) {
   return {state, errors};
 }
 
+// ===== 引き当ての索引（LLD 9.1.3「引き当ての索引」。DEC197）=====
+// 鍵は走査で === で比べていた値と同じ区別にする（値をそのまま鍵にする）。NaN の座標は索引に入れない。
+function _index_push(map, key, value) {
+  let a = map.get(key);
+  if (a === undefined) {
+    a = [];
+    map.set(key, a);
+  }
+  a.push(value);
+}
+
+function _coord_push(map, lon, lat, value) {
+  if (lon !== lon || lat !== lat) return;
+  let by_lat = map.get(lon);
+  if (by_lat === undefined) {
+    by_lat = new Map();
+    map.set(lon, by_lat);
+  }
+  _index_push(by_lat, lat, value);
+}
+
+function _coord_get(map, lon, lat) {
+  const by_lat = map.get(lon);
+  const a = by_lat === undefined ? undefined : by_lat.get(lat);
+  return a === undefined ? [] : a;
+}
+
 function apply_manual_deletes(state, manual_deletes) {
   const notices = [];
+  const by_code = new Map();
+  state.forEach((f, i) => {
+    const q = f.properties;
+    if (typeof q.summit_code === 'string' && _is_manual_delete_shape(q)) _index_push(by_code, q.summit_code, i);
+  });
   for (const m of manual_deletes) {
     if (m.decision !== 'delete') continue;
-    const hits = state.filter((f) => _is_manual_delete_shape(f.properties) && f.properties.summit_code === m.summit_code);
+    // 前の要素が category を書き換えた点は適格でなくなるので、引いた位置を今の状態でもう一度確かめる
+    const hits = (typeof m.summit_code === 'string' ? (by_code.get(m.summit_code) || []) : []).filter((i) => _is_manual_delete_shape(state[i].properties));
     if (hits.length !== 1) {
       notices.push({kind: 'manual_delete_not_applied', summit_code: m.summit_code, found: hits.length});
       continue;
     }
-    const props = hits[0].properties;
+    const props = state[hits[0]].properties;
     const note = m.note_draft.trim();
     _set_if_has(props, 'category', 'delete');
     _set_if_has(props, 'review_decision', 'delete');
@@ -417,27 +450,27 @@ function apply_manual_deletes(state, manual_deletes) {
 
 function apply_name_edits(state, names) {
   const notices = [];
+  const by_coord = new Map();
+  const by_band = new Map();
+  const by_delete = new Map();
+  state.forEach((f, i) => {
+    const p = f.properties;
+    if (p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant')) _coord_push(by_coord, f.geometry.coordinates[0], f.geometry.coordinates[1], i);
+    if (p.feature_type === 'peak' && p.category === 'band_change') _index_push(by_band, p.summit_code, i);
+    if (_is_normal_delete_point(p)) _index_push(by_delete, p.summit_code, i);
+  });
   for (const e of names) {
     let hits;
     if (e.target === 'new') {
-      hits = state.filter((f) => {
-        const p = f.properties;
-        return p.feature_type === 'peak' && p.category === 'add' && (p.match_status === 'new' || p.match_status === 'dominant') &&
-          f.geometry.coordinates[0] === e.lon && f.geometry.coordinates[1] === e.lat;
-      });
-      for (const f of hits) {
+      hits = _coord_get(by_coord, e.lon, e.lat);
+      for (const i of hits) {
         for (const k of ['summit_name_jp', 'summit_name', 'rationale']) {
-          if (e[k] !== null) _set_if_has(f.properties, k, e[k]);
+          if (e[k] !== null) _set_if_has(state[i].properties, k, e[k]);
         }
       }
     } else {
-      hits = state.filter((f) => {
-        const p = f.properties;
-        if (p.summit_code !== e.summit_code) return false;
-        if (e.action === 'band_change') return p.feature_type === 'peak' && p.category === 'band_change';
-        return _is_normal_delete_point(p);
-      });
-      for (const f of hits) _set_if_has(f.properties, 'rationale', e.rationale);
+      hits = (e.action === 'band_change' ? by_band : by_delete).get(e.summit_code) || [];
+      for (const i of hits) _set_if_has(state[i].properties, 'rationale', e.rationale);
     }
     if (hits.length === 0) {
       notices.push(e.target === 'new'
@@ -460,45 +493,67 @@ function _lat(f) {
   return f.geometry.coordinates[1];
 }
 
-// 行を生む点の位置 → members、と線の数の不一致
+// 行を生む点の位置 → members、と線の数の不一致（索引: LLD 9.1.3 の `_row_members` の索引）
 function _row_members(state) {
   const members = new Map();
   const errors = [];
+  const by_cat_code = new Map();  // category → summit_code → 位置
+  const lines = new Map();        // 親のコード → 終点の経度 → 終点の緯度 → 線の位置
+  const groups = [];              // 通常の削除の点の組（最初の点の並びの順）
+  const group_of = new Map();     // dominant_peak_code → 経度 → 緯度 → [組]
+  state.forEach((f, j) => {
+    const q = f.properties;
+    let by_code = by_cat_code.get(q.category);
+    if (by_code === undefined) {
+      by_code = new Map();
+      by_cat_code.set(q.category, by_code);
+    }
+    _index_push(by_code, q.summit_code, j);
+    if (q.feature_type === 'coord_diff' && q.category === 'delete') {
+      const c = f.geometry.coordinates;
+      if (c.length > 0) {
+        const end = c[c.length - 1];
+        let by_lon = lines.get(q.summit_code);
+        if (by_lon === undefined) {
+          by_lon = new Map();
+          lines.set(q.summit_code, by_lon);
+        }
+        _coord_push(by_lon, end[0], end[1], j);
+      }
+    }
+    if (_is_normal_delete_point(q)) {
+      let per = group_of.get(q.dominant_peak_code);
+      if (per === undefined) {
+        per = new Map();
+        group_of.set(q.dominant_peak_code, per);
+      }
+      const found = _coord_get(per, _lon(f), _lat(f));
+      let g;
+      if (found.length > 0) {
+        g = found[0];
+      } else {
+        g = {parent: q.dominant_peak_code, lon: _lon(f), lat: _lat(f), points: []};
+        groups.push(g);
+        _coord_push(per, g.lon, g.lat, g);
+      }
+      g.points.push(j);
+    }
+  });
   state.forEach((f, i) => {
     const p = f.properties;
     if (p.feature_type === 'peak' && (p.category === 'add' || p.category === 'band_change')) {
       const code = p.summit_code;
-      const m = [];
-      if (typeof code !== 'string' || code === '') m.push(i);  // 空でない文字列のコードだけで結ぶ（LLD 9.1.3 の行の集約）
-      else state.forEach((g, j) => { if (g.properties.category === p.category && g.properties.summit_code === code) m.push(j); });
-      members.set(i, m);
+      members.set(i, (typeof code !== 'string' || code === '') ? [i] : by_cat_code.get(p.category).get(code).slice());  // 空でない文字列のコードだけで結ぶ（LLD 9.1.3 の行の集約）
     }
-  });
-  // 通常の削除: dominant_peak_code と座標で組に分け、順位で線と結ぶ
-  const groups = [];
-  state.forEach((f, i) => {
-    const p = f.properties;
-    if (!_is_normal_delete_point(p)) return;
-    let g = groups.find((x) => x.parent === p.dominant_peak_code && x.lon === _lon(f) && x.lat === _lat(f));
-    if (!g) {
-      g = {parent: p.dominant_peak_code, lon: _lon(f), lat: _lat(f), points: []};
-      groups.push(g);
-    }
-    g.points.push(i);
   });
   for (const g of groups) {
-    const lines = [];
+    let ls = [];
     if (typeof g.parent === 'string' && g.parent !== '') {
-      state.forEach((f, j) => {
-        const p = f.properties;
-        if (p.feature_type !== 'coord_diff' || p.category !== 'delete' || p.summit_code !== g.parent) return;
-        const c = f.geometry.coordinates;
-        const end = c[c.length - 1];
-        if (end[0] === g.lon && end[1] === g.lat) lines.push(j);
-      });
+      const by_lon = lines.get(g.parent);
+      if (by_lon !== undefined) ls = _coord_get(by_lon, g.lon, g.lat);
     }
-    if (lines.length === g.points.length) {
-      g.points.forEach((pi, k) => members.set(pi, [pi, lines[k]].sort((a, b) => a - b)));
+    if (ls.length === g.points.length) {
+      g.points.forEach((pi, k) => members.set(pi, [pi, ls[k]].sort((a, b) => a - b)));
     } else {
       g.points.forEach((pi) => members.set(pi, [pi]));
       errors.push({
@@ -506,7 +561,7 @@ function _row_members(state) {
         parent_summit_code: g.parent,
         summit_codes: g.points.map((pi) => state[pi].properties.summit_code),
         summit_count: g.points.length,
-        line_count: lines.length,
+        line_count: ls.length,
       });
     }
   }
@@ -515,27 +570,31 @@ function _row_members(state) {
 
 function _exclusion_candidates(state) {
   const out = [];
+  // 索引: 削除の子（dominant_peak_code → summit_code の配列）、AZ の中のサミット・ピーク（summit_code → 位置）
+  const children = new Map();
+  const matched = new Map();
+  const peaks = new Map();
+  state.forEach((g, j) => {
+    const q = g.properties;
+    if (_is_normal_delete_point(q)) _index_push(children, q.dominant_peak_code, q.summit_code);
+    if (q.feature_type === 'summit' && q.match_status === 'matched') _index_push(matched, q.summit_code, j);
+    if (q.feature_type === 'peak') _index_push(peaks, q.summit_code, j);
+  });
   state.forEach((f, i) => {
     const p = f.properties;
     if (p.feature_type === 'peak' && p.category === 'add') {
-      const children = [];
-      if (p.summit_code !== '') {
-        for (const g of state) {
-          const q = g.properties;
-          if (_is_normal_delete_point(q) && q.dominant_peak_code === p.summit_code && !children.includes(q.summit_code)) children.push(q.summit_code);
-        }
-      }
-      children.sort(compare_code_points);
+      const kids = p.summit_code === '' ? [] : [...new Set(children.get(p.summit_code) || [])];
+      kids.sort(compare_code_points);
       out.push({index: i, key: {target: 'new', lon: _lon(f), lat: _lat(f), summit_code: null, action: 'add'},
-        conditions: {match_status: _prop_or_null(p, 'match_status'), peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points'), child_delete_codes: children}});
+        conditions: {match_status: _prop_or_null(p, 'match_status'), peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points'), child_delete_codes: kids}});
     } else if (p.feature_type === 'peak' && p.category === 'band_change') {
-      const az = p.summit_code === '' ? [] : state.filter((g) => g.properties.feature_type === 'summit' && g.properties.match_status === 'matched' && g.properties.summit_code === p.summit_code);
-      const s = az.length === 1 ? az[0] : null;
+      const az = p.summit_code === '' ? [] : (matched.get(p.summit_code) || []);
+      const s = az.length === 1 ? state[az[0]] : null;
       out.push({index: i, key: {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'band_change'},
         conditions: {match_status: _prop_or_null(p, 'match_status'), summit_lon: s ? _lon(s) : null, summit_lat: s ? _lat(s) : null, sota_alt_m: s ? _prop_or_null(s.properties, 'sota_alt_m') : null, peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points')}});
     } else if (_is_normal_delete_point(p)) {
-      const parents = p.dominant_peak_code === '' ? [] : state.filter((g) => g.properties.feature_type === 'peak' && g.properties.summit_code === p.dominant_peak_code);
-      const par = parents.length === 1 ? parents[0] : null;
+      const parents = p.dominant_peak_code === '' ? [] : (peaks.get(p.dominant_peak_code) || []);
+      const par = parents.length === 1 ? state[parents[0]] : null;
       out.push({index: i, key: {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'delete'},
         conditions: {match_status: _prop_or_null(p, 'match_status'), summit_lon: _lon(f), summit_lat: _lat(f), sota_alt_m: _prop_or_null(p, 'sota_alt_m'),
           parent_summit_code: par && par.properties.match_status === 'matched' ? par.properties.summit_code : null,
@@ -571,23 +630,37 @@ function apply_exclusions(state, exclusions) {
   const candidates = _exclusion_candidates(state);
   const rm = _row_members(state);
   for (const c of candidates) c.members = rm.members.get(c.index) || [c.index];
+  // 台帳を照らす索引（LLD 9.1.3 の「台帳を照らす索引」。apply_pending_returns の存在の索引とは条件が違うので共有しない）
+  const cand_by_coord = new Map();
+  const cand_by_code = new Map();
+  candidates.forEach((c, ci) => {
+    if (c.key.action === 'add') _coord_push(cand_by_coord, c.key.lon, c.key.lat, ci);
+    else _index_push(cand_by_code, c.key.summit_code, ci);
+  });
+  const peak_coords = new Map();
+  const known_codes = new Set();
+  for (const f of state) {
+    const q = f.properties;
+    if (q.feature_type === 'peak') _coord_push(peak_coords, _lon(f), _lat(f), true);
+    if (q.feature_type === 'peak' || q.feature_type === 'summit') known_codes.add(q.summit_code);
+  }
   const ledger = exclusions.map((r) => {
-    let picked;
-    if (r.target === 'new') picked = candidates.filter((c) => c.key.action === 'add' && c.key.lon === r.lon && c.key.lat === r.lat);
-    else picked = candidates.filter((c) => c.key.action !== 'add' && c.key.summit_code === r.summit_code);
+    const picked = r.target === 'new' ? _coord_get(cand_by_coord, r.lon, r.lat) : (cand_by_code.get(r.summit_code) || []);
     if (picked.length === 0) {
-      const exists = r.target === 'new'
-        ? state.some((f) => f.properties.feature_type === 'peak' && _lon(f) === r.lon && _lat(f) === r.lat)
-        : state.some((f) => f.properties.summit_code === r.summit_code && (f.properties.feature_type === 'peak' || f.properties.feature_type === 'summit'));
+      const exists = r.target === 'new' ? _coord_get(peak_coords, r.lon, r.lat).length > 0 : known_codes.has(r.summit_code);
       return {record: r, status: 'not_applied', reason: exists ? 'not_target' : 'target_missing', candidate: null};
     }
     if (picked.length > 1) return {record: r, status: 'not_applied', reason: 'not_unique', candidate: null};
-    const ci = candidates.indexOf(picked[0]);
-    if (picked[0].key.action !== r.action) return {record: r, status: 'not_applied', reason: 'action_changed', candidate: ci};
-    if (!_conditions_equal(r.action, r.conditions, picked[0].conditions)) return {record: r, status: 'not_applied', reason: 'conditions_changed', candidate: ci};
+    const ci = picked[0];
+    if (candidates[ci].key.action !== r.action) return {record: r, status: 'not_applied', reason: 'action_changed', candidate: ci};
+    if (!_conditions_equal(r.action, r.conditions, candidates[ci].conditions)) return {record: r, status: 'not_applied', reason: 'conditions_changed', candidate: ci};
     return {record: r, status: 'applied', reason: null, candidate: ci};
   });
   const manual = new Set();
+  const delete_by_parent = new Map();
+  candidates.forEach((d, ci) => {
+    if (d.key.action === 'delete') _index_push(delete_by_parent, state[d.index].properties.dominant_peak_code, ci);
+  });
   for (const e of ledger) {
     if (e.status !== 'applied') continue;
     for (const j of candidates[e.candidate].members) {
@@ -602,9 +675,8 @@ function apply_exclusions(state, exclusions) {
     if (c.key.action !== 'add') continue;
     const parent_code = state[c.index].properties.summit_code;
     if (parent_code === '') continue;
-    for (const d of candidates) {
-      if (d.key.action !== 'delete') continue;
-      if (state[d.index].properties.dominant_peak_code !== parent_code) continue;
+    for (const ci of delete_by_parent.get(parent_code) || []) {
+      const d = candidates[ci];
       if (manual.has(d.index)) continue;
       for (const j of d.members) {
         _set_if_has(state[j].properties, 'application_exclusion', 'parent_add');
@@ -670,31 +742,57 @@ function apply_pending_returns(state, pending_returns) {
     if (members === null) members = rm.members.get(i) || [i];
     candidates.push({index: i, key, conditions: {applications: _pending_applications_of(p), origin}, members});
   });
+  // 索引（LLD 9.1.3 の apply_pending_returns の「索引」）: 候補の鍵と、「記録を照らす」の 1 の存在の確かめ 2 つ
+  const cand_by_coord = new Map();
+  const cand_by_code = new Map();
+  candidates.forEach((c, ci) => {
+    if (c.key.target === 'new') {
+      _coord_push(cand_by_coord, c.key.lon, c.key.lat, ci);
+    } else {
+      let by_action = cand_by_code.get(c.key.summit_code);
+      if (by_action === undefined) {
+        by_action = new Map();
+        cand_by_code.set(c.key.summit_code, by_action);
+      }
+      _index_push(by_action, c.key.action, ci);
+    }
+  });
+  const same_new = new Map();
+  const same_band = new Set();
+  const same_delete = new Set();
+  const other_new = new Map();
+  const other_codes = new Set();
+  state.forEach((f) => {
+    const p = f.properties;
+    if (p.pending_match !== 'same') {
+      if (p.feature_type === 'peak' && p.category === 'add') _coord_push(same_new, _lon(f), _lat(f), true);
+      if (p.feature_type === 'peak' && p.category === 'band_change') same_band.add(p.summit_code);
+      if (_is_normal_delete_point(p) || (p.feature_type === 'summit' && p.match_status === 'unmatched' && p.category === 'delete')) same_delete.add(p.summit_code);
+    }
+    if (p.category === 'no_change' || p.category === 'review') {
+      if (p.feature_type === 'peak') _coord_push(other_new, _lon(f), _lat(f), true);
+      if (p.feature_type === 'peak' || p.feature_type === 'summit') other_codes.add(p.summit_code);
+    }
+  });
   const entries = pending_returns.map((r) => {
-    const picked = r.target === 'new'
-      ? candidates.filter((c) => c.key.target === 'new' && c.key.lon === r.lon && c.key.lat === r.lat)
-      : candidates.filter((c) => c.key.target === 'existing' && c.key.summit_code === r.summit_code && c.key.action === r.action);
+    let picked;
+    if (r.target === 'new') {
+      picked = _coord_get(cand_by_coord, r.lon, r.lat);
+    } else {
+      const by_action = cand_by_code.get(r.summit_code);
+      picked = by_action === undefined ? [] : (by_action.get(r.action) || []);
+    }
     if (picked.length === 0) {
-      const same_key = state.some((f) => {
-        const p = f.properties;
-        if (p.pending_match === 'same') return false;
-        if (r.target === 'new') return p.feature_type === 'peak' && p.category === 'add' && _lon(f) === r.lon && _lat(f) === r.lat;
-        if (p.summit_code !== r.summit_code) return false;
-        if (r.action === 'band_change') return p.feature_type === 'peak' && p.category === 'band_change';
-        return _is_normal_delete_point(p) || (p.feature_type === 'summit' && p.match_status === 'unmatched' && p.category === 'delete');
-      });
-      const other = state.some((f) => {
-        const p = f.properties;
-        if (p.category !== 'no_change' && p.category !== 'review') return false;
-        if (r.target === 'new') return p.feature_type === 'peak' && _lon(f) === r.lon && _lat(f) === r.lat;
-        return p.summit_code === r.summit_code && (p.feature_type === 'peak' || p.feature_type === 'summit');
-      });
+      const same_key = r.target === 'new'
+        ? _coord_get(same_new, r.lon, r.lat).length > 0
+        : (r.action === 'band_change' ? same_band : same_delete).has(r.summit_code);
+      const other = r.target === 'new' ? _coord_get(other_new, r.lon, r.lat).length > 0 : other_codes.has(r.summit_code);
       return {record: r, status: 'not_applied', reason: same_key || other ? 'not_target' : 'target_missing', candidate: null};
     }
     if (picked.length > 1) return {record: r, status: 'not_applied', reason: 'not_unique', candidate: null};
-    const ci = candidates.indexOf(picked[0]);
+    const ci = picked[0];
     const c = r.conditions;
-    const same = typeof c === 'object' && c !== null && c.origin === picked[0].conditions.origin && _app_sets_equal(c.applications, picked[0].conditions.applications);
+    const same = typeof c === 'object' && c !== null && c.origin === candidates[ci].conditions.origin && _app_sets_equal(c.applications, candidates[ci].conditions.applications);
     if (!same) return {record: r, status: 'not_applied', reason: 'conditions_changed', candidate: ci};
     return {record: r, status: 'applied', reason: null, candidate: ci};
   });
@@ -703,15 +801,19 @@ function apply_pending_returns(state, pending_returns) {
     for (const j of candidates[e.candidate].members) _set_if_has(state[j].properties, 'pending_return', true);
   }
   const parent_pending_deletes = [];
+  const kids_of = new Map();
+  state.forEach((g, j) => {
+    if (_is_normal_delete_point(g.properties)) _index_push(kids_of, g.properties.dominant_peak_code, j);
+  });
   state.forEach((f, i) => {
     const p = f.properties;
     if (!(p.feature_type === 'peak' && p.category === 'add' && p.summit_code !== '' && p.pending_match === 'same' && p.pending_return === false && p.application_exclusion === '')) return;
-    state.forEach((g, j) => {
-      const q = g.properties;
-      if (!_is_normal_delete_point(q) || q.dominant_peak_code !== p.summit_code || q.application_exclusion !== '') return;
-      if (q.pending_match === 'same' && q.pending_return === false) return;
+    for (const j of kids_of.get(p.summit_code) || []) {
+      const q = state[j].properties;
+      if (q.application_exclusion !== '') continue;
+      if (q.pending_match === 'same' && q.pending_return === false) continue;
       parent_pending_deletes.push({index: j, summit_code: q.summit_code, parent_index: i, parent_summit_code: p.summit_code});
-    });
+    }
   });
   return {state, pending_returns: entries, candidates, parent_pending_deletes};
 }
@@ -1608,26 +1710,28 @@ function visible_tiles(bounds, z) {
   return out;
 }
 
-function find_own_az(zone, features) {
-  if (zone === null || typeof zone !== 'object' || zone.properties === null || typeof zone.properties !== 'object') throw new TypeError('zone');
+function build_az_index(features) {
   if (!Array.isArray(features)) throw new TypeError('features');
   for (const f of features) if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object') throw new TypeError('features');
-  const p = zone.properties;
-  let key;
-  let val;
-  if (typeof p.summit_code === 'string' && p.summit_code !== '') {
-    key = 'summit_code';
-    val = p.summit_code;
-  } else if (typeof p.review_group_id === 'string' && p.review_group_id !== '') {
-    key = 'review_group_id';
-    val = p.review_group_id;
-  } else {
-    return null;
-  }
-  const hits = [];
+  const by_code = new Map();
+  const by_group = new Map();
   features.forEach((f, i) => {
-    if (f.properties.feature_type === 'activation_zone' && f.properties[key] === val) hits.push(i);
+    const q = f.properties;
+    if (q.feature_type !== 'activation_zone') return;
+    if (typeof q.summit_code === 'string' && q.summit_code !== '') _index_push(by_code, q.summit_code, i);
+    if (typeof q.review_group_id === 'string' && q.review_group_id !== '') _index_push(by_group, q.review_group_id, i);
   });
+  return {by_code, by_group};
+}
+
+function find_own_az(zone, index) {
+  if (zone === null || typeof zone !== 'object' || zone.properties === null || typeof zone.properties !== 'object') throw new TypeError('zone');
+  if (index === null || typeof index !== 'object' || Object.prototype.toString.call(index.by_code) !== '[object Map]' || Object.prototype.toString.call(index.by_group) !== '[object Map]') throw new TypeError('index');
+  const p = zone.properties;
+  let hits;
+  if (typeof p.summit_code === 'string' && p.summit_code !== '') hits = index.by_code.get(p.summit_code) || [];
+  else if (typeof p.review_group_id === 'string' && p.review_group_id !== '') hits = index.by_group.get(p.review_group_id) || [];
+  else return null;
   return hits.length === 1 ? hits[0] : null;
 }
 
@@ -1898,6 +2002,7 @@ let _view_mode = 'working';
 let _derived = null;
 let _filter_state = {categories: {add: true, band_change: true, no_change: true, delete: true, review: true}, include_excluded: true, include_pending: true, enabled: false, unavailable: []};
 let _feature_layers = [];
+let _drawn_count = null;
 let _search_timer = null;
 let _popup_feature = null;
 
@@ -2114,13 +2219,17 @@ function _redraw_state(focus = null) {
   const p = focus !== null ? focus : _popup_feature;
   _all_features = _derived.state;
   render_header(format_metadata(_batch.metadata), _header_marks());
-  if (_map !== null) draw_features(_derived.state);
-  else apply_filters({kind: 'apply'});
+  if (_map === null) apply_filters({kind: 'apply'});
+  else if (_drawn_count === null) draw_features(_derived.state);
+  else restyle_features(_derived.state);
   if (focus !== null) apply_filters({kind: 'reveal', index: focus});
   if (!document.getElementById('work-panel').hidden) _render_work_panel();
   if (p !== null && _map !== null) {
     const fl = _feature_layers.find((x) => x.index === p);
-    if (fl && _map.hasLayer(fl.layer)) fl.layer.openPopup();
+    if (fl && _map.hasLayer(fl.layer)) {
+      if (fl.layer.isPopupOpen()) fl.layer.getPopup().update();
+      else fl.layer.openPopup();
+    }
   }
 }
 
@@ -2737,6 +2846,17 @@ function _ui_point_style(p) {
   return s;
 }
 
+function _feature_style(feature) {
+  const p = feature.properties;
+  const t = p.feature_type;
+  const dim = _ui_is_dimmed(p);
+  if (t === 'peak' || t === 'key_col' || t === 'summit') return _ui_point_style(p);
+  if (t === 'peak_col_link' || t === 'coord_diff') return {opacity: dim ? 0.35 : 1};
+  if (t === 'activation_zone') return {fillOpacity: dim ? 0.04 : 0.1};
+  if (t === 'delete_zone') return {fillOpacity: dim ? 0.06 : 0.15};
+  return {};
+}
+
 function draw_features(features) {
   if (_map === null) return;
   if (!Array.isArray(features)) throw new TypeError('features');
@@ -2744,11 +2864,13 @@ function draw_features(features) {
     if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object' || f.geometry === null || typeof f.geometry !== 'object') throw new TypeError('features');
   }
   _all_features = features;
+  _drawn_count = features.length;
   _feature_layers = [];
   for (const c of _ui_category_order) {
     _category_groups[c].clearLayers();
     _delete_zone_groups[c].clearLayers();
   }
+  const az_index = build_az_index(features);
   const radius = marker_radius(_map.getZoom());
   for (const cat of _ui_category_order) {
     features.forEach((f, index) => {
@@ -2760,21 +2882,20 @@ function draw_features(features) {
       if ((t === 'peak' || t === 'key_col' || t === 'summit') && gt !== 'Point') return;
       if ((t === 'peak_col_link' || t === 'coord_diff') && gt !== 'LineString') return;
       if ((t === 'activation_zone' || t === 'delete_zone') && gt !== 'Polygon' && gt !== 'MultiPolygon') return;
-      const dim = _ui_is_dimmed(p);
       let layer = null;
       let group = 'category';
       const ll = () => [f.geometry.coordinates[1], f.geometry.coordinates[0]];
       if (t === 'peak' || t === 'key_col') {
-        layer = new _triangle_marker_class(ll(), Object.assign({dir: t === 'peak' ? 'up' : 'down', renderer: _renderers.summit, radius}, _ui_point_style(p)));
+        layer = new _triangle_marker_class(ll(), Object.assign({dir: t === 'peak' ? 'up' : 'down', renderer: _renderers.summit, radius}, _feature_style(f)));
       } else if (t === 'summit') {
-        layer = L.circleMarker(ll(), Object.assign({renderer: _renderers.summit, radius}, _ui_point_style(p)));
+        layer = L.circleMarker(ll(), Object.assign({renderer: _renderers.summit, radius}, _feature_style(f)));
       } else if (t === 'peak_col_link' || t === 'coord_diff') {
-        layer = L.polyline(f.geometry.coordinates.map((c) => [c[1], c[0]]), {renderer: _renderers.line, color: '#777', weight: 3, dashArray: '4 3', opacity: dim ? 0.35 : 1});
+        layer = L.polyline(f.geometry.coordinates.map((c) => [c[1], c[0]]), Object.assign({renderer: _renderers.line, color: '#777', weight: 3, dashArray: '4 3'}, _feature_style(f)));
       } else if (t === 'activation_zone') {
-        layer = L.polygon(_ui_rings(f.geometry), {renderer: _renderers.az, stroke: false, fillColor: '#4D7A20', fillOpacity: dim ? 0.04 : 0.1, fillRule: 'evenodd', interactive: false});
+        layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.az, stroke: false, fillColor: '#4D7A20'}, _feature_style(f), {fillRule: 'evenodd', interactive: false}));
       } else if (t === 'delete_zone') {
-        const own = find_own_az(f, _all_features);
-        layer = L.polygon(_ui_rings(f.geometry), {renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E', fillOpacity: dim ? 0.06 : 0.15, fillRule: 'evenodd', interactive: false, own_az: own === null ? null : _all_features[own]});
+        const own = find_own_az(f, az_index);
+        layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E'}, _feature_style(f), {fillRule: 'evenodd', interactive: false, own_az: own === null ? null : features[own]}));
         group = 'delete_zone';
       } else {
         return;
@@ -2790,6 +2911,34 @@ function draw_features(features) {
     });
   }
   apply_filters({kind: 'apply'});
+}
+
+function restyle_features(features) {
+  if (_map === null) return;
+  if (!Array.isArray(features)) throw new TypeError('features');
+  for (const f of features) {
+    if (f === null || typeof f !== 'object' || f.properties === null || typeof f.properties !== 'object' || f.geometry === null || typeof f.geometry !== 'object') throw new TypeError('features');
+  }
+  if (_drawn_count === null || features.length !== _drawn_count) throw new TypeError('features');
+  for (const fl of _feature_layers) {
+    const old_category = fl.layer.feature.properties.category;
+    const next = features[fl.index];
+    if (fl.group === 'category' && old_category !== next.properties.category) {
+      const g = _category_groups[old_category];
+      if (g) g.removeLayer(fl.layer);
+    }
+    fl.layer.feature = next;
+    fl.layer.setStyle(_feature_style(next));
+  }
+  _all_features = features;
+  apply_filters({kind: 'apply'});
+  // 重なりの上下を積み直す: category の順、その中は index の昇順。地図にあるレイヤーだけ
+  const sorted = _feature_layers.slice().sort((a, b) => a.index - b.index);
+  for (const cat of _ui_category_order) {
+    for (const fl of sorted) {
+      if (fl.layer.feature.properties.category === cat && _map.hasLayer(fl.layer)) fl.layer.bringToFront();
+    }
+  }
 }
 
 function _resolve_contour_grid(plan, seen = null) {
@@ -3252,7 +3401,7 @@ function apply_filters(change) {
       }
     }
     for (const fl of _feature_layers) {
-      const p = _all_features[fl.index].properties;
+      const p = fl.layer.feature.properties;
       const group = (fl.group === 'category' ? _category_groups : _delete_zone_groups)[p.category];
       if (!group) continue;
       const hide = (!st.include_excluded && _ui_is_excluded(p)) || (!st.include_pending && _ui_is_pending_out(p));
