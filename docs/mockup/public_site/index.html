@@ -3722,7 +3722,10 @@ function _ui_popup_edits(box, feature, index) {
   }
   const button = (label, cls, op, focus, field, original) => {
     const b = _ui_el('button', {type: 'button', class: cls}, label);
-    b.addEventListener('click', () => _ui_edit(index, typeof op === 'function' ? op() : op, focus, field, original));
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _ui_edit(index, typeof op === 'function' ? op() : op, focus, field, original);
+    });
     box.appendChild(b);
   };
   const cand = _derived.candidates.find((c) => c.index === index);
