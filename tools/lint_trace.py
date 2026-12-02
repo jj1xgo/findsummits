@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # 確定した段。設計の文書の段はゲートの判定が Go / 条件付きGo なら、テスト文書の段はヘッダーのステータスを
 # 「確定」にしたときに足す（docs/03_development.md §4、ADR-OPS-005）。
 # T3 と LLD の名乗りの誤りの検査は下位の段の名前で効くので、最上位の URD は入れない。
-CONFIRMED_STAGES = frozenset({'SRS', 'HLD'})
+CONFIRMED_STAGES = frozenset({'SRS', 'HLD', 'LLD'})
 
 # コードがそろった段（LLD は製品のコード、UT・IT・ST はそのレベルの自動のケースのテストのコード）。
 # 製品のコードと LLD の照合（名乗りの誤りを除く。それは LLD の確定から効く）と、テストのコードとテスト文書の照合は、
