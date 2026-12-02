@@ -28,10 +28,10 @@ body { margin: 0; font-family: sans-serif; font-size: 13px; }
 .lib-mark[data-state="loading"] { color: #666; }
 .lib-mark[data-state="unavailable"] { color: #c62828; }
 #status-marks { display: flex; gap: 6px; }
-.status-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; white-space: nowrap; }
+.status-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 #data-marks { display: flex; flex-wrap: wrap; gap: 6px; }
 #data-marks[hidden] { display: none; }
-.data-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; white-space: nowrap; }
+.data-mark { padding: 2px 6px; border-radius: 3px; background: #fff3cd; border: 1px solid #e0c36a; font-size: 12px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .site-channel { padding: 2px 8px; border-radius: 3px; border: 1px solid #ccc; background: #f5f5f5; color: #555; font-size: 12px; white-space: nowrap; }
 .site-channel[data-channel="release"] { background: #e8f5e9; border-color: #2e7d32; color: #2e7d32; }
 .site-channel[data-channel="dev"] { background: #fff3e0; border-color: #e65100; color: #e65100; }
@@ -2902,7 +2902,7 @@ function draw_features(features) {
         layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.az, stroke: false, fillColor: '#4D7A20'}, _feature_style(f), {fillRule: 'evenodd', interactive: false}));
       } else if (t === 'delete_zone') {
         const own = find_own_az(f, az_index);
-        layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E'}, _feature_style(f), {fillRule: 'evenodd', interactive: false, own_az: own === null ? null : features[own]}));
+        layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E'}, _feature_style(f), {fillRule: 'evenodd', interactive: false, own_az: own === null || !['Polygon', 'MultiPolygon'].includes(features[own].geometry.type) ? null : features[own]}));
         group = 'delete_zone';
       } else {
         return;

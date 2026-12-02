@@ -7625,8 +7625,8 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 7 �
    - `'unknown'`: 「区分不明」
    - 7 桁にするのはここである（9.1 の `accept_site_json` が、先頭 7 桁にして出すのは画面としている）。
 3. データの印 `#data-marks`（HLD の「欠けか混在があるときだけ出し、閲覧者は消せない」）: 子を作り直す。
-   - `files` が `null` でなく、`combined.overall === 'partial'` なら、「欠けた本」の 1 行（`missing` の各要素を `<名前>（取れない|読めない）` にして `、` でつなぐ）を `<span class="data-mark">` に入れる。
-   - `files` が `null` でなく、`mix.mixed` が真なら、「異なる解析結果が混在」の 1 行（`values` の各要素を `<名前> <generated_at>` にしてつなぐ）を足す。
+   - `files` が `null` でなく、`combined.overall === 'partial'` なら、「欠けた本」の 1 つの印（`missing` の各要素を `<名前>（取れない|読めない）` にして `、` でつなぐ）を `<span class="data-mark">` に入れる。
+   - `files` が `null` でなく、`mix.mixed` が真なら、「異なる解析結果が混在」の 1 つの印（`values` の各要素を `<名前> <generated_at>` にしてつなぐ）を足す。
    - どちらも無ければ `hidden` にする。あれば `hidden` を外す。
 4. 5 本とも欠けたとき（`files` が `null` でなく、`combined.overall === 'none'`）:
    - `#map-message` の子を除き、`<p>` を 1 つ作ってその `textContent` に [9.2.4](#924-メッセージ文面)の「公開用データを読めない」を入れて足し、`hidden` を外す。

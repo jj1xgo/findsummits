@@ -2902,7 +2902,7 @@ function draw_features(features) {
         layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.az, stroke: false, fillColor: '#4D7A20'}, _feature_style(f), {fillRule: 'evenodd', interactive: false}));
       } else if (t === 'delete_zone') {
         const own = find_own_az(f, az_index);
-        layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E'}, _feature_style(f), {fillRule: 'evenodd', interactive: false, own_az: own === null ? null : features[own]}));
+        layer = L.polygon(_ui_rings(f.geometry), Object.assign({renderer: _renderers.delete_zone, stroke: false, fillColor: '#C8101E'}, _feature_style(f), {fillRule: 'evenodd', interactive: false, own_az: own === null || !['Polygon', 'MultiPolygon'].includes(features[own].geometry.type) ? null : features[own]}));
         group = 'delete_zone';
       } else {
         return;
