@@ -568,6 +568,10 @@ function _row_members(state) {
   return {members, errors};
 }
 
+function _usable_code(c) {
+  return typeof c === 'string' && c !== '';
+}
+
 function _exclusion_candidates(state) {
   const out = [];
   // 索引: 削除の子（dominant_peak_code → summit_code の配列）、AZ の中のサミット・ピーク（summit_code → 位置）
@@ -583,17 +587,17 @@ function _exclusion_candidates(state) {
   state.forEach((f, i) => {
     const p = f.properties;
     if (p.feature_type === 'peak' && p.category === 'add') {
-      const kids = p.summit_code === '' ? [] : [...new Set(children.get(p.summit_code) || [])];
+      const kids = !_usable_code(p.summit_code) ? [] : [...new Set(children.get(p.summit_code) || [])];
       kids.sort(compare_code_points);
       out.push({index: i, key: {target: 'new', lon: _lon(f), lat: _lat(f), summit_code: null, action: 'add'},
         conditions: {match_status: _prop_or_null(p, 'match_status'), peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points'), child_delete_codes: kids}});
     } else if (p.feature_type === 'peak' && p.category === 'band_change') {
-      const az = p.summit_code === '' ? [] : (matched.get(p.summit_code) || []);
+      const az = !_usable_code(p.summit_code) ? [] : (matched.get(p.summit_code) || []);
       const s = az.length === 1 ? state[az[0]] : null;
       out.push({index: i, key: {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'band_change'},
         conditions: {match_status: _prop_or_null(p, 'match_status'), summit_lon: s ? _lon(s) : null, summit_lat: s ? _lat(s) : null, sota_alt_m: s ? _prop_or_null(s.properties, 'sota_alt_m') : null, peak_lon: _lon(f), peak_lat: _lat(f), peak_elev: _prop_or_null(p, 'peak_elev'), prominence: _prop_or_null(p, 'prominence'), points: _prop_or_null(p, 'points')}});
     } else if (_is_normal_delete_point(p)) {
-      const parents = p.dominant_peak_code === '' ? [] : (peaks.get(p.dominant_peak_code) || []);
+      const parents = !_usable_code(p.dominant_peak_code) ? [] : (peaks.get(p.dominant_peak_code) || []);
       const par = parents.length === 1 ? state[parents[0]] : null;
       out.push({index: i, key: {target: 'existing', lon: null, lat: null, summit_code: p.summit_code, action: 'delete'},
         conditions: {match_status: _prop_or_null(p, 'match_status'), summit_lon: _lon(f), summit_lat: _lat(f), sota_alt_m: _prop_or_null(p, 'sota_alt_m'),
@@ -2222,7 +2226,10 @@ function _redraw_state(focus = null) {
   if (_map === null) apply_filters({kind: 'apply'});
   else if (_drawn_count === null) draw_features(_derived.state);
   else restyle_features(_derived.state);
-  if (focus !== null) apply_filters({kind: 'reveal', index: focus});
+  if (focus !== null) {
+    apply_filters({kind: 'reveal', index: focus});
+    if (_map !== null) _restack_layers();
+  }
   if (!document.getElementById('work-panel').hidden) _render_work_panel();
   if (p !== null && _map !== null) {
     const fl = _feature_layers.find((x) => x.index === p);
@@ -2932,6 +2939,10 @@ function restyle_features(features) {
   }
   _all_features = features;
   apply_filters({kind: 'apply'});
+  _restack_layers();
+}
+
+function _restack_layers() {
   // 重なりの上下を積み直す: category の順、その中は index の昇順。地図にあるレイヤーだけ
   const sorted = _feature_layers.slice().sort((a, b) => a.index - b.index);
   for (const cat of _ui_category_order) {
