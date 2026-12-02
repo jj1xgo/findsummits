@@ -571,7 +571,7 @@ def main() -> None:
 
 #### 2.1.5 UT 候補
 
-ケースは単体テスト仕様書の [2.1](50_UT.md#21-共通部品)（`UT-common-001`〜`UT-common-045`）にある。
+ケースは単体テスト仕様書の [2.1](50_UT.md#21-共通部品)（`UT-common-001`〜`UT-common-046`）にある。
 
 ### 2.2 ログとメッセージの文面
 
@@ -1105,7 +1105,7 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 
 #### 3.1.5 UT 候補
 
-ケースは単体テスト仕様書の [3.1](50_UT.md#31-preprocess_boundaries)（`UT-preprocess_boundaries-001`〜`UT-preprocess_boundaries-036`）にある。
+ケースは単体テスト仕様書の [3.1](50_UT.md#31-preprocess_boundaries)（`UT-preprocess_boundaries-001`〜`UT-preprocess_boundaries-037`）にある。
 
 ## 4. CMP2 タイル取得
 
@@ -1453,7 +1453,7 @@ TF1 の「この書き換え」は、2 つの場面のどちらかを指す。�
 
 #### 4.1.5 UT 候補
 
-ケースは単体テスト仕様書の [4.1](50_UT.md#41-fetch_tiles)（`UT-fetch_tiles-001`〜`UT-fetch_tiles-047`）にある。
+ケースは単体テスト仕様書の [4.1](50_UT.md#41-fetch_tiles)（`UT-fetch_tiles-001`〜`UT-fetch_tiles-050`）にある。
 
 ## 5. CMP3 パイプライン制御
 
@@ -1777,7 +1777,7 @@ PC1 の 2 行目（足りないファイルごと。`対処:` と空白 1 つの
 
 #### 5.1.5 UT 候補
 
-ケースは単体テスト仕様書の [5.1](50_UT.md#51-run_pipeline)（`UT-run_pipeline-001`〜`UT-run_pipeline-036`）にある。
+ケースは単体テスト仕様書の [5.1](50_UT.md#51-run_pipeline)（`UT-run_pipeline-001`〜`UT-run_pipeline-037`）にある。
 
 ### 5.2 `resolve_config`
 
@@ -2120,7 +2120,7 @@ PeakGroups group_peaks_by_mesh(const std::vector<UnresolvedPeak>& peaks,
 
 #### 6.2.5 UT 候補
 
-ケースは単体テスト仕様書の [6.2](50_UT.md#62-analyze_terrain_target)（`UT-analyze_terrain_target-001`〜`UT-analyze_terrain_target-014`）にある。
+ケースは単体テスト仕様書の [6.2](50_UT.md#62-analyze_terrain_target)（`UT-analyze_terrain_target-001`〜`UT-analyze_terrain_target-015`）にある。
 
 ### 6.3 `analyze_terrain_window`
 
@@ -2271,7 +2271,7 @@ void check_mesh_tiles(const std::set<std::string>& meshes, const std::string& ti
 
 #### 6.3.5 UT 候補
 
-ケースは単体テスト仕様書の [6.3](50_UT.md#63-analyze_terrain_window)（`UT-analyze_terrain_window-001`〜`UT-analyze_terrain_window-026`）にある。
+ケースは単体テスト仕様書の [6.3](50_UT.md#63-analyze_terrain_window)（`UT-analyze_terrain_window-001`〜`UT-analyze_terrain_window-027`）にある。
 
 ### 6.4 `analyze_terrain_grid`
 
@@ -2902,7 +2902,7 @@ std::set<Z15Pixel> read_back_peak_csv(const std::string& path,
 
 #### 6.7.5 UT 候補
 
-ケースは単体テスト仕様書の [6.7](50_UT.md#67-analyze_terrain_csv)（`UT-analyze_terrain_csv-001`〜`UT-analyze_terrain_csv-030`）にある。
+ケースは単体テスト仕様書の [6.7](50_UT.md#67-analyze_terrain_csv)（`UT-analyze_terrain_csv-001`〜`UT-analyze_terrain_csv-031`）にある。
 
 ### 6.8 `analyze_terrain_zone`
 
@@ -3681,7 +3681,7 @@ void check_signal();
 
 #### 6.12.5 UT 候補
 
-ケースは単体テスト仕様書の [6.12](50_UT.md#612-analyze_terrain_common)（`UT-analyze_terrain_common-001`〜`UT-analyze_terrain_common-036`）にある。
+ケースは単体テスト仕様書の [6.12](50_UT.md#612-analyze_terrain_common)（`UT-analyze_terrain_common-001`〜`UT-analyze_terrain_common-037`）にある。
 
 ## 7. CMP5 統合・突合
 
@@ -3904,7 +3904,7 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 #### 7.1.5 UT 候補
 
-ケースは単体テスト仕様書の [7.1](50_UT.md#71-cmp5_common)（`UT-cmp5_common-001`〜`UT-cmp5_common-024`）にある。
+ケースは単体テスト仕様書の [7.1](50_UT.md#71-cmp5_common)（`UT-cmp5_common-001`〜`UT-cmp5_common-025`）にある。
 
 ### 7.2 `merge_peaks`
 
@@ -4224,7 +4224,7 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 
 #### 7.2.5 UT 候補
 
-ケースは単体テスト仕様書の [7.2](50_UT.md#72-merge_peaks)（`UT-merge_peaks-001`〜`UT-merge_peaks-027`）にある。
+ケースは単体テスト仕様書の [7.2](50_UT.md#72-merge_peaks)（`UT-merge_peaks-001`〜`UT-merge_peaks-028`）にある。
 
 ### 7.3 `merge_zones`
 
@@ -5375,7 +5375,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 7.5.5 UT 候補
 
-ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-081`）にある。
+ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-082`）にある。
 
 ## 8. CMP6 可視化生成
 
@@ -5553,7 +5553,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 8.1.5 UT 候補
 
-ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-015`）にある。
+ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-016`）にある。
 
 ## 9. CMP7 申請書生成 UI
 
@@ -6777,7 +6777,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
 
 #### 9.1.5 UT 候補
 
-ケースは単体テスト仕様書の [9.1](50_UT.md#91-index_calc)（`UT-index_calc-001`〜`UT-index_calc-093`）にある。
+ケースは単体テスト仕様書の [9.1](50_UT.md#91-index_calc)（`UT-index_calc-001`〜`UT-index_calc-097`）にある。
 
 ### 9.2 `index_screen`
 
@@ -7798,7 +7798,7 @@ popup の行の見出しと値の書き方（[9.2.3](#923-関数の細部)の `b
 
 #### 9.2.5 UT 候補
 
-ケースは単体テスト仕様書の [9.2](50_UT.md#92-index_screen)（`UT-index_screen-001`〜`UT-index_screen-105`）にある。
+ケースは単体テスト仕様書の [9.2](50_UT.md#92-index_screen)（`UT-index_screen-001`〜`UT-index_screen-110`）にある。
 
 ## 10. CMP8 公開用ビューア
 
