@@ -42,13 +42,13 @@ CPU の性能下限は設けない（[ADR-SRS-057](decisions/ADR-SRS-057-no-cpu-
 | g++（C++20） | CMP4（地形解析エンジン）のコンパイラ（`src/*.cpp`）。動作確認は 16.2.0 |
 | pkg-config（Debian では `pkgconf`） | OpenCV のコンパイルとリンクの指定を得る |
 | OpenCV 4（開発用ヘッダと `opencv4.pc` を含む。Debian では `libopencv-dev`） | CMP4 の画像の読み書き（`core`・`imgcodecs` を使う）。動作確認は 4.10.0 |
-| `flock`（Debian では `util-linux`） | CMP1（行政区域前処理）・CMP2（タイル取得）・CMP3（パイプライン制御）の同時起動の排他 |
+| `flock` コマンド（Debian では `util-linux`） | CMP3（パイプライン制御）の bash の同時起動の排他（CMP1（行政区域前処理）・CMP2（タイル取得）は Python の `fcntl` で同じロックファイルに掛ける） |
 | Python 3.13 以上と `venv` モジュール（Debian では `python3-venv`） | Python スクリプトの実行 |
 | bash | CMP3 と配信の組み立ての bash の実行 |
 | Web ブラウザ（JavaScript 有効） | 作業用 HTML ビューアを `file://` で直接開いて確認・編集とエクスポートを行う（HTTP サーバは不要。[SRS §6.2.5](20_SRS.md#625-作業用-html-ビューア)） |
 | gcc・libpng・libm（開発用ヘッダを含む。Debian では `gcc`・`libc6-dev`・`libpng-dev`） | 試作（`src/*.c`。`make proto`）のビルド。最後の比較（[ADR-SRS-089](decisions/ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md)）の後に除く |
 
-`DATA_DIR`（データ置き場）はローカルのファイルシステムに置く。CMP1・CMP2・CMP3 は同じデータ置き場の下のロックファイルに `flock` を掛けて同時起動を防ぐが、`flock` はネットワークのファイルシステムでは確実に働かないため（概要設計書（HLD）の [2.9.3](30_HLD.md#293-同時起動の排他)）。
+`DATA_DIR`（データ置き場）はローカルのファイルシステムに置く。CMP1・CMP2・CMP3 は同じデータ置き場の下のロックファイルに `flock` のロック（OS の排他ロック）を掛けて同時起動を防ぐが、`flock` はネットワークのファイルシステムでは確実に働かないため（概要設計書（HLD）の [2.9.3](30_HLD.md#293-同時起動の排他)）。
 
 ## 参考: 開発に使っているマシン
 

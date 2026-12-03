@@ -34,7 +34,7 @@
 
 ```bash
 make venv               # Python の依存をセットアップ
-make                    # build/analyze_terrain をビルド（src/*.cpp が無い間は何もしない）
+make                    # build/analyze_terrain をビルド（src/*.cpp が無い間は何もせず、main が入るまではオブジェクトだけを作る）
 make proto              # 試作を build/proto/ にビルド
 make lint               # Markdown/Python/GeoJSON/HTML を検証
 ```

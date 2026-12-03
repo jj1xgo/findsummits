@@ -17,21 +17,30 @@ CXX_SRCS := $(wildcard src/*.cpp)
 CXX_OBJS = $(CXX_SRCS:src/%.cpp=$(OBJDIR)/%.o)
 # main を持つのは src/analyze_terrain.cpp だけ（LLD 2.5）。テストは main を持たない .cpp をリンクする
 LIB_OBJS = $(filter-out $(OBJDIR)/analyze_terrain.o,$(CXX_OBJS))
+TEST_OBJS = $(patsubst tests/src/%.cpp,$(OBJDIR)/tests/%.o,$(wildcard tests/src/*.cpp))
+# src/*.cpp の集合（足した・消した）が変わったらリンクし直すための印。中身が変わったときだけ書き直す
+SRCS_LIST = $(OBJDIR)/cxx_srcs.list
 
 # .cpp が無い間は何もしない。main が入るまではオブジェクトだけを作る
 all: $(CXX_OBJS) $(if $(wildcard src/analyze_terrain.cpp),$(BUILDDIR)/analyze_terrain)
 	@:
 
-$(BUILDDIR)/analyze_terrain: $(CXX_OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS_CMP4)
+$(BUILDDIR)/analyze_terrain: $(CXX_OBJS) $(SRCS_LIST)
+	$(CXX) $(CXXFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS_CMP4)
+
+$(SRCS_LIST): FORCE
+	@mkdir -p $(@D)
+	@echo '$(CXX_SRCS)' | cmp -s - $@ || echo '$(CXX_SRCS)' > $@
+
+FORCE:
 
 $(OBJDIR)/%.o: src/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 # テスト用の実行ファイル（LLD 2.5）: tests/src/test_<群>.cpp ごとに 1 本
-$(BUILDDIR)/test_%: $(OBJDIR)/tests/test_%.o $(LIB_OBJS)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS_CMP4) $(GTEST_LIBS)
+$(BUILDDIR)/test_%: $(OBJDIR)/tests/test_%.o $(LIB_OBJS) $(SRCS_LIST)
+	$(CXX) $(CXXFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS_CMP4) $(GTEST_LIBS)
 
 # main の振る舞いを確かめる試験用（gtest_main をリンクしない）
 $(BUILDDIR)/test_launch_main: $(OBJDIR)/analyze_terrain.o $(OBJDIR)/launch.o $(OBJDIR)/common.o \
@@ -59,9 +68,6 @@ $(OBJDIR)/tests/%.o: tests/src/%.cpp
 
 -include $(wildcard $(OBJDIR)/*.d $(OBJDIR)/tests/*.d)
 
-# パターンで作るオブジェクトを中間のファイルとして消さない（消すと毎回作り直す）
-.PRECIOUS: $(OBJDIR)/%.o $(OBJDIR)/tests/test_%.o $(OBJDIR)/tests/%.o $(BUILDDIR)/proto/obj/%.o $(BUILDDIR)/proto/obj/test_%.o
-
 # 試作（C）。成果物は build/proto/、中間のファイルは build/proto/obj/
 PROTO_CC = gcc
 PROTO_CFLAGS = -O2 -Wall -I./src
@@ -70,6 +76,7 @@ PROTO_DIR = $(BUILDDIR)/proto
 PROTO_OBJDIR = $(PROTO_DIR)/obj
 PROTO_CORE_SRCS = $(filter-out src/main.c, $(wildcard src/*.c))
 PROTO_CORE_OBJS = $(PROTO_CORE_SRCS:src/%.c=$(PROTO_OBJDIR)/%.o)
+PROTO_TEST_OBJS = $(patsubst tests/test_%.c,$(PROTO_OBJDIR)/test_%.o,$(wildcard tests/test_*.c))
 
 proto: proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image
 
@@ -91,6 +98,11 @@ $(PROTO_OBJDIR)/test_%.o: tests/test_%.c
 $(PROTO_OBJDIR)/%.o: src/%.c
 	@mkdir -p $(@D)
 	$(PROTO_CC) $(PROTO_CFLAGS) -c $< -o $@
+
+# パターンで作るテストのオブジェクトを中間のファイルとして消さない（消すと毎回作り直す）。.PRECIOUS は
+# 割り込まれたときの作りかけも残すので使わない。レシピが失敗したターゲットは消す
+.SECONDARY: $(TEST_OBJS) $(PROTO_TEST_OBJS)
+.DELETE_ON_ERROR:
 
 clean:
 	rm -rf $(BUILDDIR)
@@ -183,4 +195,4 @@ lint-latest: venv
 	venv/bin/python3 -m pip list --format=freeze | grep -iE '^(pymarkdownlnt|ruff|geojson[-_]validator|djlint)=='
 	@$(MAKE) lint
 
-.PHONY: all clean proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest
+.PHONY: all clean FORCE proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest

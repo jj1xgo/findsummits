@@ -65,7 +65,7 @@ venv/bin/python3 scripts/merge.py ...
 
 ## データディレクトリ設定
 
-`params/config.ini`（`params/config.ini.example` をコピーして作成）に `DATA_DIR` を記入する。`DATA_DIR` はローカルのファイルシステムに置く（同時起動の排他に `flock` を使い、`flock` はネットワークのファイルシステムでは確実に働かないため）。
+`params/config.ini`（`params/config.ini.example` をコピーして作成）に `DATA_DIR` を記入する。製品のコマンド（作るときに手順を書き足す）は、データ置き場への同時起動の排他に `flock` のロックを使うので、データ置き場はローカルのファイルシステムに置く（`flock` はネットワークのファイルシステムでは確実に働かないため。今の試作はロックを掛けない）。
 
 ## データソース・出典
 
