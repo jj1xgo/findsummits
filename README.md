@@ -17,11 +17,11 @@
 ## 必要環境
 
 - Linux（x86_64）、物理メモリ 62.72 GiB とスワップ 48 GiB 以上、データ置き場に 150 GB 以上の空き
-- GNU make、GCC、libpng（開発用ヘッダを含む）
+- GNU make、g++（C++20）、pkg-config、OpenCV 4（開発用ヘッダ）、flock（util-linux）
 - Python 3.13 以上 + python3-venv パッケージ
 - Web ブラウザ（作業用 HTML ビューアの確認・編集とエクスポート）。タイル取得・`make venv`・ビューアの利用にはインターネット接続が要る
 
-条件の詳細と根拠は [環境定義](docs/01_environment.md) を参照。
+条件の詳細と根拠は [環境定義](docs/01_environment.md) を参照。試作をビルドするときに要る gcc と libpng も同じ文書に書いてある。
 
 ## セットアップ
 
@@ -29,11 +29,16 @@
 # Python 仮想環境の作成（初回・requirements.txt 変更時）
 make venv
 
-# C エンジンのビルド
+# CMP4（地形解析エンジン）のビルド
 make
+
+# 試作のビルド（build/proto/）
+make proto
 ```
 
 ## 使い方
+
+今の手順は試作のもの（`build/proto/findsummits` など）で、製品のコマンドの手順は各コンポーネントを作るときに書き足す（概要設計書の DEC183）。
 
 ### 1. タイルの事前取得
 
@@ -48,8 +53,8 @@ venv/bin/python3 scripts/prefetch_tiles.py \
 ### 2. サミット候補の検出
 
 ```bash
-./build/findsummits 4929                        # 1次メッシュコード指定
-./build/findsummits params/mesh_list_japan.txt  # メッシュリスト指定
+./build/proto/findsummits 4929                        # 1次メッシュコード指定
+./build/proto/findsummits params/mesh_list_japan.txt  # メッシュリスト指定
 ```
 
 ### 3. 結果の統合・出力
@@ -60,7 +65,7 @@ venv/bin/python3 scripts/merge.py ...
 
 ## データディレクトリ設定
 
-`params/config.ini`（`params/config.ini.example` をコピーして作成）に `DATA_DIR` を記入する。
+`params/config.ini`（`params/config.ini.example` をコピーして作成）に `DATA_DIR` を記入する。`DATA_DIR` はローカルのファイルシステムに置く（同時起動の排他に `flock` を使い、`flock` はネットワークのファイルシステムでは確実に働かないため）。
 
 ## データソース・出典
 

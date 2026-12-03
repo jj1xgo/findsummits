@@ -32,12 +32,15 @@ Python のセットアップと実行方法は [01_environment.md「Python 環�
 
 ```bash
 make venv                                  # 初回・requirements.txt 変更時
-make test_mesh_analyze                     # テストプログラムのビルド
-make test_analyze                          # テストプログラムのビルド
-./build/test_mesh_analyze 4929              # キャッシュ等の前提を整えて実行
-./build/test_mesh_analyze 4929 --save-image  # 標高地形図 PNG も出力
+make                                       # build/analyze_terrain（src/*.cpp が無い間は何もせず、main が入るまではオブジェクトだけを作る）
+make proto                                 # 試作を build/proto/ に作る
+./build/proto/test_mesh_analyze 4929        # 試作のテスト。キャッシュ等の前提を整えて実行
+./build/proto/test_mesh_analyze 4929 --save-image  # 標高地形図 PNG も出力
 make clean                                 # build/ を削除
 ```
+
+試作のターゲット（`make proto`）は、[ADR-SRS-089](decisions/ADR-SRS-089-build-cod-per-lld-unit-and-compare-at-end.md) の最後の比較まで残す。テストの入口は、概要設計書（HLD）の [2.6.5](30_HLD.md#265-ビルド構成)の表の `make test` である。
+試作を `build/` の直下に作っていた版の checkout を使い続けるときは、`rm -f build/*.o build/findsummits build/test_mesh_analyze build/test_analyze build/test_terrain_image build/terrain_colormap_demo` で古い成果物を消す（`make clean` は `build/test-libs/` のブラウザのテストのライブラリも消すため、こちらを使う）。
 
 - `requirements.txt` を依存の正とする。新しいサードパーティ製パッケージを import したら、同じコミットで
   `requirements.txt` に追記する。`pip install` だけで済ませない。
@@ -68,7 +71,7 @@ make clean                                 # build/ を削除
 
 ステージ本体成果物の確定後、次の段の本体の作業に入る前に工程完了審査を行う。本体の作業に入る時点は段ごとに次のとおりとする。
 
-- 文書の段（ソフトウェア要件仕様書（SRS）・概要設計（HLD）・詳細設計（LLD））: 本体ファイルへの最初の編集
+- 文書の段（ソフトウェア要件仕様書（SRS）・HLD・詳細設計（LLD））: 本体ファイルへの最初の編集
 - コードの段（実装（COD））: 製品のコードか、そのテストのコードへの最初の編集（開発の道具の `tools/` とそのテストは含めない）
 - テストの段（結合テスト（IT）・システムテスト（ST））: 正式な実行（[テスト方針書 5.6](02_test_policy.md#56-開始基準)）
 - 運用の段: 最初のリリース（`release/*` から main への取り込み。[5](#5-バージョンとタグ)）

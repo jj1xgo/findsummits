@@ -34,9 +34,8 @@
 
 ```bash
 make venv               # Python の依存をセットアップ
-make                    # build/findsummits をビルド
-make test_mesh_analyze  # build/test_mesh_analyze をビルド（実行は別）
-make test_analyze       # build/test_analyze をビルド（実行は別）
+make                    # build/analyze_terrain をビルド（src/*.cpp が無い間は何もしない）
+make proto              # 試作を build/proto/ にビルド
 make lint               # Markdown/Python/GeoJSON/HTML を検証
 ```
 
