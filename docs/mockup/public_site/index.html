@@ -3281,6 +3281,7 @@ function show_search(leaflet) {
     _search_timer = setTimeout(_run_search, 250);
   });
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const items = Array.from(document.querySelectorAll('#suggest .suggest-item'));
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (items.length === 0) return;
