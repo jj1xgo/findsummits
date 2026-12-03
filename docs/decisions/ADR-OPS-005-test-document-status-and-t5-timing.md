@@ -72,3 +72,7 @@ ADR-OPS-011（[#246](https://github.com/jj1xgo/findsummits/issues/246)）で、�
 ## 追記（2026-11-29）: 製造の段での UT の時機
 
 製造（COD）の段では、UT を `IMPLEMENTED_STAGES` に足すのを、取りまとめ（試作との比較の後に、試作を除き LLD と同じ変更で足す）の変更とし、これを Decision 3 の「そろった変更」と読む（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)、[開発ガイド 7.4](../03_development.md#74-製造codの進め方)）。
+
+## 追記（2026-12-03）: UT の確定を後で認める道
+
+2026-11-25 の追記の「UT の確定は、ゲート 4（LLD → COD）の判定と同じ場で承認者が認め、LLD を足す変更と同じ変更で `CONFIRMED_STAGES` に足す」は、同じ場で認めるときの扱いになった。同じ場で認めずに後で認める道を足し、そのときは確定を認めた変更で UT だけを足す（[ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md) の 2026-12-03 の追記）。
