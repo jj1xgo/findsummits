@@ -20,3 +20,22 @@ jobs:
         run: make lint
       - name: Test lint tools
         run: make test-tools
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the build dependencies (g++, pkg-config, OpenCV, libpng)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ pkg-config libopencv-dev libpng-dev
+      - name: Show the installed versions
+        run: |
+          g++ --version | head -1
+          gcc --version | head -1
+          make --version | head -1
+          pkg-config --modversion opencv4
+      - name: Build CMP4 (C++) and the prototype
+        run: |
+          make
+          make proto
