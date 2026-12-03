@@ -6,7 +6,7 @@
 #   ./run_all.sh params/mesh_list_japan.txt
 
 MESH_LIST="${1:-params/mesh_list_japan.txt}"
-FINDSUMMITS="./build/findsummits"
+FINDSUMMITS="./build/proto/findsummits"
 
 # params/config.ini から DATA_DIR を読む
 if [ -f params/config.ini ]; then
@@ -21,7 +21,7 @@ if [ ! -f "$MESH_LIST" ]; then
 fi
 
 if [ ! -x "$FINDSUMMITS" ]; then
-    echo "findsummits バイナリが見つかりません。make を実行してください。" >&2
+    echo "findsummits バイナリが見つかりません。make proto を実行してください。" >&2
     exit 1
 fi
 

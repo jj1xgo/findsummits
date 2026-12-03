@@ -1,52 +1,97 @@
-CC = gcc
-CFLAGS = -O2 -Wall -I./src
-LIBS = -lpng -lm
+# CMP4（地形解析エンジン）の C++ のビルド。指定は HLD 2.6.5、ターゲット名と置き場は LLD 2.5。
+# 試作（src/*.c・tests/test_*.c）は proto の名前で build/proto/ に作る。最後の比較（ADR-SRS-089）まで残し、
+# 取りまとめで除く。
 BUILDDIR = build
+OBJDIR = $(BUILDDIR)/obj
 
-# 本番用ソース（main.c を除くコアファイル）
-CORE_SRCS = $(filter-out src/main.c, $(wildcard src/*.c))
-CORE_OBJS = $(CORE_SRCS:src/%.c=$(BUILDDIR)/%.o)
+# pkg-config は C++ のビルドに入るターゲットでだけ走らせる（= の再帰展開。CI の lint には OpenCV が無い）
+PKG_CONFIG ?= pkg-config
+CXX = g++
+CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -O2 -ffp-contract=off -pthread -MMD -MP \
+	-I src $(patsubst -I%,-isystem %,$(shell $(PKG_CONFIG) --cflags opencv4))
+LDLIBS_CMP4 = -pthread $(shell $(PKG_CONFIG) --libs-only-L opencv4) -lopencv_core -lopencv_imgcodecs
+GTEST_CFLAGS = $(shell $(PKG_CONFIG) --cflags gtest_main)
+GTEST_LIBS = $(shell $(PKG_CONFIG) --libs gtest_main)
 
-# 本番用メイン
-MAIN_OBJS = $(BUILDDIR)/main.o
+CXX_SRCS := $(wildcard src/*.cpp)
+CXX_OBJS = $(CXX_SRCS:src/%.cpp=$(OBJDIR)/%.o)
+# main を持つのは src/analyze_terrain.cpp だけ（LLD 2.5）。テストは main を持たない .cpp をリンクする
+LIB_OBJS = $(filter-out $(OBJDIR)/analyze_terrain.o,$(CXX_OBJS))
 
-all: $(BUILDDIR)/findsummits
+# .cpp が無い間は何もしない。main が入るまではオブジェクトだけを作る
+all: $(CXX_OBJS) $(if $(wildcard src/analyze_terrain.cpp),$(BUILDDIR)/analyze_terrain)
+	@:
 
-$(BUILDDIR):
-	mkdir -p $(BUILDDIR)
+$(BUILDDIR)/analyze_terrain: $(CXX_OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS_CMP4)
 
-$(BUILDDIR)/findsummits: $(CORE_OBJS) $(MAIN_OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+$(OBJDIR)/%.o: src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-# テスト用ターゲット
-$(BUILDDIR)/test_mesh_analyze: $(BUILDDIR)/test_mesh_analyze.o $(CORE_OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+# テスト用の実行ファイル（LLD 2.5）: tests/src/test_<群>.cpp ごとに 1 本
+$(BUILDDIR)/test_%: $(OBJDIR)/tests/test_%.o $(LIB_OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS_CMP4) $(GTEST_LIBS)
 
-$(BUILDDIR)/test_analyze: $(BUILDDIR)/test_analyze.o $(CORE_OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+# main の振る舞いを確かめる試験用（gtest_main をリンクしない）
+$(BUILDDIR)/test_launch_main: $(OBJDIR)/analyze_terrain.o $(OBJDIR)/launch.o $(OBJDIR)/common.o \
+		$(OBJDIR)/tests/stub_stage.o
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS_CMP4)
 
-$(BUILDDIR)/test_terrain_image: $(BUILDDIR)/test_terrain_image.o $(CORE_OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+# 呼ぶ順などを確かめる試験用
+$(BUILDDIR)/flow_stage: $(OBJDIR)/tests/flow_stage.o $(OBJDIR)/tests/stub_analysis.o $(OBJDIR)/stage.o \
+		$(OBJDIR)/common.o $(OBJDIR)/convert.o $(OBJDIR)/target.o
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS_CMP4) $(GTEST_LIBS)
 
-# 試作用ターゲット（analysis/ 配下・本番パイプライン外）
-$(BUILDDIR)/terrain_colormap_demo: $(BUILDDIR)/terrain_colormap_demo.o $(CORE_OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+# GoogleTest を使うテストのソース
+$(OBJDIR)/tests/test_%.o: tests/src/test_%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(GTEST_CFLAGS) -c $< -o $@
 
-$(BUILDDIR)/%.o: src/%.c | $(BUILDDIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(OBJDIR)/tests/flow_stage.o: tests/src/flow_stage.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(GTEST_CFLAGS) -c $< -o $@
 
-$(BUILDDIR)/test_%.o: tests/test_%.c | $(BUILDDIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+# スタブなど、ほかのテストの補助のソース
+$(OBJDIR)/tests/%.o: tests/src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILDDIR)/terrain_colormap_demo.o: analysis/terrain_colormap_demo.c | $(BUILDDIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+-include $(wildcard $(OBJDIR)/*.d $(OBJDIR)/tests/*.d)
 
-# 短縮エイリアス
-findsummits: $(BUILDDIR)/findsummits
-test_mesh_analyze: $(BUILDDIR)/test_mesh_analyze
-test_analyze: $(BUILDDIR)/test_analyze
-test_terrain_image: $(BUILDDIR)/test_terrain_image
-terrain_colormap_demo: $(BUILDDIR)/terrain_colormap_demo
+# パターンで作るオブジェクトを中間のファイルとして消さない（消すと毎回作り直す）
+.PRECIOUS: $(OBJDIR)/%.o $(OBJDIR)/tests/test_%.o $(OBJDIR)/tests/%.o $(BUILDDIR)/proto/obj/%.o $(BUILDDIR)/proto/obj/test_%.o
+
+# 試作（C）。成果物は build/proto/、中間のファイルは build/proto/obj/
+PROTO_CC = gcc
+PROTO_CFLAGS = -O2 -Wall -I./src
+PROTO_LIBS = -lpng -lm
+PROTO_DIR = $(BUILDDIR)/proto
+PROTO_OBJDIR = $(PROTO_DIR)/obj
+PROTO_CORE_SRCS = $(filter-out src/main.c, $(wildcard src/*.c))
+PROTO_CORE_OBJS = $(PROTO_CORE_SRCS:src/%.c=$(PROTO_OBJDIR)/%.o)
+
+proto: proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image
+
+proto-findsummits: $(PROTO_DIR)/findsummits
+proto-test_mesh_analyze: $(PROTO_DIR)/test_mesh_analyze
+proto-test_analyze: $(PROTO_DIR)/test_analyze
+proto-test_terrain_image: $(PROTO_DIR)/test_terrain_image
+
+$(PROTO_DIR)/findsummits: $(PROTO_CORE_OBJS) $(PROTO_OBJDIR)/main.o
+	$(PROTO_CC) $(PROTO_CFLAGS) -o $@ $^ $(PROTO_LIBS)
+
+$(PROTO_DIR)/test_%: $(PROTO_OBJDIR)/test_%.o $(PROTO_CORE_OBJS)
+	$(PROTO_CC) $(PROTO_CFLAGS) -o $@ $^ $(PROTO_LIBS)
+
+$(PROTO_OBJDIR)/test_%.o: tests/test_%.c
+	@mkdir -p $(@D)
+	$(PROTO_CC) $(PROTO_CFLAGS) -c $< -o $@
+
+$(PROTO_OBJDIR)/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(PROTO_CC) $(PROTO_CFLAGS) -c $< -o $@
+
 clean:
 	rm -rf $(BUILDDIR)
 
@@ -138,4 +183,4 @@ lint-latest: venv
 	venv/bin/python3 -m pip list --format=freeze | grep -iE '^(pymarkdownlnt|ruff|geojson[-_]validator|djlint)=='
 	@$(MAKE) lint
 
-.PHONY: all clean findsummits test_mesh_analyze test_analyze test_terrain_image terrain_colormap_demo venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest
+.PHONY: all clean proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest
