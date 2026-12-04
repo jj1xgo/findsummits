@@ -107,7 +107,9 @@ BASE = {'docs/10_URD.md': URD, 'docs/20_SRS.md': SRS, 'docs/70_ST.md': ST}
 
 
 class TraceTestCase(unittest.TestCase):
-    def check(self, files, confirmed=frozenset(), implemented=frozenset(), retired=None, exemptions=None):
+    # closed_units=None は run_checks に渡さず、lint_trace の CLOSED_UNITS を読ませる（既定の経路を確かめるため）
+    def check(self, files, confirmed=frozenset(), implemented=frozenset(), retired=None, exemptions=None,
+              closed_units=(), units=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -116,8 +118,9 @@ class TraceTestCase(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding='utf-8')
         repo = lt.Repo(root, list(files))
+        kw = {} if closed_units is None else {'closed_units': closed_units}
         return lt.run_checks(repo, confirmed=confirmed, implemented=implemented, retired=retired or {},
-                             exemptions=exemptions or {})
+                             exemptions=exemptions or {}, units=units, **kw)
 
     def keys(self, *args, **kwargs):
         return [f.key for f in self.check(*args, **kwargs)]
@@ -235,7 +238,8 @@ class ReadErrorTest(unittest.TestCase):
         (root / 'tests/src').mkdir(parents=True)
         (root / 'tests/src/bad.cpp').write_bytes(b'// \xff\n')
         repo = lt.Repo(root, list(BASE) + ['tests/src/bad.cpp', 'docs/gone.md'])
-        keys = [f.key for f in lt.run_checks(repo, confirmed=frozenset(), retired={}, exemptions={})]
+        keys = [f.key for f in lt.run_checks(repo, confirmed=frozenset(), retired={}, exemptions={},
+                                                  closed_units=())]
         self.assertIn('T1:tests/src/bad.cpp:read', keys)
         self.assertIn('T1:docs/gone.md:read', keys)
 
@@ -1799,6 +1803,213 @@ class LldTest(TraceTestCase):
         keys = self.keys(files)
         self.assertIn('T2:tests/scripts/test_e.py->UT-one-009', keys)
         self.assertNotIn('T2:tests/scripts/t.sh->UT-one-008', keys)
+
+LLD_MAN = '''
+### 1.2 手動のモジュール
+
+- **ID**: LLD-man
+- **対応 HLD**: [4.1](30_HLD.md#41-fr-001-一)
+- **ファイル**: `src/man.cpp`
+
+#### 1.2.5 UT 候補
+
+ケースは単体テスト仕様書の [1.2](50_UT.md#12-手動)（`UT-man-001`）にある。
+'''
+
+LLD_ONE_TWO = '''
+### 1.3 一二のモジュール
+
+- **ID**: LLD-one_two
+- **対応 HLD**: [4.1](30_HLD.md#41-fr-001-一)
+- **ファイル**: `src/one_two.cpp`
+
+#### 1.3.5 UT 候補
+
+ケースは単体テスト仕様書の [1.3](50_UT.md#13-一二)（`UT-one_two-001`）にある。
+'''
+
+UT_MAN = '''
+### 1.2 手動
+
+| ID | 手順 |
+|---|---|
+| `UT-man-001`（手動） | a |
+'''
+
+UT_ONE_TWO = '''
+### 1.3 一二
+
+| ID | 手順 |
+|---|---|
+| `UT-one_two-001` | a |
+'''
+
+ADR_X = 'docs/decisions/ADR-X.md'
+
+
+class UnitTest(TraceTestCase):
+    """単位の集合（CLOSED_UNITS と --unit。ADR-OPS-017）"""
+    CONFIRMED = frozenset({'LLD', 'UT'})
+    NONE, UNIT, CLOSED = {}, {'units': ('LLD-one',)}, {'closed_units': ('LLD-one',)}
+
+    def files(self, lld_extra='', ut_extra='', **over):
+        files = dict(BASE, **{
+            'docs/30_HLD.md': HLD, 'docs/40_LLD.md': LLD_REF + LLD_MAN + lld_extra,
+            'docs/50_UT.md': UT + UT_MAN + ut_extra,
+            'src/one.cpp': '// trace: LLD-one\nint one() { return 1; }\n',
+            'src/man.cpp': '// trace: LLD-man\nint man() { return 1; }\n',
+            'tests/src/test_one.cpp': '// trace: UT-one-001\n',
+            ADR_X: '# ADR-X\n',
+        })
+        files.update(over)
+        return files
+
+    def unit_keys(self, files, **kw):
+        kw.setdefault('confirmed', self.CONFIRMED)
+        return [k for k in self.keys(files, **kw) if not k.startswith('T1:stage:')]
+
+    def three(self, files, key):
+        """なし・単位・閉じたの 3 通りで、key がなしでは出ず、単位と閉じたでは出る"""
+        self.assertNotIn(key, self.unit_keys(files, **self.NONE))
+        self.assertIn(key, self.unit_keys(files, **self.UNIT))
+        self.assertIn(key, self.unit_keys(files, **self.CLOSED))
+
+    @staticmethod
+    def t2_t5(keys):
+        return {k for k in keys if k.startswith(('T2:', 'T5:'))}
+
+    @staticmethod
+    def stage_only(key):
+        rest = key[len('T5:'):]
+        return key.startswith('T5:') and rest.startswith(lt.PRODUCT_DIRS + lt.TEST_DIRS) and '->' not in rest
+
+    def broken(self):
+        lld_one = LLD_REF.replace('`src/one.cpp`', '`src/one.cpp`・`src/two.cpp`・`docs/example.txt`')
+        return self.files(**{
+            'docs/40_LLD.md': lld_one + LLD_MAN,
+            'docs/example.txt': 'x\n',
+            'src/one.cpp': 'int one() { return 1; }\n',
+            'tests/src/test_one.cpp': '// 空\n',
+            'scripts/tool.py': 'print(1)\n',
+            'tests/src/helper.cpp': 'int helper() { return 0; }\n',
+        })
+
+    def test_base_clean(self):
+        for kw in (self.NONE, self.UNIT, self.CLOSED, {'units': ('LLD-man',)}):
+            with self.subTest(**kw):
+                self.assertEqual(self.unit_keys(self.files(), **kw), [])
+
+    def test_unit_reports_missing_file(self):
+        lld = LLD_REF.replace('`src/one.cpp`', '`src/one.cpp`・`src/two.cpp`')
+        self.three(self.files(**{'docs/40_LLD.md': lld + LLD_MAN}), 'T2:LLD-one->src/two.cpp')
+
+    def test_unit_reports_file_outside_product_code(self):
+        lld = LLD_REF.replace('`src/one.cpp`', '`src/one.cpp`・`docs/example.txt`')
+        files = self.files(**{'docs/40_LLD.md': lld + LLD_MAN, 'docs/example.txt': 'x\n'})
+        self.three(files, 'T5:LLD-one->docs/example.txt')
+
+    def test_unit_reports_file_without_trace(self):
+        self.three(self.files(**{'src/one.cpp': 'int one() { return 1; }\n'}), 'T5:LLD-one->src/one.cpp')
+
+    def test_unit_reports_case_without_test_code(self):
+        files = self.files(**{'tests/src/test_one.cpp': '// 空\n'})
+        self.three(files, 'T5:UT-one-001')
+        for kw in (self.NONE, self.UNIT, self.CLOSED):
+            with self.subTest(**kw):
+                self.assertNotIn('T5:UT-one-002', self.unit_keys(files, **kw))
+
+    def test_closed_units_default_reads_module_constant(self):
+        files = self.files(**{'src/one.cpp': 'int one() { return 1; }\n'})
+        with mock.patch.object(lt, 'CLOSED_UNITS', ('LLD-one',)):
+            keys = self.unit_keys(files, closed_units=None)
+        self.assertIn('T5:LLD-one->src/one.cpp', keys)
+        self.assertNotIn('T5:LLD-one->src/one.cpp', self.unit_keys(files, closed_units=None))
+
+    def test_closed_and_given_units_add_up(self):
+        lld = LLD_REF + LLD_MAN.replace('`src/man.cpp`', '`src/man.cpp`・`src/man2.cpp`')
+        files = self.files(**{'docs/40_LLD.md': lld, 'src/one.cpp': 'int one() { return 1; }\n'})
+        keys = self.unit_keys(files, closed_units=('LLD-one',), units=('LLD-man',))
+        self.assertIn('T5:LLD-one->src/one.cpp', keys)
+        self.assertIn('T2:LLD-man->src/man2.cpp', keys)
+
+    def test_unit_keeps_stage_only_checks(self):
+        files = self.files(**{'scripts/tool.py': 'print(1)\n',
+                              'tests/src/helper.cpp': 'int helper() { return 0; }\n'})
+        for kw in (self.UNIT, self.CLOSED):
+            with self.subTest(**kw):
+                keys = self.unit_keys(files, **kw)
+                self.assertNotIn('T5:scripts/tool.py', keys)
+                self.assertNotIn('T5:tests/src/helper.cpp', keys)
+        keys = self.unit_keys(files, implemented={'LLD', 'UT'})
+        self.assertIn('T5:scripts/tool.py', keys)
+        self.assertIn('T5:tests/src/helper.cpp', keys)
+
+    def test_unit_matches_stage_findings(self):
+        files = self.broken()
+        stage = {k for k in self.t2_t5(self.unit_keys(files, implemented={'LLD', 'UT'}))
+                 if not self.stage_only(k) and 'man' not in k}
+        unit = self.t2_t5(self.unit_keys(files, units=('LLD-one',)))
+        self.assertTrue(stage)
+        self.assertEqual(unit, stage)
+
+    def test_unit_does_not_take_cases_of_a_longer_module_name(self):
+        files = self.files(lld_extra=LLD_ONE_TWO, ut_extra=UT_ONE_TWO,
+                           **{'src/one_two.cpp': '// trace: LLD-one_two\n'})
+        self.assertNotIn('T5:UT-one_two-001', self.unit_keys(files, units=('LLD-one',)))
+        self.assertIn('T5:UT-one_two-001', self.unit_keys(files, units=('LLD-one_two',)))
+
+    def test_unit_with_shared_file(self):
+        lld = LLD_ONE_TWO.replace('`src/one_two.cpp`', '`src/one_two.cpp`・`src/one.cpp`')
+        files = self.files(lld_extra=lld, ut_extra=UT_ONE_TWO,
+                           **{'src/one_two.cpp': '// trace: LLD-one_two\n'})
+        self.assertNotIn('T5:LLD-one_two->src/one.cpp', self.unit_keys(files, units=('LLD-one',)))
+        self.assertIn('T5:LLD-one_two->src/one.cpp', self.unit_keys(files, units=('LLD-one_two',)))
+
+    def test_unit_ignores_manual_cases(self):
+        self.assertNotIn('T5:UT-man-001', self.unit_keys(self.files(), units=('LLD-man',)))
+
+    def test_malformed_ut_case_does_not_crash(self):
+        files = self.files(ut_extra='\n### 1.9 誤\n\n| ID | 手順 |\n|---|---|\n| `UT-one-1` | a |\n')
+        for kw in (self.NONE, self.UNIT, self.CLOSED, {'implemented': {'UT'}}):
+            with self.subTest(**kw):
+                self.assertIn('T1:UT-one-1', self.unit_keys(files, **kw))
+
+    def test_unknown_unit(self):
+        self.assertIn('T1:unit:LLD-nope:LLD', self.unit_keys(self.files(), units=('LLD-nope',)))
+
+    def test_unit_bad_format(self):
+        self.assertIn('T1:unit:LLD-a b:書式', self.unit_keys(self.files(), closed_units=('LLD-a b',)))
+        self.assertIn('T1:unit:LLD-:書式', self.unit_keys(self.files(), units=(lt.normalize_unit(''),)))
+
+    def test_closed_units_duplicate(self):
+        self.assertIn('T1:unit:LLD-one:重複', self.unit_keys(self.files(), closed_units=('LLD-one', 'LLD-one')))
+        self.assertNotIn('T1:unit:LLD-one:重複',
+                         self.unit_keys(self.files(), closed_units=('LLD-one',), units=('LLD-one',)))
+
+    def test_unit_needs_confirmed_lld_and_ut(self):
+        conf = {'SRS', 'HLD', 'LLD'}
+        self.assertIn('T1:unit:stage', self.unit_keys(self.files(), confirmed=conf, units=('LLD-one',)))
+        self.assertNotIn('T1:unit:stage', self.unit_keys(self.files(), confirmed=conf))
+
+    def test_unit_findings_cannot_be_exempted(self):
+        keys = self.unit_keys(self.files(), units=('LLD-nope',), exemptions={'T1:unit:LLD-nope:LLD': ADR_X})
+        self.assertIn('T1:unit:LLD-nope:LLD', keys)
+        self.assertIn('T1:exemption:T1:unit:LLD-nope:LLD', keys)
+
+    def test_units_inside_implemented_stages(self):
+        files = self.broken()
+        impl = {'LLD', 'UT'}
+        self.assertEqual(self.unit_keys(files, implemented=impl, closed_units=('LLD-one',)),
+                         self.unit_keys(files, implemented=impl))
+
+    def test_parse_units(self):
+        self.assertEqual(lt.parse_units([]), [])
+        self.assertEqual(lt.parse_units(['--unit', 'one', '--unit=LLD-two']), ['LLD-one', 'LLD-two'])
+        for argv in (['one'], ['--uni', 'one']):
+            with self.subTest(argv=argv), mock.patch('sys.stderr'), self.assertRaises(SystemExit) as cm:
+                lt.parse_units(argv)
+            self.assertEqual(cm.exception.code, 2)
+
 
 class ParserHardeningTest(TraceTestCase):
     """実装完了時のレビュー（Codex）の指摘: 宣言・コメント・フェンスの解析の抜け"""

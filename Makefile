@@ -241,8 +241,11 @@ lint-cpp: venv
 
 # 要求の追跡と整合の検査（docs/03_development.md「6. 要求の追跡と整合」）。
 # 文書をまたいで照合するため、LINT_*_PATHS に関係なく常にリポジトリ全体（git ls-files）を見る。
+# UNIT=<モジュール名> で、その単位（LLD のモジュール）に T2・T5 を段より先に掛ける（LLD- は付けても付けなくてもよい。
+# 空白で区切って複数を指定できる。例: make lint-trace UNIT="common LLD-index_calc"）。指定しても全体の検査と
+# tools/lint_trace.py の CLOSED_UNITS の単位の検査は走る（docs/03_development.md 6.2、ADR-OPS-017）。
 lint-trace: venv
-	venv/bin/python3 tools/lint_trace.py
+	venv/bin/python3 tools/lint_trace.py $(addprefix --unit=,$(UNIT))
 
 # JavaScript の検査（チェックのみ・ファイルは書き換えない。ADR-OPS-016）。
 # 既定対象: git 管理下の public/index.html と tests/public/*.js。LINT_JS_PATHS を指定した場合はそのパスを対象にする（override）。

@@ -2,15 +2,19 @@
 """要求の追跡と整合の検査（docs/03_development.md「6. 要求の追跡と整合」、ADR-URD-020）
 
 T1: 宣言の欠落・書式違い・欠番・重複、確定した段の文書と上位の段の欠落、IMPLEMENTED_STAGES の段の名前と確定、
-    読めないファイル
+    読めないファイル、単位の集合（CLOSED_UNITS と --unit）の書式・実在・重複と、LLD・UT の確定
 T2: 参照先（ID・見出しのアンカー・ファイル）の実在（LLD の「ファイル」のパスは、製品のコードがそろった後
-    〈LLD が IMPLEMENTED_STAGES に入った後〉だけ。製品のコードが名乗る LLD のモジュールの実在は LLD の確定後）
+    〈LLD が IMPLEMENTED_STAGES に入った後〉だけ。単位の集合にある単位は、その単位の分だけ先に。
+    製品のコードが名乗る LLD のモジュールの実在は LLD の確定後）
 T3: 被覆（下位の段が確定済みのときだけ）
 T4: 追跡マトリクス（SRS・ST・HLD）と宣言の照合、HLD 2.2.4 の FR の表と第 3 章の宣言の照合、
     SRS の検証の表と品質特性の表の照合、IT の対応表と ST の印の照合
 T5: 製品のコード・テストのコードと文書の双方向（製品のコードは、名乗ったモジュールの「ファイル」の欄に無いことは
-    LLD の確定後、ほかは LLD が IMPLEMENTED_STAGES に入った後だけ。テストのコードはそのレベルのコードがそろった後だけ）
+    LLD の確定後、ほかは LLD が IMPLEMENTED_STAGES に入った後だけ。テストのコードはそのレベルのコードがそろった後だけ。
+    単位の集合にある単位は、その単位の「ファイル」の対象外・名乗りの欠けと、UT の自動のケースのテストのコードの欠けが
+    先に効く。どのモジュールも名乗らない製品のファイルと、どのケースも名乗らないテストのファイルは段のまま。ADR-OPS-017）
 """
+import argparse
 import io
 import os
 import re
@@ -36,6 +40,11 @@ CONFIRMED_STAGES = frozenset({'SRS', 'HLD', 'LLD', 'UT'})
 # この段だけで効く。
 # CONFIRMED_STAGES の部分集合に限る（ADR-OPS-005・ADR-OPS-011）。
 IMPLEMENTED_STAGES = frozenset()
+
+# 閉じた単位（LLD の ID）。製造（COD）で単位を閉じる変更で足し、その単位の T2・T5 を段より先に常に効かせる。
+# 外すのは、再審査の No-Go で LLD か UT を CONFIRMED_STAGES から外すとき（空にする）と、取りまとめのときだけ
+# （docs/03_development.md §4・6.2・7.4、ADR-OPS-017）。重複を T1 で見るので tuple にする
+CLOSED_UNITS = ()
 
 # 単体テスト仕様書（50_UT.md）にカバレッジ項目の表を必ず置くモジュール（LLD の ID。ADR-OPS-013）。
 # ここにあるモジュールの節は、正しい表がちょうど 1 つ無ければ止める。ほかの節は、表を置いたときだけ照らす
@@ -72,7 +81,7 @@ STAGE_DOCS = {'SRS': SRS, 'HLD': HLD, 'LLD': LLD, **CASE_DOCS}
 # （UT の T3 は LLD のモジュール、LLD の T3 は HLD の節、HLD・ST の T3 は SRS の FR/NFR）
 STAGE_PARENT = {'HLD': 'SRS', 'LLD': 'HLD', 'UT': 'LLD', 'IT': 'HLD', 'ST': 'SRS'}
 # EXEMPTIONS で外せない指摘。外すと以降の検査が黙って止まるため
-UNEXEMPTABLE = ('T1:stage:', 'T1:doc:')
+UNEXEMPTABLE = ('T1:stage:', 'T1:doc:', 'T1:unit:')
 
 NO_PARENT = 'なし（横断の設計）'
 ALL_COMPONENTS = '全体'
@@ -1089,7 +1098,7 @@ TRACE_RE = re.compile(rf'^\s*(?://+|#+|/?\*+)\s*trace:\s*({TRACE_ID}(?:\s*,\s*{T
 MODULE_LABELS = {'ID', '対応 HLD', 'ファイル'}
 
 
-def check_lld(repo, hld_sections, confirmed, implemented):
+def check_lld(repo, hld_sections, confirmed, implemented, units=frozenset()):
     if not repo.has(LLD):
         return [], None
     out, modules = [], {}
@@ -1132,8 +1141,9 @@ def check_lld(repo, hld_sections, confirmed, implemented):
                 out.append(finding('T1', f'{mid}:ファイル', f'{LLD}:{fno}',
                                    f'{mid} の「ファイル」にコード表記のパスがありません'))
             # パスの実在は、製品のコードがそろった後（LLD が IMPLEMENTED_STAGES に入った後）から見る。
-            # それまではコードが HLD の名前にそろっていない（ADR-LLD-001、ADR-OPS-011）
-            for f in sorted(files) if 'LLD' in implemented else ():
+            # それまではコードが HLD の名前にそろっていない（ADR-LLD-001、ADR-OPS-011）。
+            # 単位の集合にある単位は、その単位の分だけ先に見る（ADR-OPS-017）
+            for f in sorted(files) if 'LLD' in implemented or mid in units else ():
                 if not repo.has(f):
                     out.append(finding('T2', f'{mid}->{f}', f'{LLD}:{fno}',
                                        f'{mid} のファイル {f} は git にありません'))
@@ -1875,7 +1885,7 @@ def code_traces(repo, dirs):
     return out
 
 
-def check_code(repo, modules, cases, confirmed, implemented):
+def check_code(repo, modules, cases, confirmed, implemented, units=frozenset()):
     out = []
     if modules is not None and 'LLD' in confirmed:
         traces = code_traces(repo, PRODUCT_DIRS)
@@ -1888,7 +1898,9 @@ def check_code(repo, modules, cases, confirmed, implemented):
                     out.append(finding('T2', f'{f}->{i}', f, f'{i} は LLD にありません'))
                 elif f not in modules[i]['files']:
                     out.append(finding('T5', f'{f}->{i}', f, f'{i} の「ファイル」欄に {f} がありません'))
-        for mid, m in sorted(modules.items()) if 'LLD' in implemented else ():
+        for mid, m in sorted(modules.items()):
+            if 'LLD' not in implemented and mid not in units:
+                continue
             for f in sorted(m['files']):
                 if not repo.has(f):
                     continue  # 無いファイルは T2 が出す（対象の拡張子なのに「対象ではありません」と重ねない）
@@ -1909,9 +1921,48 @@ def check_code(repo, modules, cases, confirmed, implemented):
             if i not in cases:
                 out.append(finding('T2', f'{f}->{i}', f, f'テストケース {i} はテスト文書にありません'))
     for cid, c in sorted(cases.items()):
-        if c['level'] in implemented and not c['manual'] and cid not in traced_cases:
+        in_unit = c['level'] == 'UT' and ut_case_module(cid) in units
+        if (c['level'] in implemented or in_unit) and not c['manual'] and cid not in traced_cases:
             out.append(finding('T5', cid, f'{c["path"]}:{c["line"]}',
                                f'{cid} を実装したテストのコードがありません（trace: {cid}）'))
+    return out
+
+
+def normalize_unit(name):
+    """単位の名前を LLD の ID にそろえる（LLD- が無ければ付ける）"""
+    return name if name.startswith('LLD-') else f'LLD-{name}'
+
+
+def parse_units(argv):
+    """コマンドの行の --unit（0 回以上）を LLD の ID の一覧にする。ほかの引数と略した名前はエラー（終了コード 2）"""
+    parser = argparse.ArgumentParser(description='要求の追跡と整合の検査', allow_abbrev=False)
+    parser.add_argument('--unit', action='append', default=[],
+                        help='T2・T5 を段より先に掛ける単位（LLD のモジュール名。LLD- は付けても付けなくてもよい）')
+    return [normalize_unit(u) for u in parser.parse_args(argv).unit]
+
+
+def ut_case_module(cid):
+    """UT のケース ID の単位（LLD の ID）。書式違いはどの単位にも属さない（T1 は check_cases が出す）"""
+    m = CASE_FORMAT['UT'].match(cid)
+    return f'LLD-{m.group(1)}' if m else None
+
+
+def check_units(closed, units, modules, confirmed):
+    """単位の集合が黙って外れないか（EXEMPTIONS で外せない。ADR-OPS-017）"""
+    out, where = [], 'tools/lint_trace.py'
+    for mid in dict.fromkeys((*closed, *sorted(units))):
+        if not LLD_ID_RE.match(mid):
+            out.append(finding('T1', f'unit:{mid}:書式', where,
+                               f'単位 {mid} の書式が LLD-<モジュール名> と違います'))
+        elif modules is not None and mid not in modules:
+            out.append(finding('T1', f'unit:{mid}:LLD', where, f'単位 {mid} は LLD にありません'))
+    for mid, n in sorted(Counter(closed).items()):
+        if n > 1:
+            out.append(finding('T1', f'unit:{mid}:重複', where, f'CLOSED_UNITS の {mid} が重複しています'))
+    if (closed or units) and not {'LLD', 'UT'} <= set(confirmed):
+        out.append(finding('T1', 'unit:stage', where,
+                           '単位の照合には LLD と UT を CONFIRMED_STAGES に入れます'
+                           '（No-Go で外したときは CLOSED_UNITS を空にします。docs/03_development.md §4）'))
     return out
 
 
@@ -1965,7 +2016,11 @@ def read_errors(repo):
 
 
 def run_checks(repo, confirmed=CONFIRMED_STAGES, implemented=IMPLEMENTED_STAGES, retired=RETIRED_IDS,
-               exemptions=EXEMPTIONS):
+               exemptions=EXEMPTIONS, closed_units=None, units=()):
+    # closed_units は呼ばれた時点の CLOSED_UNITS を読む（定義のときに固定しない）
+    closed = tuple(CLOSED_UNITS if closed_units is None else closed_units)
+    given = frozenset(units)
+    unit_set = frozenset(closed) | given
     # 段・URD・SRS の欠落は EXEMPTIONS を通さない
     gate = check_stages(repo, confirmed, implemented) + check_unexemptable(exemptions)
     # URD・SRS は以降のすべての検査が読む。無ければ指摘して止める（段の指摘と重ねない）
@@ -1989,8 +2044,9 @@ def run_checks(repo, confirmed=CONFIRMED_STAGES, implemented=IMPLEMENTED_STAGES,
     out += hld_out
     out += check_hld_matrix(repo, req_ids, comps)
     out += check_hld_program_table(repo, req_ids, comps)
-    lld_out, modules = check_lld(repo, hld_sections, confirmed, implemented)
+    lld_out, modules = check_lld(repo, hld_sections, confirmed, implemented, unit_set)
     out += lld_out
+    gate += check_units(closed, given, modules, confirmed)
     seams = hld_seams(repo.read(HLD)) if repo.has(HLD) else None
     if repo.has(HLD):
         out += check_hld_seam_tables(repo.read(HLD), repo.has(CASE_DOCS['IT']))
@@ -2002,7 +2058,7 @@ def run_checks(repo, confirmed=CONFIRMED_STAGES, implemented=IMPLEMENTED_STAGES,
                                  repo.read(CASE_DOCS['UT']) if repo.has(CASE_DOCS['UT']) else None)
     out += check_st_matrix(repo, urs, declared, cases)
     out += check_it_moved(repo, cases)
-    out += check_code(repo, modules, cases, confirmed, implemented)
+    out += check_code(repo, modules, cases, confirmed, implemented, unit_set)
     return apply_exemptions(out, exemptions, repo) + gate + read_errors(repo)
 
 
@@ -2012,7 +2068,7 @@ def git_files(root):
 
 
 def main():
-    findings = run_checks(Repo(ROOT, git_files(ROOT)))
+    findings = run_checks(Repo(ROOT, git_files(ROOT)), units=parse_units(sys.argv[1:]))
     for f in findings:
         print(f.text)
     sys.exit(1 if findings else 0)
