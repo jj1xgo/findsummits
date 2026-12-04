@@ -11,3 +11,5 @@ ruff
 geojson-validator
 djlint
 shellcheck-py
+tree-sitter
+tree-sitter-javascript

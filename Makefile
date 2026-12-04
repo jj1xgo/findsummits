@@ -154,7 +154,7 @@ venv/.installed: requirements.txt
 	python3 -m venv venv
 	venv/bin/python3 -m pip install --upgrade pip
 	# コンパイル済み拡張はビルド済み wheel のみ許可（ソースビルドに落ちると OS の共有ライブラリに依存し、別環境で動かない venv になる）
-	venv/bin/python3 -m pip install --only-binary numpy,shapely,pillow,shellcheck-py -r requirements.txt
+	venv/bin/python3 -m pip install --only-binary numpy,shapely,pillow,shellcheck-py,tree-sitter,tree-sitter-javascript -r requirements.txt
 	@touch venv/.installed
 
 # venv をクリーン再構築（孤立パッケージを除去し requirements.txt と完全一致させる）
@@ -237,6 +237,28 @@ lint-cpp: venv
 # 文書をまたいで照合するため、LINT_*_PATHS に関係なく常にリポジトリ全体（git ls-files）を見る。
 lint-trace: venv
 	venv/bin/python3 tools/lint_trace.py
+
+# JavaScript の検査（チェックのみ・ファイルは書き換えない。ADR-OPS-016）。
+# 既定対象: git 管理下の public/index.html と tests/public/*.js。LINT_JS_PATHS を指定した場合はそのパスを対象にする（override）。
+# .html は tools/lint_js.py（tree-sitter-javascript の wheel）で、すべての script 要素の ES2020 の制限と
+# LLD 1.2 の JavaScript の規約を見る。tests/public/*.js（Node.js で動かすテスト。ES2020 の制限は掛けない）は
+# node --check で構文だけを見るので、.js があるときだけ Node.js が要る。全部を見てから失敗をまとめる。
+# docs/decisions/research/・docs/mockup/ の .js と .html は対象の外。抑止のコメントは設けない。
+LINT_JS_PATHS ?=
+lint-js: venv
+	@if [ -n "$(LINT_JS_PATHS)" ]; then targets="$(LINT_JS_PATHS)"; \
+	else targets=$$(git ls-files public/index.html 'tests/public/*.js'); fi; \
+	if [ -z "$$targets" ]; then echo "make lint: lint-js の対象が無いので飛ばした"; exit 0; fi; \
+	html=""; s1=0; s2=0; \
+	for f in $$targets; do \
+	  case "$$f" in \
+	    *.html) html="$$html $$f" ;; \
+	    *.js) node --check "$$f" || s1=1 ;; \
+	    *) echo "make lint: lint-js は $$f を扱わない（.html か .js）"; s1=1 ;; \
+	  esac; \
+	done; \
+	if [ -n "$$html" ]; then venv/bin/python3 tools/lint_js.py $$html || s2=1; fi; \
+	exit $$([ $$s1 -ge $$s2 ] && echo $$s1 || echo $$s2)
 
 # bash の検査（チェックのみ・ファイルは書き換えない。ADR-OPS-016）。
 # 既定対象: git 管理下の scripts/・tools/ のうち bash のファイル（拡張子 .sh か、1 行目の #! に bash）。
