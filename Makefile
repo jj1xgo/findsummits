@@ -81,9 +81,10 @@ TEST_SRCS := $(sort $(wildcard tests/src/test_*.cpp))
 TEST_BINS = $(TEST_SRCS:tests/src/%.cpp=$(BUILDDIR)/%)
 FLOW_BIN = $(if $(wildcard tests/src/flow_stage.cpp),$(BUILDDIR)/flow_stage)
 LAUNCH_MAIN_BIN = $(if $(wildcard tests/src/stub_stage.cpp),$(BUILDDIR)/test_launch_main)
-# unittest の discover が数える形のうち、直下の通常のファイルだけで段の有無を決める（同じ名前のディレクトリは除く）
+# 段の有無は、直下の通常のファイルだけで決める（同じ名前のディレクトリは除く）。Python は unittest の discover が
+# 数える形、JavaScript は node --test に渡すグロブの形
 PY_TESTS := $(shell find tests/scripts -maxdepth 1 -type f -name 'test*.py' 2>/dev/null | sort)
-JS_TESTS := $(wildcard tests/public/test_*.js)
+JS_TESTS := $(shell find tests/public -maxdepth 1 -type f -name 'test_*.js' 2>/dev/null | sort)
 
 test: $(FLOW_BIN) $(TEST_BINS) $(LAUNCH_MAIN_BIN) $(if $(PY_TESTS),venv)
 	@failed=''; \

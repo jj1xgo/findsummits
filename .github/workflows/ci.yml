@@ -42,21 +42,32 @@ jobs:
           make --version | head -1
           pkg-config --modversion opencv4
           pkg-config --modversion gtest_main
+          # make test の GTEST_FAIL_IF_NO_TEST_LINKED は GoogleTest 1.17.0 から（古い版は黙って無視し、0 件でも通る）
+          pkg-config --atleast-version=1.17.0 gtest_main || { echo "GoogleTest が 1.17.0 より古い"; exit 1; }
           node --version
           python3 --version
           free -g
       # make test は Chrome と Firefox の安定版を必須にする（LLD 2.6 の 4）。ランナーの目録にはどちらもあるので、
-      # ふだんは何もしない。無いか Firefox が ESR のときだけ公式の APT リポジトリから入れる
-      - name: Install the stable browsers if missing
+      # ふだんは入れない。PATH で見つかるものが安定版でないとき（無い、ESR・Beta・Dev）だけ公式の APT リポジトリ
+      # から入れ、入れた後に同じ条件で確かめる。安定版の版の行は「Google Chrome <数字と点>」「Mozilla Firefox <数字と点>」
+      - name: Install and check the stable browsers
         run: |
+          stable() {
+            local v
+            v=$("$1" --version 2> /dev/null) || return 1
+            case $1 in
+              google-chrome) printf '%s\n' "$v" | grep -Eq '^Google Chrome [0-9]+(\.[0-9]+)* *$' ;;
+              firefox) printf '%s\n' "$v" | grep -Eq '^Mozilla Firefox [0-9]+(\.[0-9]+)* *$' ;;
+            esac
+          }
           sudo install -d -m 0755 /etc/apt/keyrings
           added=''
-          if ! command -v google-chrome > /dev/null; then
+          if ! stable google-chrome; then
             curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | sudo tee /etc/apt/keyrings/google-chrome.asc > /dev/null
             echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.asc] https://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/google-chrome.list > /dev/null
             added="$added google-chrome-stable"
           fi
-          if ! command -v firefox > /dev/null || firefox --version | grep -qi esr; then
+          if ! stable firefox; then
             curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg | sudo tee /etc/apt/keyrings/packages.mozilla.org.asc > /dev/null
             echo 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main' | sudo tee /etc/apt/sources.list.d/mozilla.list > /dev/null
             printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' | sudo tee /etc/apt/preferences.d/mozilla > /dev/null
@@ -65,15 +76,12 @@ jobs:
           if [ -n "$added" ]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends $added
+            hash -r
           fi
-      - name: Check the required browsers
-        run: |
           for b in google-chrome firefox; do
-            command -v "$b" > /dev/null || { echo "$b が無い"; exit 1; }
+            stable "$b" || { echo "$b の安定版が PATH に無い（$(command -v "$b" || echo '見つからない')）"; exit 1; }
+            echo "$(command -v "$b"): $("$b" --version)"
           done
-          if firefox --version | grep -qi esr; then echo 'Firefox が ESR（安定版が要る）'; exit 1; fi
-          google-chrome --version
-          firefox --version
       - name: Build CMP4 (C++) and the prototype
         run: |
           make

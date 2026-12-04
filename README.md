@@ -21,7 +21,7 @@
 - Python 3.13 以上 + python3-venv パッケージ
 - Web ブラウザ（作業用 HTML ビューアの確認・編集とエクスポート）。タイル取得・`make venv`・ビューアの利用にはインターネット接続が要る
 
-条件の詳細と根拠は [環境定義](docs/01_environment.md) を参照。試作をビルドするときに要る gcc と libpng も同じ文書に書いてある。
+条件の詳細と根拠は [環境定義](docs/01_environment.md) を参照。試作をビルドするときに要る gcc と libpng と、`make test` に要るもの（GoogleTest、Node.js、Chrome・Firefox の安定版。[開発環境](docs/01_environment.md#開発環境)）も同じ文書に書いてある。
 
 ## セットアップ
 
