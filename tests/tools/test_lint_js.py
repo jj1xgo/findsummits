@@ -115,6 +115,14 @@ class CheckFileTest(unittest.TestCase):
         self.assertEqual(lj.check_file(self.write(
             '<script src="a.js">var a ??= 1;</script>\n')), [])
 
+    def test_unclosed_script(self):
+        v = lj.check_file(self.write(
+            '<!doctype html>\n<script id="findsummits-calc">\n'
+            "// trace: LLD-index_calc\n'use strict';\nconst a = 1;\n"))
+        self.assertEqual([x.split(':')[1] for x in v if ': JS-SYNTAX: ' in x], ['2'])
+        v = lj.check_file(self.write('<script src="a.js">\n'))
+        self.assertEqual([x.split(':')[1] for x in v if ': JS-SYNTAX: ' in x], ['1'])
+
     def test_line_numbers(self):
         v = lj.check_file(self.write(
             '<!doctype html>\n<html>\n<script id="findsummits-calc">\n'

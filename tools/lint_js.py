@@ -5,7 +5,7 @@ HTML のすべての script 要素を取り出し、src= の無い要素の中�
 
 - JS-MODULE: 開始タグの type="module"（src= の要素・始めの要素も）、中身の import・export の文、
   import(…)、import.meta（DEC130）
-- JS-SYNTAX: 構文の誤り（tree-sitter の ERROR・MISSING）
+- JS-SYNTAX: 構文の誤り（tree-sitter の ERROR・MISSING、`</script>` で閉じない script 要素）
 - JS-ES2021: ES2021 以降の構文のうち列挙したもの（論理代入、数の区切りの _、クラスのフィールドと # の名前、
   static のブロック、正規表現の d・v の旗、関数の外の await）
 - JS-BUILTIN: ES2021 以降の組み込みのうち列挙したもの（メソッドの呼び出し〈呼び出し先を見ず名前で見る〉、
@@ -69,12 +69,16 @@ class _ScriptCollector(HTMLParser):
             self._open = None
 
 
-def script_blocks(html):
-    """すべての script 要素の (属性, 中身の 1 行目の行番号, 中身)"""
+def _collect(html):
     collector = _ScriptCollector()
     collector.feed(html)
     collector.close()
-    return collector.blocks
+    return collector
+
+
+def script_blocks(html):
+    """すべての script 要素の (属性, 中身の 1 行目の行番号, 中身)"""
+    return _collect(html).blocks
 
 
 def _text(node):
@@ -197,7 +201,10 @@ def check_file(path):
         return [f'{path}:1: LOAD-ERROR: {e}']
     found = []
     starts = 0
-    for attrs, line, content in script_blocks(html):
+    collector = _collect(html)
+    if collector._open is not None:
+        found.append((collector._open[1], 'JS-SYNTAX', 'script 要素が `</script>` で閉じていない'))
+    for attrs, line, content in collector.blocks:
         if (attrs.get('type') or '').strip().lower() == 'module':
             found.append((line, 'JS-MODULE', '`type="module"` を使わない（DEC130）'))
         if attrs.get('id') == START_ID:
