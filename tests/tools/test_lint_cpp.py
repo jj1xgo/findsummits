@@ -64,6 +64,20 @@ class CheckFileTest(unittest.TestCase):
         self.assertEqual(len(self.codes(v, 'CPP-OUTPUT')), 1)
         self.assertEqual(self.codes(self.check(['ns::abort();']), 'CPP-EXIT'), [])
 
+    def test_call_after_keyword(self):
+        v = self.check(['if (a) f(); else exit(1);', 'do abort(); while (0);',
+                        'return printf("x");', 'return ::puts("x");',
+                        'else signal(SIGINT, h);'])
+        self.assertEqual(len(self.codes(v, 'CPP-EXIT')), 2)
+        self.assertEqual(len(self.codes(v, 'CPP-OUTPUT')), 2)
+        self.assertEqual(len(self.codes(v, 'CPP-SIGNAL')), 1)
+        ok = ['void abort();', 'int exit = 0;', 'Job::exit();', 'void Job::abort() {']
+        self.assertEqual(self.check(ok), [])
+
+    def test_absolute_path(self):
+        v = self.check(['std::cout << 1;'], os.path.abspath('src/grid.cpp'))
+        self.assertEqual(len(self.codes(v, 'CPP-OUTPUT')), 1)
+
     def test_signal(self):
         bad = ['std::signal(SIGINT, h);', 'sigaction(SIGTERM, &a, nullptr);']
         self.assertEqual(len(self.codes(self.check(bad), 'CPP-SIGNAL')), 2)

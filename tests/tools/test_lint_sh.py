@@ -66,6 +66,9 @@ class LintShTest(unittest.TestCase):
         v = self.check(['((i++))', '(( n-- ))', 'let i++'])
         self.assertEqual(len(self.codes(v, 'SH-INCR')), 3)
         self.assertEqual(self.check(['i=$((i + 1))']), [])
+        self.assertEqual(self.check(["printf '%s\\n' let i++", 'echo let i--']), [])
+        v = self.check(['x=1; let i++'])
+        self.assertEqual(len(self.codes(v, 'SH-INCR')), 1)
 
     def test_cd(self):
         v = self.check([
@@ -76,6 +79,15 @@ class LintShTest(unittest.TestCase):
             "echo 'cd x'", '# cd x', 'cat <<EOF', 'cd x', 'EOF',
             'abcd=1', 'printf %s cd', 'local cd=0'])
         self.assertEqual(ok, [])
+
+    def test_shift_is_not_heredoc(self):
+        v = self.check(['n=$((1<<SHIFT))', 'cd /tmp', '(( m = 1 <<EOF2 ))', 'cd y'])
+        self.assertEqual([x.split(':')[1] for x in self.codes(v, 'SH-CD')], ['8', '10'])
+
+    def test_absolute_path(self):
+        path = self.write(HEADER + ['cd x'])
+        v = ls.check_file(os.path.abspath(path))
+        self.assertEqual(len(self.codes(v, 'SH-CD')), 1)
 
     def test_lexer(self):
         v = self.check([

@@ -29,10 +29,9 @@ HEADER = {
 
 _WORD_START = ' \t\n;&|()<>'
 _HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2")
-_INCR_RE = re.compile(r'\(\([^)]*(?:\+\+|--)|\blet\b[^;\n]*(?:\+\+|--)')
-_CD_RE = re.compile(
-    r'(?:^|[;&|(){}`]|\$\(|(?<![\w-])(?:then|do|else|elif|if|while|until|!))'
-    r'[ \t]*(cd|pushd|popd)(?=[ \t;]|$)')
+_CMD_POS = r'(?:^|[;&|(){}`]|\$\(|(?<![\w-])(?:then|do|else|elif|if|while|until|!))[ \t]*'
+_INCR_RE = re.compile(r'\(\([^)]*(?:\+\+|--)|' + _CMD_POS + r'let\b[^;\n]*(?:\+\+|--)')
+_CD_RE = re.compile(_CMD_POS + r'(cd|pushd|popd)(?=[ \t;]|$)')
 _RANGE_RE = re.compile(r'\[[!^]?\]?[^\]\s]*?[0-9A-Za-z]-[0-9A-Za-z]')
 _SUBSCRIPT_EXPANSION_RE = re.compile(r'\$\{[A-Za-z_]\w*$')
 _SUBSCRIPT_ASSIGN_RE = re.compile(r'(?:^|\s)[A-Za-z_]\w*$')
@@ -112,6 +111,10 @@ def mask(text):
             i += 3
             continue
         if text.startswith('<<', i):
+            seg = text[text.rfind('\n', 0, i) + 1:i]
+            if seg.count('((') > seg.count('))'):
+                i += 2  # 算術式の中の左シフト
+                continue
             m = _HEREDOC_RE.match(text, i)
             if m:
                 pending.append((m.group(3), m.group(1) == '-'))
@@ -140,7 +143,7 @@ def _range_hits(line):
 
 
 def check_file(path):
-    if os.path.normpath(path) not in LLD_PROGRAMS:
+    if os.path.normpath(os.path.relpath(path)) not in LLD_PROGRAMS:
         return []
     try:
         with open(path, encoding='utf-8') as f:

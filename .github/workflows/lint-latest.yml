@@ -36,4 +36,5 @@ jobs:
         run: make lint-latest
       # 更新した venv で tools/ の検査器のテストを動かす（製品のファイルが無い間も、tree-sitter などの更新で検査器が動くかを見る。ADR-OPS-016）
       - name: Run the tools tests with latest tools
+        if: ${{ !cancelled() }}
         run: make test-tools

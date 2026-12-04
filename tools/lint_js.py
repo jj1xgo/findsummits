@@ -12,7 +12,7 @@ HTML のすべての script 要素を取り出し、src= の無い要素の中�
   静的なメソッド、グローバル）
 - JS-STRICT: 中身の最初が `// trace: LLD-` のコメントで、次が `'use strict';` の文
 - JS-VAR: var の宣言
-- JS-START: 始めの要素の中身が `start_page();` の 1 文だけでない
+- JS-START: 始めの要素の中身が `start_page();` の 1 文だけでない、`src` を持つ、2 つ以上ある
 
 JS-STRICT・JS-VAR は始めの要素（id="findsummits-start"。LLD 9.2.1）に当てない。
 列挙の外の ES2021 以降のものは見ないので、レビューで見る（docs/03_development.md §3）。
@@ -196,9 +196,16 @@ def check_file(path):
     except (OSError, UnicodeDecodeError) as e:
         return [f'{path}:1: LOAD-ERROR: {e}']
     found = []
+    starts = 0
     for attrs, line, content in script_blocks(html):
         if (attrs.get('type') or '').strip().lower() == 'module':
             found.append((line, 'JS-MODULE', '`type="module"` を使わない（DEC130）'))
+        if attrs.get('id') == START_ID:
+            starts += 1
+            if starts > 1:
+                found.append((line, 'JS-START', '始めの要素は 1 つだけにする（LLD 9.2.1）'))
+            if 'src' in attrs:
+                found.append((line, 'JS-START', '始めの要素に `src` を付けない（LLD 9.2.1）'))
         if 'src' in attrs:
             continue
         found.extend(check_text(content, line, attrs.get('id')))

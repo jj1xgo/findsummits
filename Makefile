@@ -227,7 +227,8 @@ lint-html: venv
 LINT_CPP_PATHS ?=
 LINT_CPP_FILES = $(or $(LINT_CPP_PATHS),$(shell git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/src/*.cpp' 'tests/src/*.hpp'))
 lint-cpp: venv
-	@$(if $(LINT_CPP_FILES),,echo "make lint: lint-cpp の対象が無いので飛ばした"; exit 0;) \
+	@$(if $(LINT_CPP_PATHS),,git ls-files -- src tests/src >/dev/null || { echo "make lint: lint-cpp の対象を git で列挙できない"; exit 2; };) \
+	$(if $(LINT_CPP_FILES),,echo "make lint: lint-cpp の対象が無いので飛ばした"; exit 0;) \
 	s1=0; \
 	$(if $(filter %.cpp,$(LINT_CPP_FILES)),for f in $(filter %.cpp,$(LINT_CPP_FILES)); do \
 	  $(CXX) $(filter-out -MMD -MP,$(CXXFLAGS)) $(GTEST_CFLAGS) -Werror -c "$$f" -o /dev/null || s1=1; \
@@ -249,7 +250,7 @@ lint-trace: venv
 LINT_JS_PATHS ?=
 lint-js: venv
 	@if [ -n "$(LINT_JS_PATHS)" ]; then targets="$(LINT_JS_PATHS)"; \
-	else targets=$$(git ls-files public/index.html 'tests/public/*.js'); fi; \
+	else targets=$$(git ls-files public/index.html 'tests/public/*.js') || { echo "make lint: lint-js の対象を git で列挙できない"; exit 2; }; fi; \
 	if [ -z "$$targets" ]; then echo "make lint: lint-js の対象が無いので飛ばした"; exit 0; fi; \
 	html=""; s1=0; s2=0; \
 	for f in $$targets; do \
@@ -271,8 +272,8 @@ lint-js: venv
 LINT_SH_PATHS ?=
 lint-sh: venv
 	@if [ -n "$(LINT_SH_PATHS)" ]; then cand="$(LINT_SH_PATHS)"; \
-	else cand=$$(git ls-files scripts tools); fi; \
-	targets=$$(venv/bin/python3 tools/lint_sh.py --list $$cand); \
+	else cand=$$(git ls-files scripts tools) || { echo "make lint: lint-sh の対象を git で列挙できない"; exit 2; }; fi; \
+	targets=$$(venv/bin/python3 tools/lint_sh.py --list $$cand) || { echo "make lint: lint-sh の対象を選べない"; exit 2; }; \
 	if [ -z "$$targets" ]; then echo "make lint: lint-sh の対象が無いので飛ばした"; exit 0; fi; \
 	venv/bin/shellcheck $$targets; s1=$$?; \
 	venv/bin/python3 tools/lint_sh.py $$targets; s2=$$?; \

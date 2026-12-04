@@ -34,6 +34,7 @@ jobs:
       # 足した GCC の警告の旗を、この GCC でも確かめる（ADR-OPS-016）。ok_*.cpp は通り、ng_W<名>.cpp は
       # 終了コードが 0 以外で、出力に -Werror=<名> がある（その旗をこの GCC が知り、効いている）
       - name: Check the GCC warning flags with this GCC
+        if: ${{ !cancelled() }}
         run: |
           d=tests/tools/data/lint_cpp
           make lint-cpp LINT_CPP_PATHS="$d/ok_src.cpp $d/ok_gtest.cpp"
@@ -51,6 +52,7 @@ jobs:
           done
           exit "$fail"
       - name: Test lint tools
+        if: ${{ !cancelled() }}
         run: make test-tools
 
   build:

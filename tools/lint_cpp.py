@@ -35,6 +35,12 @@ _TYPE_RE = re.compile(
     r'|#\s*include\s*<(optional|variant|any)>')
 _IDENT_RE = re.compile(r'(?<![\w])[A-Za-z_]\w*')
 _QUALIFIER_RE = re.compile(r'(\w+)\s*::\s*$')
+_WORD_BEFORE_RE = re.compile(r'\w+$')
+# 直後に式を置けるキーワード。この後の名前は、型や名前空間でなく呼び出しになりうる
+_CALL_KEYWORDS = frozenset({
+    'return', 'else', 'do', 'throw', 'case', 'co_return', 'co_yield', 'co_await',
+    'not', 'and', 'or', 'xor', 'bitand', 'bitor', 'compl', 'not_eq',
+})
 
 
 def _word_before(text, i):
@@ -91,7 +97,7 @@ def strip_code(text):
 
 
 def _role(path):
-    p = os.path.normpath(path).replace(os.sep, '/')
+    p = os.path.normpath(os.path.relpath(path)).replace(os.sep, '/')
     if p.startswith('src/'):
         return 'src'
     if p.startswith('tests/src/'):
@@ -107,13 +113,15 @@ def _is_call(code, start):
     if j == 0:
         return True
     prev = code[j - 1]
-    if prev == '.' or prev.isalnum() or prev == '_':
+    if prev.isalnum() or prev == '_':
+        return _WORD_BEFORE_RE.search(code[:j]).group(0) in _CALL_KEYWORDS
+    if prev == '.':
         return False
     if prev == '>' and j >= 2 and code[j - 2] == '-':
         return False
     if prev == ':' and j >= 2 and code[j - 2] == ':':
         m = _QUALIFIER_RE.search(code[:j])
-        if m is None:
+        if m is None or m.group(1) in _CALL_KEYWORDS:
             return True
         return m.group(1) == 'std'
     return True

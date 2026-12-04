@@ -102,6 +102,15 @@ class CheckFileTest(unittest.TestCase):
         self.assertEqual(len(v), 1)
         self.assertIn(': JS-MODULE: ', v[0])
 
+    def test_start_element_src_and_duplicate(self):
+        v = lj.check_file(self.write(
+            '<script id="findsummits-start" src="a.js"></script>\n'))
+        self.assertEqual(len([x for x in v if ': JS-START: ' in x]), 1)
+        v = lj.check_file(self.write(
+            '<script id="findsummits-start">start_page();</script>\n'
+            '<script id="findsummits-start">start_page();</script>\n'))
+        self.assertEqual([x.split(':')[1] for x in v if ': JS-START: ' in x], ['2'])
+
     def test_src_content_not_checked(self):
         self.assertEqual(lj.check_file(self.write(
             '<script src="a.js">var a ??= 1;</script>\n')), [])
