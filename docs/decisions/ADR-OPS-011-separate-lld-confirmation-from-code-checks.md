@@ -79,3 +79,7 @@ Alternatives の「UT の確定を、UT の正式な実行の前まで待つ」�
 ## 追記（2026-12-04）: 単位ごとの照合
 
 LLD を `IMPLEMENTED_STAGES` に入れたときから効かせる「ファイル」のパスの実在（T2）と、「ファイル」の対象外・名乗りの欠け（T5）は、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した。どのモジュールも名乗らない製品のファイルは段のまま（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。
+
+## 追記（2026-12-04）: 条件の数
+
+UT の確定を後に回すときの、確定を認めることの条件は、条件付きGo の条件の数に入れ、基準の項目に当たらない 1 つの条件として数える。後に回す理由になった既知の不足は、課題ごとに別の条件として数える。足して 4 つ以上になるなら No-Go とし、UT の確定は伺わない（[ADR-OPS-018](ADR-OPS-018-limit-conditional-go-to-three-conditions.md)）。
