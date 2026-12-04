@@ -1,4 +1,5 @@
 """tools/lint_trace.py のテスト（標準ライブラリの unittest）"""
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1804,6 +1805,30 @@ class LldTest(TraceTestCase):
         self.assertIn('T2:tests/scripts/test_e.py->UT-one-009', keys)
         self.assertNotIn('T2:tests/scripts/t.sh->UT-one-008', keys)
 
+REPO = Path(__file__).resolve().parents[2]
+
+
+class MakeLintTraceTest(unittest.TestCase):
+    """make lint-trace UNIT=… の入口。UNIT の値をシェルに解釈させない（ADR-OPS-017）"""
+
+    def run_make(self, unit):
+        return subprocess.run(['make', '--no-print-directory', '-C', str(REPO), 'lint-trace', f'UNIT={unit}'],
+                              capture_output=True, text=True)
+
+    def test_shell_characters_do_not_hide_the_failure(self):
+        for unit in ('nope|true', 'nope;true', 'nope&&true', "nope'|true", 'nope$(true)', 'nope`true`'):
+            with self.subTest(unit=unit):
+                r = self.run_make(unit)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn('T1 単位 LLD-', r.stdout)
+
+    def test_several_units_separated_by_spaces(self):
+        r = self.run_make('nope LLD-nope2')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('T1 単位 LLD-nope は LLD にありません', r.stdout)
+        self.assertIn('T1 単位 LLD-nope2 は LLD にありません', r.stdout)
+
+
 LLD_MAN = '''
 ### 1.2 手動のモジュール
 
@@ -1947,7 +1972,7 @@ class UnitTest(TraceTestCase):
     def test_unit_matches_stage_findings(self):
         files = self.broken()
         stage = {k for k in self.t2_t5(self.unit_keys(files, implemented={'LLD', 'UT'}))
-                 if not self.stage_only(k) and 'man' not in k}
+                 if not self.stage_only(k) and not any(m in k for m in ('LLD-man', 'UT-man-', 'src/man'))}
         unit = self.t2_t5(self.unit_keys(files, units=('LLD-one',)))
         self.assertTrue(stage)
         self.assertEqual(unit, stage)
@@ -1973,6 +1998,9 @@ class UnitTest(TraceTestCase):
         for kw in (self.NONE, self.UNIT, self.CLOSED, {'implemented': {'UT'}}):
             with self.subTest(**kw):
                 self.assertIn('T1:UT-one-1', self.unit_keys(files, **kw))
+        for kw in (self.UNIT, self.CLOSED):
+            with self.subTest(no_t5=kw):
+                self.assertNotIn('T5:UT-one-1', self.unit_keys(files, **kw))
 
     def test_unknown_unit(self):
         self.assertIn('T1:unit:LLD-nope:LLD', self.unit_keys(self.files(), units=('LLD-nope',)))
@@ -1980,6 +2008,19 @@ class UnitTest(TraceTestCase):
     def test_unit_bad_format(self):
         self.assertIn('T1:unit:LLD-a b:書式', self.unit_keys(self.files(), closed_units=('LLD-a b',)))
         self.assertIn('T1:unit:LLD-:書式', self.unit_keys(self.files(), units=(lt.normalize_unit(''),)))
+
+    def test_unit_with_trailing_newline_is_bad_format(self):
+        keys = self.unit_keys(self.files(), units=('LLD-one\n',))
+        self.assertIn('T1:unit:LLD-one\n:書式', keys)
+        text = [f.text for f in self.check(self.files(), confirmed=self.CONFIRMED, units=('LLD-one\n',))
+                if f.key == 'T1:unit:LLD-one\n:書式']
+        self.assertEqual(len(text), 1)
+        self.assertNotIn('\n', text[0])
+
+    def test_closed_units_as_string(self):
+        keys = self.unit_keys(self.files(), closed_units='LLD-one')
+        self.assertIn('T1:unit:CLOSED_UNITS:型', keys)
+        self.assertEqual([k for k in keys if k.startswith('T1:unit:')], ['T1:unit:CLOSED_UNITS:型'])
 
     def test_closed_units_duplicate(self):
         self.assertIn('T1:unit:LLD-one:重複', self.unit_keys(self.files(), closed_units=('LLD-one', 'LLD-one')))

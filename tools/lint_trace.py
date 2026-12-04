@@ -1951,9 +1951,10 @@ def check_units(closed, units, modules, confirmed):
     """単位の集合が黙って外れないか（EXEMPTIONS で外せない。ADR-OPS-017）"""
     out, where = [], 'tools/lint_trace.py'
     for mid in dict.fromkeys((*closed, *sorted(units))):
-        if not LLD_ID_RE.match(mid):
+        if not LLD_ID_RE.fullmatch(mid):
+            shown = mid.encode('unicode_escape').decode('ascii')  # 改行などで指摘の行が割れないように
             out.append(finding('T1', f'unit:{mid}:書式', where,
-                               f'単位 {mid} の書式が LLD-<モジュール名> と違います'))
+                               f'単位 {shown} の書式が LLD-<モジュール名> と違います'))
         elif modules is not None and mid not in modules:
             out.append(finding('T1', f'unit:{mid}:LLD', where, f'単位 {mid} は LLD にありません'))
     for mid, n in sorted(Counter(closed).items()):
@@ -2018,7 +2019,13 @@ def read_errors(repo):
 def run_checks(repo, confirmed=CONFIRMED_STAGES, implemented=IMPLEMENTED_STAGES, retired=RETIRED_IDS,
                exemptions=EXEMPTIONS, closed_units=None, units=()):
     # closed_units は呼ばれた時点の CLOSED_UNITS を読む（定義のときに固定しない）
-    closed = tuple(CLOSED_UNITS if closed_units is None else closed_units)
+    closed = CLOSED_UNITS if closed_units is None else closed_units
+    if isinstance(closed, str):  # ('LLD-a') のように , を忘れると文字ごとに分かれるので、1 件で止める
+        closed = ()
+        gate_units = [finding('T1', 'unit:CLOSED_UNITS:型', 'tools/lint_trace.py',
+                              'CLOSED_UNITS は LLD の ID の tuple にします（1 つなら末尾に , を付ける）')]
+    else:
+        closed, gate_units = tuple(closed), []
     given = frozenset(units)
     unit_set = frozenset(closed) | given
     # 段・URD・SRS の欠落は EXEMPTIONS を通さない
@@ -2046,7 +2053,7 @@ def run_checks(repo, confirmed=CONFIRMED_STAGES, implemented=IMPLEMENTED_STAGES,
     out += check_hld_program_table(repo, req_ids, comps)
     lld_out, modules = check_lld(repo, hld_sections, confirmed, implemented, unit_set)
     out += lld_out
-    gate += check_units(closed, given, modules, confirmed)
+    gate += gate_units + check_units(closed, given, modules, confirmed)
     seams = hld_seams(repo.read(HLD)) if repo.has(HLD) else None
     if repo.has(HLD):
         out += check_hld_seam_tables(repo.read(HLD), repo.has(CASE_DOCS['IT']))
