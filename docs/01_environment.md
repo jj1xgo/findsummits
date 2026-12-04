@@ -103,6 +103,12 @@ venv/bin/python3 scripts/output_geojson.py ...
 | ruff | Python 静的解析（`make lint` → `lint-py`） |
 | geojson-validator | GeoJSON 構造・ジオメトリ検証（`make lint` → `lint-geojson`） |
 | djlint | HTML 構文チェック（`make lint` → `lint-html`） |
+| shellcheck-py | bash の静的解析 shellcheck（`make lint` → `lint-sh`） |
+| tree-sitter | 構文解析の土台。tree-sitter-javascript と組で使う（`make lint` → `lint-js`） |
+| tree-sitter-javascript | tree-sitter の JavaScript の文法（`make lint` → `lint-js`） |
+
+shellcheck-py・tree-sitter・tree-sitter-javascript は、ビルド済みの wheel だけで入れる（`make venv`・`make lint-latest` の `--only-binary`。[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md)）。
+wheel の無い環境では、ソースからビルドせずに止まる。
 
 「最新の安定版」は、venv の Python で pip が既定の候補選択（`--pre` を付けない）で選ぶ版を指す。通常は、プレリリースと取り下げ（yanked）版を除き、
 `Requires-Python` が venv の Python に合う最も新しい版になる。Python の版や実行した時期によって、選ばれる版は変わりうる。
@@ -129,8 +135,8 @@ PyPI に届かないとき、pip は警告を出さずに、導入済みの版�
 - 過去の commit を当時と同じ版で lint するには、版を指定して入れ直す（例: `venv/bin/python3 -m pip install ruff==<版>`）。
 - geojson-validator は shapely と requests に依存するため、`make lint-latest` でこれらのランタイム依存が上がることがある。
 
-push（devel・main・`release/*`）と PR では、GitHub Actions（`.github/workflows/ci.yml`）が `make lint` と `make test-tools`（`lint` のジョブ）、`make`・`make proto`・`make test`（`build` のジョブ。`make test` には `FINDSUMMITS_REQUIRE_BROWSERS=chrome,firefox` を渡す）を実行する。
-GitHub Actions（`.github/workflows/lint-latest.yml`）が月 1 回と手動実行で `make lint-latest` を実行する。
+push（devel・main・`release/*`）と PR では、GitHub Actions（`.github/workflows/ci.yml`）が `make -k lint`、GCC の警告の旗の確かめ（[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md) の Decision 3）、`make test-tools`（`lint` のジョブ。g++・pkg-config・OpenCV と GoogleTest の開発用のパッケージと Node.js 24 を入れてから動く）、`make`・`make proto`・`make test`（`build` のジョブ。`make test` には `FINDSUMMITS_REQUIRE_BROWSERS=chrome,firefox` を渡す）を実行する。
+GitHub Actions（`.github/workflows/lint-latest.yml`）が月 1 回と手動実行で `make lint-latest` を実行する（`lint` のジョブと同じものを入れてから動く）。
 CI は Python 3.13 の新しい venv で動くため、手元と選ばれる版が異なりうる。schedule は既定ブランチで走る。実行条件は同ファイルを参照。
 
 ## 開発環境
@@ -139,6 +145,8 @@ CI は Python 3.13 の新しい venv で動くため、手元と選ばれる版�
 [開発ガイド](03_development.md) に従う。
 
 作業用・公開用のビューアの JavaScript の試験（`make test` の `tests/public/`。[HLD 2.6.5](30_HLD.md#265-ビルド構成)）には、Node.js 24（LTS）以上を使う（動作確認は 24.21.0）。ツールの実行には要らないので、動作前提環境には含めない。
+
+`make lint` の `lint-cpp` は、`src/`・`tests/src/` に `.cpp` があるときだけ、g++・pkg-config・OpenCV と GoogleTest の開発用のパッケージを使い、`lint-js` は、`tests/public/*.js` があるときだけ Node.js を使う（どちらも、無ければ道具を呼ばない。[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md)）。
 
 CMP4 の単体テストのテスト用の実行ファイル（`make test`。[HLD 2.6.5](30_HLD.md#265-ビルド構成)）には GoogleTest（Debian では `libgtest-dev`。`gtest_main.pc` を含む）を使う（動作確認は Debian のパッケージの 1.18.0）。ツールの実行には要らないので、動作前提環境には含めない。
 

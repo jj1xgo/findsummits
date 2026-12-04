@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-10-18 |
-| 最終更新日 | 2026-12-03 |
+| 最終更新日 | 2026-12-04 |
 | ステータス | 確定 |
 | 参照 HLD | [`30_HLD.md`](30_HLD.md) |
 
@@ -817,7 +817,7 @@ HLD の [DEC6](30_HLD.md#225-設計判断決めたこと理由却下した案)�
 
 ### 2.5 ビルドとテストの名前
 
-[HLD 2.6.1](30_HLD.md#261-目的と範囲)の対象外の行は、Makefile の個々のターゲット名と変数名、テスト用の実行ファイルの名前を LLD に送っている。どのプログラムにも属さない項目なので、ここに置く（ADR-LLD-001 の Decision 7）。ここには CMP4（地形解析エンジン）の C++ の分と、CMP7・CMP8 の `index.html` の UT のファイルと起動の分を書く（ブラウザを動かすテストの層の置き場と名前は [2.6](#26-ブラウザを動かすテストの層)）。コンパイルとリンクの指定の正本は [HLD 2.6.5](30_HLD.md#265-ビルド構成)の表で、ここには写さない。
+[HLD 2.6.1](30_HLD.md#261-目的と範囲)の対象外の行は、Makefile の個々のターゲット名と変数名、テスト用の実行ファイルの名前を LLD に送っている。どのプログラムにも属さない項目なので、ここに置く（ADR-LLD-001 の Decision 7）。ここには CMP4（地形解析エンジン）の C++ の分と、CMP7・CMP8 の `index.html` の UT のファイルと起動の分と、`make lint` の C++・JavaScript・bash の検査のターゲットの分を書く（ブラウザを動かすテストの層の置き場と名前は [2.6](#26-ブラウザを動かすテストの層)）。コンパイルとリンクの指定の正本は [HLD 2.6.5](30_HLD.md#265-ビルド構成)の表で、ここには写さない。
 
 - CMP4 の実行ファイルは `build/analyze_terrain`（[HLD 3.4.1](30_HLD.md#341-プログラム)）。`src/` の `.cpp` をすべてコンパイルしてリンクする。`main` を持つのは `src/analyze_terrain.cpp` だけ（[6.1](#61-analyze_terrain_launch)）。
 - テスト用の実行ファイルは、`tests/src/test_<群の名前>.cpp` ごとに 1 本の `build/test_<群の名前>`（6.12 は `build/test_common`、6.1 は `build/test_launch`、6.2 は `build/test_target`、6.3 は `build/test_window`、6.4 は `build/test_grid`、6.5 は `build/test_image`、6.6 は `build/test_scan`、6.7 は `build/test_csv`、6.8 は `build/test_zone`、6.9 は `build/test_record`、6.10 は `build/test_convert`、6.11 は `build/test_stage`。`<群の名前>` は 1.2 の C++ の規約のとおり）。そのテストのファイルと、`src/` の `.cpp` のうち `main` を持たないものすべてをコンパイルし、GoogleTest の `gtest_main` とリンクする（`main` は `gtest_main` のもの）。
@@ -826,6 +826,7 @@ HLD の [DEC6](30_HLD.md#225-設計判断決めたこと理由却下した案)�
 - コンパイルとリンクの指定は HLD 2.6.5 の表のとおりで、テスト用の実行ファイルは `pkg-config --cflags --libs gtest_main` を足す。インクルードの探索先に `src` を足す（`-I src`）。中間のファイルは `build/obj/` に置く。
 - `make test` は、`build/test_launch_main`・`build/flow_stage` とテスト用の実行ファイルをすべてビルドし（`build/test_launch_main` は実行しない。`build/test_launch` が起動する）、`build/flow_stage` もテスト用の実行ファイルとして順に実行し、テスト用の実行ファイルを順に実行し、続けて `tests/scripts/` のテストを `venv/bin/python3 -m unittest discover -s tests/scripts -t .` で実行し、続けて `tests/public/` のテストを `node --test 'tests/public/test_*.js'` で実行し（グロブは引用符で囲んで Node.js に渡す）、どれかが 0 以外で終われば 0 以外で終わる（HLD 2.6.5 の表の `make test`。Node.js の版は[環境定義](01_environment.md)のとおり。Python の枠組みは[テスト方針書 3.4](02_test_policy.md#34-テストを先に書く進め方)）。
 - CMP7・CMP8 の `index.html` の UT は、モジュールごとに 1 本の `tests/public/test_<モジュール名>.js`（[9.1](#91-index_calc) は `tests/public/test_index_calc.js`。[1.2](#12-lld-の規約)の JavaScript の規約）で、本体ルートで `node --test tests/public/test_index_calc.js` で実行する。`make test` での実行は上の箇条のとおり。[9.2](#92-index_screen) は `tests/public/test_index_screen.js` で、ブラウザを [2.6](#26-ブラウザを動かすテストの層)の層で動かす（ブラウザが見つからなければ、そのブラウザのケースは not run になる）。
+- `make lint` の C++・JavaScript・bash の検査は `lint-cpp`・`lint-js`・`lint-sh`（[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md)）。`lint-cpp` は `src/`・`tests/src/` の `.cpp`・`.hpp` を、HLD 2.6.5 の表の警告の旗に `-Werror` を掛けてコンパイルし、1.2 の C++ の規約を `tools/lint_cpp.py` で見る。`lint-js` は `public/index.html` の script 要素を `tools/lint_js.py` で、`tests/public/*.js` を `node --check` で見る。`lint-sh` は `scripts/`・`tools/` の bash のファイルを shellcheck で見て、5.1 の `run_pipeline` と 10.1 の `build_public_site` には 1.2 の bash の規約を `tools/lint_sh.py` で見る。1.2 の規約のうち機械で見るものと見ないもの（その理由）は[開発ガイド §3](03_development.md#3-検証と文書更新)にある。
 
 ### 2.6 ブラウザを動かすテストの層
 

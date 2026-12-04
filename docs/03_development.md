@@ -67,6 +67,19 @@ make clean                                 # build/ を削除
 - docs の表記揺れをレビューで同種のものについて2回以上修正した場合、機械化できる規則は
   `tools/lint_docs.py` の検査E規則テーブルに追加する。1回限りの揺れは追加不要。
 - 文書の詳細規則は [docs/CLAUDE.md](CLAUDE.md) に一元化する。文書を編集した日はヘッダーの最終更新日も更新する。
+- C++・JavaScript・bash の検査（`make lint` の `lint-cpp`・`lint-js`・`lint-sh`。[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md)）が、
+  詳細設計書（LLD）の [1.2](40_LLD.md#12-lld-の規約) の規約のどれを機械で見るかは、次の表を正本にする。
+  表で「見ない」とした規約と、表に無い規約は、レビューで見る。
+
+  | 言語 | 機械で見るもの（違反の CODE） | 見ないもの（理由） |
+  |---|---|---|
+  | C++ | HLD の [2.6.5](30_HLD.md#265-ビルド構成) の警告の旗に `-Werror` を掛けたコンパイル。止まり方の `exit`・`_Exit`・`_exit`・`quick_exit`・`abort`（`CPP-EXIT`。6.12 の `src/common.cpp` を除く）、シグナルの `signal`・`sigaction`（`CPP-SIGNAL`。同じく除く）、出力の `std::cout`・`std::cerr`・`std::clog`・`printf`・`puts`（`CPP-OUTPUT`）、使う型の `std::optional`・`std::variant`・`std::any`（`CPP-TYPE`）、`__` を含む名前と `_` と英大文字で始まる名前（`CPP-NAME`。`tests/src/` にも当てる）、ヘッダーの trace の次の行の `#pragma once`（`CPP-PRAGMA`） | ファイルの割り付け、名前の付け方（`PascalCase`・`snake_case`、内部の名前を `_` で始めて無名の名前空間に置くこと）、`ExitRequest` を捕まえるのは `main` だけで `catch (...)` は投げ直すこと、要約の `try` の形、`check_signal` の区切り、`{reason}` の文（どれも書き方の意図や呼ぶ文脈で決まり、字句だけで見ると誤検知が多い） |
+  | JavaScript | `public/index.html` のすべての script 要素の、開始タグの `type="module"` と中身の `import`・`export`・`import(…)`・`import.meta`（`JS-MODULE`）、構文の誤り（`JS-SYNTAX`）、ES2021 以降の構文と組み込みのうち 1.2 の例に挙がったもの（`JS-ES2021`・`JS-BUILTIN`）、最初の `// trace:` のコメントと次の `'use strict';`（`JS-STRICT`）、`var`（`JS-VAR`）。`JS-STRICT`・`JS-VAR` はページの始めの要素に当てない。`tests/public/*.js` は `node --check` で構文だけを見る | 1.2 の例に無い ES2021 以降の構文と組み込み（ES2020 の外を漏れなく判定する道具が無い。1.2 の正は「ECMAScript 2020 までの構文と標準の組み込みだけを使う」の 1 文）、ECMAScript の外のグローバル、名前の付け方と要素をまたぐ同じ名前、型の書き方、止まり方（どれも意味や文脈で決まる） |
+  | bash | すべての bash のファイルに shellcheck。5.1 の `run_pipeline` と 10.1 の `build_public_site` には、3〜6 行目（`SH-HEADER`）、`((i++))`・`let i++` の足し算（`SH-INCR`）、コマンドの位置の `cd`・`pushd`・`popd`（`SH-CD`）、文字の範囲（`SH-RANGE`。配列の添字は除く） | 関数を条件・`$( )`・パイプの中で呼ばないこと（どの名前が関数かと呼ぶ文脈の判定に構文解析が要る）、環境変数と `LC_ALL` を変えないこと、パスの変数を `"…"` で囲むこと（shellcheck が一部を見る）、外部のコマンドに `LC_ALL=C` を付けること、`{reason}` の取り方（どれも意味や文脈で決まる） |
+
+- GCC の警告と shellcheck の指摘を黙らせるときは、`#pragma GCC diagnostic` と `# shellcheck disable=` だけを使い、
+  同じ行か直前の行に理由を書く。`tools/lint_cpp.py`・`tools/lint_js.py`・`tools/lint_sh.py` の検査には黙らせる書き方が
+  無いので、誤検知は検査の方を直す（[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md) の Decision 7）。
 
 ## 4. フェーズゲート
 

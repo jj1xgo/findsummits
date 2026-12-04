@@ -37,7 +37,7 @@ make venv               # Python の依存をセットアップ
 make                    # build/analyze_terrain をビルド（src/*.cpp が無い間は何もせず、main が入るまではオブジェクトだけを作る）
 make proto              # 試作を build/proto/ にビルド
 make test               # テストをビルドして実行（HLD 2.6.5）
-make lint               # Markdown/Python/GeoJSON/HTML を検証
+make lint               # Markdown/Python/GeoJSON/HTML/C++/JavaScript/bash を検証（ADR-OPS-016）
 ```
 
 環境・実行例は [README](README.md) と [開発ガイド](docs/03_development.md) を参照。
