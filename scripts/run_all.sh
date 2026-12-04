@@ -50,4 +50,4 @@ if [ "$NG_COUNT" -gt 0 ]; then
     grep "解析失敗\|解析に失敗" "$LOG_FILE"
 fi
 
-exit $EXIT_CODE
+exit "$EXIT_CODE"

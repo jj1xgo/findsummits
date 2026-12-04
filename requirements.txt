@@ -10,3 +10,4 @@ pymarkdownlnt
 ruff
 geojson-validator
 djlint
+shellcheck-py

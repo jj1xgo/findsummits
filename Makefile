@@ -151,7 +151,7 @@ venv/.installed: requirements.txt
 	python3 -m venv venv
 	venv/bin/python3 -m pip install --upgrade pip
 	# コンパイル済み拡張はビルド済み wheel のみ許可（ソースビルドに落ちると OS の共有ライブラリに依存し、別環境で動かない venv になる）
-	venv/bin/python3 -m pip install --only-binary numpy,shapely,pillow -r requirements.txt
+	venv/bin/python3 -m pip install --only-binary numpy,shapely,pillow,shellcheck-py -r requirements.txt
 	@touch venv/.installed
 
 # venv をクリーン再構築（孤立パッケージを除去し requirements.txt と完全一致させる）
@@ -216,6 +216,22 @@ lint-html: venv
 # 文書をまたいで照合するため、LINT_*_PATHS に関係なく常にリポジトリ全体（git ls-files）を見る。
 lint-trace: venv
 	venv/bin/python3 tools/lint_trace.py
+
+# bash の検査（チェックのみ・ファイルは書き換えない。ADR-OPS-016）。
+# 既定対象: git 管理下の scripts/・tools/ のうち bash のファイル（拡張子 .sh か、1 行目の #! に bash）。
+# LINT_SH_PATHS を指定した場合はそのパスを対象にする（override）。
+# shellcheck（shellcheck-py の wheel）と、LLD 1.2 の bash の規約の検査（tools/lint_sh.py）の両方を走らせる。
+# docs/decisions/research/・docs/mockup/ の .sh と .github/workflows/ の中の bash は対象の外。
+# 抑止は shellcheck の `# shellcheck disable=` だけで、同じ行か直前の行に理由を書く（docs/03_development.md §3）。
+LINT_SH_PATHS ?=
+lint-sh: venv
+	@if [ -n "$(LINT_SH_PATHS)" ]; then cand="$(LINT_SH_PATHS)"; \
+	else cand=$$(git ls-files scripts tools); fi; \
+	targets=$$(venv/bin/python3 tools/lint_sh.py --list $$cand); \
+	if [ -z "$$targets" ]; then echo "make lint: lint-sh の対象が無いので飛ばした"; exit 0; fi; \
+	venv/bin/shellcheck $$targets; s1=$$?; \
+	venv/bin/python3 tools/lint_sh.py $$targets; s2=$$?; \
+	exit $$([ $$s1 -ge $$s2 ] && echo $$s1 || echo $$s2)
 
 # tools/ の道具のテスト（標準ライブラリの unittest）
 test-tools: venv
