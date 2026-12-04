@@ -224,10 +224,13 @@ lint-html: venv
 # 続けて LLD 1.2 の C++ の規約の検査（tools/lint_cpp.py）をすべての対象に走らせる。全部を見てから失敗をまとめる。
 # .cpp が無ければ CXXFLAGS を展開しないので、pkg-config も g++ も要らない。試作の C（src/*.c）は対象の外。
 # 抑止は GCC の #pragma GCC diagnostic だけで、同じ行か直前の行に理由を書く（docs/03_development.md §3）。
+# 既定の対象の列挙は、git の終了コードを末尾の lint-cpp-rc=<n> で受け、同じ 1 回の結果で対象と成否を決める。
 LINT_CPP_PATHS ?=
-LINT_CPP_FILES = $(or $(LINT_CPP_PATHS),$(shell git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/src/*.cpp' 'tests/src/*.hpp'))
+LINT_CPP_GIT = $(if $(LINT_CPP_PATHS),lint-cpp-rc=0,$(shell git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/src/*.cpp' 'tests/src/*.hpp' 2>/dev/null; echo "lint-cpp-rc=$$?"))
 lint-cpp: venv
-	@$(if $(LINT_CPP_PATHS),,git ls-files -- src tests/src >/dev/null || { echo "make lint: lint-cpp の対象を git で列挙できない"; exit 2; };) \
+	@$(eval LINT_CPP_LIST := $(LINT_CPP_GIT)) \
+	$(eval LINT_CPP_FILES := $(or $(LINT_CPP_PATHS),$(filter-out lint-cpp-rc=%,$(LINT_CPP_LIST)))) \
+	$(if $(filter lint-cpp-rc=0,$(LINT_CPP_LIST)),,echo "make lint: lint-cpp の対象を git で列挙できない"; exit 2;) \
 	$(if $(LINT_CPP_FILES),,echo "make lint: lint-cpp の対象が無いので飛ばした"; exit 0;) \
 	s1=0; \
 	$(if $(filter %.cpp,$(LINT_CPP_FILES)),for f in $(filter %.cpp,$(LINT_CPP_FILES)); do \
