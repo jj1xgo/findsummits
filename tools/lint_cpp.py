@@ -113,7 +113,9 @@ def _is_call(code, start):
         return False
     if prev == ':' and j >= 2 and code[j - 2] == ':':
         m = _QUALIFIER_RE.search(code[:j])
-        return m is not None and m.group(1) == 'std'
+        if m is None:
+            return True
+        return m.group(1) == 'std'
     return True
 
 

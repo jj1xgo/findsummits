@@ -3,10 +3,10 @@
 
 shellcheck では見られない規約を、LLD が決めた bash のプログラム（LLD_PROGRAMS）にだけ当てる。
 
-- SH-HEADER: 3〜6 行目が規約の 1・2 の 4 行と同じ
+- SH-HEADER: 1・2 行目が LLD 5.1・10.1 の shebang と trace、3〜6 行目が規約の 1・2 の 4 行と同じ
 - SH-INCR: `((i++))`・`let i++` のような増減（規約の 3）
 - SH-CD: コマンドの位置の `cd`・`pushd`・`popd`（規約の 4）
-- SH-RANGE: 文字の範囲 `[0-9]` など（規約の 5。配列の添字は除く）
+- SH-RANGE: 文字の範囲 `[0-9]` など（規約の 5。引用符の中の文字列も見る。配列の添字は除く）
 
 コメント・ヒアドキュメントの本文・引用符の中は、1 つの字句の読み取りで見分ける。
 抑止のコメントは設けない（ADR-OPS-016）。
@@ -151,11 +151,13 @@ def check_file(path):
     if raw and raw[-1] == '':
         raw.pop()
     violations = []
-    for no, want in HEADER.items():
+    name = os.path.splitext(os.path.basename(path))[0]
+    expected = {1: '#!/usr/bin/env bash', 2: f'# trace: LLD-{name}', **HEADER}
+    for no, want in expected.items():
         got = raw[no - 1] if no <= len(raw) else None
         if got != want:
-            violations.append(
-                f'{path}:{no}: SH-HEADER: {no} 行目は `{want}` にする（LLD 1.2 の bash の規約の 1・2）')
+            where = 'LLD 5.1・10.1 のファイル割付' if no <= 2 else 'LLD 1.2 の bash の規約の 1・2'
+            violations.append(f'{path}:{no}: SH-HEADER: {no} 行目は `{want}` にする（{where}）')
     m1, m2 = mask(text)
     for no, (l1, l2) in enumerate(zip(m1.split('\n'), m2.split('\n'), strict=True), 1):
         for _ in _INCR_RE.finditer(l2):

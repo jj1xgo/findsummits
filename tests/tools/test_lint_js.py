@@ -67,8 +67,14 @@ class CheckTextTest(unittest.TestCase):
         self.assertEqual(len(codes(self.check('var a = 1;\n'), 'JS-VAR')), 1)
         self.assertEqual(
             lj.check_text('start_page();\n', 1, 'findsummits-start'), [])
-        found = lj.check_text('a ??= 1;\n', 1, 'findsummits-start')
-        self.assertEqual([f[1] for f in found], ['JS-ES2021'])
+        self.assertEqual(
+            lj.check_text('\n  start_page();\n', 1, 'findsummits-start'), [])
+
+    def test_start_element_is_one_call(self):
+        for body in ('start_page();\nvar a = 1;\n', 'other();\n', '',
+                     'start_page()\n', '// x\nstart_page();\n'):
+            found = lj.check_text(body, 1, 'findsummits-start')
+            self.assertEqual(len(codes(found, 'JS-START')), 1, body)
 
     def test_syntax_error(self):
         self.assertEqual(

@@ -8,9 +8,11 @@ HTML のすべての script 要素を取り出し、src= の無い要素の中�
 - JS-SYNTAX: 構文の誤り（tree-sitter の ERROR・MISSING）
 - JS-ES2021: ES2021 以降の構文のうち列挙したもの（論理代入、数の区切りの _、クラスのフィールドと # の名前、
   static のブロック、正規表現の d・v の旗、関数の外の await）
-- JS-BUILTIN: ES2021 以降の組み込みのうち列挙したもの（メソッドの呼び出し、静的なメソッド、グローバル）
+- JS-BUILTIN: ES2021 以降の組み込みのうち列挙したもの（メソッドの呼び出し〈呼び出し先を見ず名前で見る〉、
+  静的なメソッド、グローバル）
 - JS-STRICT: 中身の最初が `// trace: LLD-` のコメントで、次が `'use strict';` の文
 - JS-VAR: var の宣言
+- JS-START: 始めの要素の中身が `start_page();` の 1 文だけでない
 
 JS-STRICT・JS-VAR は始めの要素（id="findsummits-start"。LLD 9.2.1）に当てない。
 列挙の外の ES2021 以降のものは見ないので、レビューで見る（docs/03_development.md §3）。
@@ -155,6 +157,13 @@ def _strict_ok(root):
     return len(inner) == 1 and inner[0].type == 'string' and _text(inner[0])[1:-1] == 'use strict'
 
 
+def _start_ok(root):
+    kids = root.named_children
+    if len(kids) != 1 or kids[0].type != 'expression_statement':
+        return False
+    return _text(kids[0]) == 'start_page();'
+
+
 def check_text(text, first_line, element_id):
     """script 要素の中身の (行番号, CODE, メッセージ) の並び（行番号は first_line が中身の 1 行目）"""
     root = _PARSER.parse(text.encode('utf-8')).root_node
@@ -173,6 +182,9 @@ def check_text(text, first_line, element_id):
         row = kids[0].start_point[0] if kids else 0
         found.append((first_line + row, 'JS-STRICT',
                       "最初を `// trace: LLD-…` のコメント、次を `'use strict';` にする"))
+    if is_start and not _start_ok(root):
+        found.append((first_line, 'JS-START',
+                      '始めの要素の中身は `start_page();` の 1 文だけにする（LLD 9.2.1）'))
     found.sort(key=lambda f: f[0])
     return found
 

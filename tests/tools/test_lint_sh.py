@@ -49,6 +49,14 @@ class LintShTest(unittest.TestCase):
         self.assertEqual(len(v), 1)
         self.assertTrue(v[0].startswith('scripts/run_pipeline.sh:5: '))
 
+    def test_header_lines_1_2(self):
+        lines = ['#!/bin/bash', '# trace: LLD-build_public_site'] + HEADER[2:]
+        v = self.codes(ls.check_file(self.write(lines)), 'SH-HEADER')
+        self.assertEqual([x.split(':')[1] for x in v], ['1', '2'])
+        lines = HEADER[:1] + ['# trace: LLD-build_public_site'] + HEADER[2:]
+        path = 'scripts/build_public_site.sh'
+        self.assertEqual(ls.check_file(self.write(lines, path)), [])
+
     def test_header_line5_deleted(self):
         lines = HEADER[:4] + HEADER[5:]
         v = self.codes(ls.check_file(self.write(lines)), 'SH-HEADER')

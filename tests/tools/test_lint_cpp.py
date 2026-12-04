@@ -58,6 +58,12 @@ class CheckFileTest(unittest.TestCase):
         self.assertEqual(
             self.codes(self.check(bad, 'src/common.cpp'), 'CPP-EXIT'), [])
 
+    def test_global_namespace_call(self):
+        v = self.check(['::abort();', 'x = 1; :: exit(1);', '::puts("a");'])
+        self.assertEqual(len(self.codes(v, 'CPP-EXIT')), 2)
+        self.assertEqual(len(self.codes(v, 'CPP-OUTPUT')), 1)
+        self.assertEqual(self.codes(self.check(['ns::abort();']), 'CPP-EXIT'), [])
+
     def test_signal(self):
         bad = ['std::signal(SIGINT, h);', 'sigaction(SIGTERM, &a, nullptr);']
         self.assertEqual(len(self.codes(self.check(bad), 'CPP-SIGNAL')), 2)
