@@ -182,4 +182,4 @@ Decision 10 の「`CONFIRMED_STAGES` で行う」のうち、LLD の「ファイ
 
 ## 追記（2026-12-04）: 単位ごとの照合
 
-Decision 10 の「ファイル」のパスの実在の検査（T2。2026-11-25 の追記で LLD を `IMPLEMENTED_STAGES` に入れたときからに改めた）は、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。
+Decision 10 の「ファイル」のパスの実在の検査（T2）と、2026-11-25 の追記の「ファイル」のパスの対象外と名乗りの欠け（T5）（どちらも、同じ追記で LLD を `IMPLEMENTED_STAGES` に入れたときからに改めた）は、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。

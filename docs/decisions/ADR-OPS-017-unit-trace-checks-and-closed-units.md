@@ -11,7 +11,7 @@
 
 製造（COD）の単位は、詳細設計書（LLD）のモジュールである（[ADR-OPS-015](ADR-OPS-015-cod-tracking-and-review.md)）。単位を閉じる条件の 1 つは、その単位について、追跡の照合（`tools/lint_trace.py` の T2・T5 に当たるもの）の指摘が 0 件で、`make lint` が通ることである（[開発ガイド 7.4](../03_development.md#74-製造codの進め方)）。
 
-`tools/lint_trace.py` は、LLD の「ファイル」のパスの実在（T2）と、製品のコードと LLD の照合（T5）を、LLD を `IMPLEMENTED_STAGES` に入れたときに全体へ一度に効かせる（[ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md)）。単体テスト（UT）のテストのコードとケースの照合（T5）も、UT を `IMPLEMENTED_STAGES` に入れたときに全体へ効く（[ADR-OPS-005](ADR-OPS-005-test-document-status-and-t5-timing.md)）。製造の段では、LLD と UT を `IMPLEMENTED_STAGES` に足すのは取りまとめ（全単位を閉じた後）の変更である。そのため次の 2 つが起きる。
+`tools/lint_trace.py` は、LLD の「ファイル」のパスの実在（T2）と、「ファイル」の対象外・名乗りの欠け（T5）を、LLD を `IMPLEMENTED_STAGES` に入れたときに全体へ一度に効かせる（[ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md)。名乗りの誤り〈LLD に無いモジュールを名乗る T2、名乗ったモジュールの「ファイル」に無い T5〉は、LLD を `CONFIRMED_STAGES` に入れたときから効いている）。単体テスト（UT）の自動のケースを名乗るテストのコードの欠け（T5）も、UT を `IMPLEMENTED_STAGES` に入れたときに全体へ効く（[ADR-OPS-005](ADR-OPS-005-test-document-status-and-t5-timing.md)）。製造の段では、LLD と UT を `IMPLEMENTED_STAGES` に足すのは取りまとめ（全単位を閉じた後）の変更である。そのため次の 2 つが起きる。
 
 - 製造の途中で 1 つの単位だけを照らす手段が無く、単位を閉じる条件を確かめられない（[#379](https://github.com/jj1xgo/findsummits/issues/379)「COD の単位に入る前に、単位ごとの追跡の照合の手段を作る」）。
 - 単位を閉じた後の変更で文書とコードの対応が崩れても、取りまとめまで CI では気づけない（[#441](https://github.com/jj1xgo/findsummits/issues/441)「閉じた単位の追跡の照合（T5）を CI の既定の検査で常に掛ける」）。
@@ -22,15 +22,15 @@
 
 案（単位の集合を検査に通す、#441 も同じ変更で行う、単位に割り当てられない検査は段のままにする）は jj1xgo が会話で選び、それを含む設計を承認した。細部（下の各項の書き方、T1 の種類、No-Go のときの扱い）は作業者が補い、計画のレビューを通した。
 
-1. **単位の集合**: `tools/lint_trace.py` に、閉じた単位の LLD の ID を並べる定数 `CLOSED_UNITS`（初めは空）を置く。検査に使う単位の集合は、`CLOSED_UNITS` と、コマンドの行の `--unit`（`make lint-trace UNIT=<モジュール名>`）で指定した単位の和とする。`--unit` は検査を足す入口で、指定しても全体の検査と `CLOSED_UNITS` の単位の検査は今までどおり走る。
+1. **単位の集合**: `tools/lint_trace.py` に、閉じた単位の LLD の ID を並べる定数 `CLOSED_UNITS`（初めは空）を置く。検査に使う単位の集合は、`CLOSED_UNITS` と、コマンドの行の `--unit`（`make lint-trace UNIT=<モジュール名>`。`UNIT="common LLD-index_calc"` のように空白で区切って複数を指定でき、`LLD-` の無い名前には付けて LLD の ID にそろえる。`common` と `LLD-common` は同じ単位）で指定した単位の和とする。`CLOSED_UNITS` の書式と重複は、和を取る前に見る（4）。`--unit` は検査を足す入口で、指定しても全体の検査と `CLOSED_UNITS` の単位の検査は今までどおり走る。
 2. **単位に効かせる規則**: 単位の集合にある単位には、LLD を `IMPLEMENTED_STAGES` に入れたときと同じ規則を、その単位の分だけ先に効かせる。
    - その単位の「ファイル」のパスが git の管理下にある（T2）。
    - 「ファイル」のそれぞれが製品のコードの対象で、`trace: LLD-<モジュール名>` を持つ（T5）。
-   - その単位の UT の自動のケース（`UT-<モジュール名>-NNN` の書式に合うもの）のそれぞれに、`trace:` を持つテストのコードがある（T5）。
-3. **段のまま残す規則**: どのモジュールも名乗らない製品のファイルと、どのケースも名乗らないテストのファイルは、どの単位のものか決められないので、今までどおり段を `IMPLEMENTED_STAGES` に入れたときから効かせる。単位の側は 2 の規則で覆う。結合テスト（IT）・システムテスト（ST）のテストのコードも段のままにする。名乗りの誤り（LLD に無いモジュールを名乗る T2、名乗ったモジュールの「ファイル」に無い T5）と、テストのコードが指すケースの実在（T2）は、今も全体に効いていて変えない。
+   - その単位の UT の自動のケース（単体テスト仕様書〈`50_UT.md`〉にあり、ID が `UT-<モジュール名>-NNN` の書式でモジュール名がその単位と同じで、ID の直後に `（手動）` の印が無いもの。段を入れたときの照合と同じ集合）のそれぞれに、`trace:` を持つテストのコードがある（T5）。「ファイル」のパスが git に無いときは、今の段の照合と同じく T2 だけを出し、そのパスの T5 は重ねない。
+3. **段のまま残す規則**: どのモジュールも名乗らない製品のファイルと、どのケースも名乗らないテストのファイルは、どの単位のものか決められないので、今までどおり段を `IMPLEMENTED_STAGES` に入れたときから効かせる。単位の側は 2 の規則で覆う。結合テスト（IT）・システムテスト（ST）のテストのコードも段のままにする。名乗りの誤り（LLD に無いモジュールを名乗る T2、名乗ったモジュールの「ファイル」に無い T5。LLD を `CONFIRMED_STAGES` に入れたときから）と、テストのコードが指すケースの実在（T2。段によらない）は、今も全体に効いていて変えない。
 4. **単位の集合が黙って外れないための検査**: 次は T1 で止め、`EXEMPTIONS` では外せない。単位の ID の書式違い（`CLOSED_UNITS` でも `--unit` でも）、LLD に無い単位、`CLOSED_UNITS` の中の重複、単位の集合が空でないのに LLD か UT が `CONFIRMED_STAGES` に無いこと。LLD と UT が両方 `IMPLEMENTED_STAGES` に入った後は、単位の集合は全体に含まれるので、`CLOSED_UNITS` が空でないことは指摘しない（取りまとめで空にするかは、取りまとめの計画で決める）。
-5. **単位を閉じる手順**: 単位を閉じる変更（章のブランチで、その単位を devel へ取り込む前の commit）で、その単位を `CLOSED_UNITS` に足す。作業中は `make lint-trace UNIT=<モジュール名>` で照らす。閉じるときは、取り込んだ commit の `CLOSED_UNITS` にその ID があることと、その commit の CI の `lint` のジョブの成功を確かめる（CI の成功だけでは、一覧への足し忘れが分からないため）。
-6. **再審査の No-Go**: ゲート 4 の再審査が No-Go になり、LLD か UT を `CONFIRMED_STAGES` から外すときは、同じ変更で `CLOSED_UNITS` を空にする（空にしないと 4 の T1 で CI が止まる）。外す前の一覧は git の履歴に残り、再審査の記録にその commit を書く。再び確定したときは、空にする前の commit の一覧を、閉じた単位の課題と照らして戻す。
+5. **単位を閉じる手順と一覧の維持**: 単位を閉じる変更（章のブランチで、その単位を devel へ取り込む前の commit）で、その単位を `CLOSED_UNITS` に足す。作業中は `make lint-trace UNIT=<モジュール名>` で照らす。閉じるときは、章（塊）を devel へ取り込んで push した commit（push の先端。章の途中の commit ではない）の `CLOSED_UNITS` にその ID があることと、その commit の CI の `lint` のジョブの成功を、同じ SHA で確かめる（CI の成功だけでは、一覧への足し忘れが分からないため）。閉じた単位の ID を `CLOSED_UNITS` から外してよいのは、6 の No-Go のときと、取りまとめ（LLD と UT を `IMPLEMENTED_STAGES` に入れる変更）のときだけとする。ID を外したことは T1 では分からないので、`CLOSED_UNITS` を変える差分のレビューで、外した ID が無いか、あればこの 2 つの場面か（記録に理由があるか）を確かめる。
+6. **再審査の No-Go**: 再審査が No-Go になり、LLD か UT を `CONFIRMED_STAGES` から外すとき（ゲート 4 の再審査のほか、上位の段を外した結果 LLD か UT が外れるときを含む）は、同じ変更で `CLOSED_UNITS` を空にする（空にしないと 4 の T1 で CI が止まる）。再審査の記録には、空にする直前の commit（`CLOSED_UNITS` が空でない最後の commit）を書く。戻すのは、LLD と UT の両方が再び `CONFIRMED_STAGES` に入った変更（またはその後）で、記録した commit の一覧を、閉じた単位の課題（閉じたままのもの）と照らして戻す。取りまとめで一覧を空にした後の No-Go では、取りまとめの直前の commit を戻す元にする（取りまとめの計画で、その commit を記録に書く）。
 7. **CI**: CI の定義は変えない。CI の `make -k lint` が `CLOSED_UNITS` を読むので、閉じた単位には既定の検査で常に効く。
 
 ## Alternatives
