@@ -2,14 +2,17 @@
 
 # trace: LLD-common
 
+import errno
 import math
 import os
 import re
+import stat
 import sys
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NamedTuple, TextIO
+from typing import IO, NamedTuple, TextIO
 
 # 終了コード（HLD 2.5.1）
 EXIT_OK = 0
@@ -89,6 +92,7 @@ class _KeySpec(NamedTuple):
 
 
 _DEFAULT_LOG_DIR = '<data_dir>/logs'
+_CF2_ACTION = 'ファイルの読み取りの権限と、UTF-8 で保存されていることを確かめる'
 
 _CONFIG_KEYS: tuple[_KeySpec, ...] = (
     _KeySpec('paths', 'data_dir', 'path', None, '絶対パス'),
@@ -181,3 +185,195 @@ def log_warning(what: str, action: str) -> None:
 def log_error(what: str, action: str) -> None:
     """`ERROR: {what}` と `対処: {action}` を標準エラー出力に出す。"""
     _emit([f'ERROR: {what}', f'対処: {action}'], sys.stderr)
+
+
+def _open_input(path: str, mode: str, **kwargs) -> IO:
+    """ローカルの入力ファイルを開く（LLD 2.3「入力ファイルの開き方」の 3・4）。呼ぶ側は with で閉じる。
+
+    名前付きパイプでも待たないよう O_NONBLOCK で開き、fstat で種類を見る。ディレクトリと通常のファイルでない
+    ものは、記述子を閉じてから IsADirectoryError・OSError(EINVAL) を上げる。
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    if stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, '通常のファイルでない', path)
+    try:
+        return os.fdopen(fd, mode, **kwargs)
+    except BaseException:
+        # fdopen が記述子を引き取る前に失敗したときの後始末。引き取った後の失敗なら既に閉じている。
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _parse_ini(data: bytes) -> tuple[list[tuple[str, list[tuple[str, str]]]], tuple[str, str] | None]:
+    """設定ファイルのバイト列を、節の名前と（キー, 値）の並びをファイルの順に並べたリストに読む（LLD 2.1.3）。
+
+    止まらず、メッセージも出さない。誤りがなければ (リスト, None)、あれば ([], (記号, reason))。
+    """
+    if data.startswith(b'\xef\xbb\xbf'):
+        data = data[3:]
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        return [], ('CF2', 'UTF-8 として読めない')
+    if '\x00' in text:
+        return [], ('CF3', 'NUL の文字がある')
+    sections: list[tuple[str, list[tuple[str, str]]]] = []
+    for line_no, raw in enumerate(text.split('\n'), start=1):
+        line = raw[:-1] if raw.endswith('\r') else raw
+        line = line.strip(' \t')
+        if line == '' or line[0] in '#;':
+            continue
+        if line.startswith('['):
+            name = line[1:-1]
+            if not (line.endswith(']') and len(line) >= 3 and '[' not in name and ']' not in name):
+                return [], ('CF3', f'{line_no} 行目が節の見出しの形でない: {line}')
+            if any(existing == name for existing, _ in sections):
+                return [], ('CF3', f'{line_no} 行目で節 [{name}] が 2 回目')
+            sections.append((name, []))
+            continue
+        if not sections:
+            return [], ('CF3', f'{line_no} 行目のキーが節の見出しより前にある: {line}')
+        if '=' not in line:
+            return [], ('CF3', f'{line_no} 行目に = が無い: {line}')
+        key, _, value = line.partition('=')
+        key = key.strip(' \t')
+        value = value.strip(' \t')
+        if key == '':
+            return [], ('CF3', f'{line_no} 行目のキーの名前が空: {line}')
+        section_name, pairs = sections[-1]
+        if any(existing == key for existing, _ in pairs):
+            return [], ('CF3', f'{line_no} 行目でキー {key} が [{section_name}] に 2 回目')
+        pairs.append((key, value))
+    return sections, None
+
+
+def _check_value(spec: _KeySpec, value: str) -> int | str | None:
+    """設定値を型と範囲の判定に掛ける（LLD 2.1.2）。合えば判定後の値、合わなければ None。"""
+    if spec.kind == 'path':
+        return value if value != '' and os.path.isabs(value) else None
+    if spec.kind == 'int':
+        if not re.fullmatch(r'[0-9]+', value):
+            return None
+        digits = value.lstrip('0') or '0'
+        if len(digits) > 18:
+            return None
+        number = int(digits)
+        if spec.minimum is not None and number < spec.minimum:
+            return None
+        if spec.maximum is not None and number > spec.maximum:
+            return None
+        return number
+    if spec.kind == 'email':
+        ok = value != '' and '@' in value and not any(c.isspace() or c in '()' for c in value)
+        return value if ok else None
+    if spec.kind == 'alpha':
+        return value if re.fullmatch(r'[A-Z]', value) else None
+    raise AssertionError(spec.kind)
+
+
+def load_config(config_path: str, keys: Collection[str], required: Collection[str]) -> Config:
+    """設定ファイルを読み、keys のキーの値を Config にして返す。誤りは全部出してから sys.exit(EXIT_USAGE)。"""
+    if 'data_dir' not in keys or 'log_dir' not in keys or 'data_dir' not in required:
+        raise ValueError('keys に data_dir と log_dir、required に data_dir が要る')
+    unknown = [name for name in keys if name not in CONFIG_KEY_NAMES]
+    if unknown:
+        raise ValueError(f'keys に表に無い名前がある: {unknown}')
+    outside = [name for name in required if name not in keys]
+    if outside:
+        raise ValueError(f'required に keys に無い名前がある: {outside}')
+    path = os.path.abspath(config_path)
+    try:
+        with _open_input(path, 'rb') as f:
+            data = f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        if path == DEFAULT_CONFIG_PATH:
+            action = f'{_EXAMPLE_CONFIG_PATH} を複製して {path} を作り、data_dir と user_agent_email を書く'
+        else:
+            action = '--config に渡したパスを確かめる'
+        log_error(f'設定ファイルが無い: {path}', action)
+        sys.exit(EXIT_USAGE)
+    except OSError as e:
+        log_error(f'設定ファイルを読めない: {path}: {e.strerror or e}', _CF2_ACTION)
+        sys.exit(EXIT_USAGE)
+    sections, error = _parse_ini(data)
+    if error is not None:
+        code, reason = error
+        if code == 'CF2':
+            log_error(f'設定ファイルを読めない: {path}: {reason}', _CF2_ACTION)
+        else:
+            log_error(
+                f'設定ファイルを INI として読めない: {path}: {reason}',
+                f'{_EXAMPLE_CONFIG_PATH} と見比べて、節の見出しとキーの書き方を直す',
+            )
+        sys.exit(EXIT_USAGE)
+    known_sections = list(dict.fromkeys(spec.section for spec in _CONFIG_KEYS))
+    file_values = {name: dict(pairs) for name, pairs in sections}
+    errors: list[tuple[str, str]] = []
+    for name, pairs in sections:
+        if name not in known_sections:
+            errors.append(
+                (
+                    f'設定ファイルに知らない節がある: [{name}]（{path}）',
+                    '節の名前を確かめる。使える節は ' + '・'.join(known_sections),
+                )
+            )
+            continue
+        section_keys = [spec.key for spec in _CONFIG_KEYS if spec.section == name]
+        for key, _ in pairs:
+            if key not in section_keys:
+                errors.append(
+                    (
+                        f'設定ファイルに知らないキーがある: [{name}] {key}（{path}）',
+                        f'キーの名前と節を確かめる。[{name}] に置けるキーは ' + '・'.join(section_keys),
+                    )
+                )
+    checked: dict[str, int | str] = {}
+    for spec in _CONFIG_KEYS:
+        if spec.key not in keys or spec.key not in file_values.get(spec.section, {}):
+            continue
+        raw = file_values[spec.section][spec.key]
+        value = _check_value(spec, raw)
+        if value is None:
+            errors.append(
+                (
+                    f'設定値が許容範囲の外にある: [{spec.section}] {spec.key} = {raw}（{path}）',
+                    f'次の範囲にする: {spec.range_text}',
+                )
+            )
+        else:
+            checked[spec.key] = value
+    for spec in _CONFIG_KEYS:
+        if spec.key in required and spec.key not in file_values.get(spec.section, {}):
+            errors.append(
+                (
+                    f'必須の設定が無い: [{spec.section}] {spec.key}（{path}）',
+                    f'[{spec.section}] に {spec.key} を書く（{spec.range_text}）',
+                )
+            )
+    if errors:
+        for what, action in errors:
+            log_error(what, action)
+        sys.exit(EXIT_USAGE)
+    values: dict[str, ConfigValue] = {}
+    for spec in _CONFIG_KEYS:
+        if spec.key not in keys:
+            continue
+        if spec.key in checked:
+            values[spec.key] = ConfigValue(checked[spec.key], True)
+        elif spec.default == _DEFAULT_LOG_DIR:
+            values[spec.key] = ConfigValue(os.path.join(str(checked['data_dir']), 'logs'), False)
+        else:
+            values[spec.key] = ConfigValue(spec.default, False)
+    return Config(path, values)
