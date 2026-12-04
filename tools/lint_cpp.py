@@ -166,7 +166,10 @@ def check_file(path):
         if path.endswith('.hpp'):
             lines = text.split('\n')
             trace = next((k for k, s in enumerate(lines) if s.startswith('// trace:')), None)
-            if trace is None or trace + 1 >= len(lines) or lines[trace + 1] != '#pragma once':
+            code_lines = code.split('\n')
+            # コメントの中の #pragma once は strip_code で空白になるので、コードの写しでも比べる
+            if (trace is None or trace + 1 >= len(lines) or lines[trace + 1] != '#pragma once'
+                    or code_lines[trace + 1].strip() != '#pragma once'):
                 line_no = 1 if trace is None else trace + 2
                 found.append((None, 'CPP-PRAGMA', line_no,
                               '先頭の trace のコメントの次の行を `#pragma once` にする（LLD 1.2 のファイル）'))

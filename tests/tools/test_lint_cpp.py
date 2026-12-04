@@ -114,6 +114,11 @@ class CheckFileTest(unittest.TestCase):
                        'src/grid.hpp')
         self.assertEqual(len(self.codes(v, 'CPP-PRAGMA')), 1)
 
+    def test_pragma_in_block_comment(self):
+        v = self.check(['/*', '// trace: LLD-analyze_terrain_grid', '#pragma once',
+                        '*/'], 'src/grid.hpp')
+        self.assertEqual(len(self.codes(v, 'CPP-PRAGMA')), 1)
+
     def test_tests_dir(self):
         v = self.check(['std::cout << 1; std::optional<int> a; int __y;'],
                        'tests/src/test_grid.cpp')
