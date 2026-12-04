@@ -28,16 +28,16 @@
    - 旗を採る基準: (1) 外部のヘッダ（OpenCV・GoogleTest）とマクロの展開から警告が出る旗は採らない。(2) LLD の 6 章が決めた型と式のままの見本から警告が出る旗は採らない（見本を cast で直して通さない）。見本は `tests/tools/data/lint_cpp/ok_src.cpp`（6 章の型と式を写し、OpenCV のヘッダを読む）と `ok_gtest.cpp`（GoogleTest のマクロを使う）で、g++ 16.2.0 で確かめた。
    - 採らなかった旗: `-Wsign-conversion`。LLD 6.4.2 の `values[static_cast<std::int64_t>(py) * width + px]`（`std::vector` の添字を 64 ビットの符号付きで書く形）で「conversion to 'std::vector<float>::size_type' {aka 'long unsigned int'} from 'int64_t' {aka 'long int'} may change the sign of the result」が出る。
    - 旗を CI の GCC でも確かめる: 採った旗ごとに、その旗の警告で落ちる違反を 1 つ持つ見本 `tests/tools/data/lint_cpp/ng_W<名>.cpp` を置く。CI の lint のジョブは、`ok_*.cpp` が通り、`ng_W<名>.cpp` が終了コード 0 以外で出力に `-Werror=<名>` を含むことを確かめる（CI の GCC がその旗を知り、効いていることを見るため）。`-Wformat=2` の見本は、GCC が出す警告の名で `ng_Wformat-nonliteral.cpp` とする。
-   - 規約の検査（`tools/lint_cpp.py`）: LLD 1.2 の C++ の規約のうち、止まり方（`exit` などの呼び出し。6.12 の `src/common.cpp` を除く）、シグナル（`signal`・`sigaction`。`src/common.cpp` を除く）、出力（`std::cout`・`std::cerr`・`std::clog`・`printf`・`puts`）、使う型（`std::optional`・`std::variant`・`std::any`）、名前（`__` を含む名前と、`_` と英大文字で始まる名前。標準・処理系・ABI が決める名前だけを許す）、ヘッダーの `#pragma once` を見る。`tests/src/` には名前だけを当てる。コメント・文字列・文字のリテラル・raw 文字列の中は見ない。
+   - 規約の検査（`tools/lint_cpp.py`）: LLD 1.2 の C++ の規約のうち、止まり方（`exit` などの呼び出し。6.12 の `src/common.cpp` を除く）、シグナル（`signal`・`sigaction`。`src/common.cpp` を除く）、出力（`std::cout`・`std::cerr`・`std::clog`・`printf`・`puts`）、使う型（`std::optional`・`std::variant`・`std::any`）、名前（`__` を含む名前と、`_` と英大文字で始まる名前。標準・処理系・ABI が決める名前だけを許す）、ヘッダーの `#pragma once` を見る。呼び出しは、名前だけのものと、`std::`・`::`（グローバルの名前空間）を付けたものを見る。`tests/src/` には名前だけを当てる。コメント・文字列・文字のリテラル・raw 文字列の中は見ない。
 4. **JavaScript（`lint-js`）**:
    - 対象は `public/index.html` と `tests/public/*.js`。`docs/decisions/research/`・`docs/mockup/` は対象の外。
-   - `public/index.html` は `tools/lint_js.py` がすべての script 要素を取り出し、`src=` の無い要素の中身を tree-sitter-javascript で読む。見るもの: 開始タグの `type="module"`、中身の `import`・`export`・`import(…)`・`import.meta`（HLD の [DEC130](../30_HLD.md#4134-設計判断)「JavaScript はモジュールを使わない ES2020」）、構文の誤り、ES2021 以降の構文と組み込みのうち LLD 1.2 の例に挙がったもの、中身の最初の `// trace:` のコメントと次の `'use strict';`、`var`。`'use strict';` と `var` は、ページの始めの要素（`id="findsummits-start"`。LLD 9.2.1）に当てない。jj1xgo が会話で tree-sitter を選んだ。
+   - `public/index.html` は `tools/lint_js.py` がすべての script 要素を取り出し、`src=` の無い要素の中身を tree-sitter-javascript で読む。見るもの: 開始タグの `type="module"`、中身の `import`・`export`・`import(…)`・`import.meta`（HLD の [DEC130](../30_HLD.md#4134-設計判断)「JavaScript はモジュールを使わない ES2020」）、構文の誤り、ES2021 以降の構文と組み込みのうち LLD 1.2 の例に挙がったもの、中身の最初の `// trace:` のコメントと次の `'use strict';`、`var`。`'use strict';` と `var` は、ページの始めの要素（`id="findsummits-start"`。LLD 9.2.1）に当てず、始めの要素は中身が LLD 9.2.1 の決めた `start_page();` の 1 文だけかを見る。組み込みのメソッドは、呼び出し先を見ずに名前で見る（同じ名前の自前とライブラリのメソッドも止まる。2026-12-04 に jj1xgo が、検査を今のまま開発ガイドに書くと決めた）。jj1xgo が会話で tree-sitter を選んだ。
    - ES2021 以降のものは列挙したものだけを見る。列挙の外は機械では見ず、レビューで見る（LLD 1.2 の正は「ECMAScript 2020 までの構文と標準の組み込みだけを使う」の 1 文で、列挙は例のため）。
    - `tests/public/*.js` は Node.js で動かすテストで、ES2020 の制限を掛けない（LLD 1.2 のテストの枠組み）。`node --check` で構文だけを見る。Node.js が要るのは、このファイルがあるときだけ。
 5. **bash（`lint-sh`）**:
    - 対象は `scripts/`・`tools/` の git 管理のファイルのうち、拡張子が `.sh` か、1 行目の `#!` に `bash` があるもの。`.github/workflows/` の中の bash と、`docs/decisions/research/`・`docs/mockup/` の `.sh` は対象の外。
    - すべての対象に shellcheck（shellcheck-py の wheel）を走らせる。
-   - 規約の検査（`tools/lint_sh.py`）は、LLD が決めた bash のプログラム（`scripts/run_pipeline.sh`・`scripts/build_public_site.sh`）にだけ当てる: 3〜6 行目、足し算の `((i++))`・`let i++`、コマンドの位置の `cd`・`pushd`・`popd`、文字の範囲（配列の添字は除く）。コメント・ヒアドキュメントの本文・引用符の中は見ない（文字の範囲は引用符の中も見る）。
+   - 規約の検査（`tools/lint_sh.py`）は、LLD が決めた bash のプログラム（`scripts/run_pipeline.sh`・`scripts/build_public_site.sh`）にだけ当てる: 1〜6 行目（1・2 行目は LLD 5.1・10.1 の shebang と trace、3〜6 行目は LLD 1.2 の規約）、足し算の `((i++))`・`let i++`、コマンドの位置の `cd`・`pushd`・`popd`、文字の範囲（配列の添字は除く）。コメント・ヒアドキュメントの本文・引用符の中は見ない（文字の範囲は引用符の中も見るので、表示の文字列でも止まる。2026-12-04 に jj1xgo が、検査を今のまま開発ガイドに書くと決めた）。
 6. **規約ごとの機械化の一覧**: LLD 1.2 の規約のどれを機械で見て、どれを見ないか（見ない理由）は、[開発ガイド §3](../03_development.md#3-検証と文書更新)を正本にし、ここには写さない。
 7. **抑止**: `tools/lint_cpp.py`・`tools/lint_js.py`・`tools/lint_sh.py` の検査には抑止のコメントを設けない（誤検知は検査の方を直す）。GCC の警告と shellcheck の指摘を黙らせるときは、`#pragma GCC diagnostic` と `# shellcheck disable=` だけを使い、同じ行か直前の行に理由を書く。
 
@@ -56,6 +56,6 @@
 - CI の lint のジョブに g++・pkg-config・OpenCV と GoogleTest の開発用のパッケージと Node.js 24 を入れる段が増え、所要が延びる。月 1 回の `lint-latest` のジョブも同じ。
 - 手元で `src/` に `.cpp` を足すと、`make lint` に g++ と pkg-config と OpenCV・GoogleTest の開発用のパッケージが要る。`tests/public/*.js` を足すと Node.js が要る（[環境定義](../01_environment.md#開発環境)）。
 - GCC の版を上げて新しい警告が出たときは、ビルドは止まらず、`make lint` が止まる。直すか、旗の扱いをこの ADR に足して見直す。
-- tree-sitter-javascript の版が上がって節の名前が変わると、`tools/lint_js.py` のテストが落ちる。そのときは、新しい版の名前に合わせて直す。
+- tree-sitter-javascript の版が上がって節の名前が変わると、`tools/lint_js.py` のテストが落ちる（月 1 回の `lint-latest` のジョブも、更新した venv で `make test-tools` を動かす。製品のファイルが無い間も、検査器が動くかをこれで見る）。そのときは、新しい版の名前に合わせて直す。
 - Python の版（CI の 3.13 と手元の 3.14）は、別の課題 [#442](https://github.com/jj1xgo/findsummits/issues/442)「開発と CI の Python の版のそろえ方と、最新への追従を決める」で決める。
 - HLD 2.6.5 の表と DEC23、詳細設計書 2.5、開発ガイド §3、環境定義を、本 ADR に合わせて直した。

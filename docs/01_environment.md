@@ -136,7 +136,7 @@ PyPI に届かないとき、pip は警告を出さずに、導入済みの版�
 - geojson-validator は shapely と requests に依存するため、`make lint-latest` でこれらのランタイム依存が上がることがある。
 
 push（devel・main・`release/*`）と PR では、GitHub Actions（`.github/workflows/ci.yml`）が `make -k lint`、GCC の警告の旗の確かめ（[ADR-OPS-016](decisions/ADR-OPS-016-lint-for-cpp-javascript-bash.md) の Decision 3）、`make test-tools`（`lint` のジョブ。g++・pkg-config・OpenCV と GoogleTest の開発用のパッケージと Node.js 24 を入れてから動く）、`make`・`make proto`・`make test`（`build` のジョブ。`make test` には `FINDSUMMITS_REQUIRE_BROWSERS=chrome,firefox` を渡す）を実行する。
-GitHub Actions（`.github/workflows/lint-latest.yml`）が月 1 回と手動実行で `make lint-latest` を実行する（`lint` のジョブと同じものを入れてから動く）。
+GitHub Actions（`.github/workflows/lint-latest.yml`）が月 1 回と手動実行で `make lint-latest` を実行する（`lint` のジョブと同じものを入れてから動き、続けて更新した venv で `make test-tools` を実行する）。
 CI は Python 3.13 の新しい venv で動くため、手元と選ばれる版が異なりうる。schedule は既定ブランチで走る。実行条件は同ファイルを参照。
 
 ## 開発環境
