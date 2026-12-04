@@ -4,8 +4,9 @@
 BUILDDIR = build
 OBJDIR = $(BUILDDIR)/obj
 
-# pkg-config は C++ のビルドに入るターゲットでだけ、初めて使うときに 1 回だけ走らせる（CI の lint には
-# OpenCV も gtest も無い）。VAR = $(eval VAR := …)$(VAR) は、最初の参照で値を決めて単純展開の変数に置き換える
+# pkg-config は C++ のビルドに入るターゲットと、.cpp があるときの make lint-cpp でだけ、初めて使うときに
+# 1 回だけ走らせる（OpenCV と gtest が無い環境でも、.cpp が無ければ make lint が通る）。
+# VAR = $(eval VAR := …)$(VAR) は、最初の参照で値を決めて単純展開の変数に置き換える
 PKG_CONFIG ?= pkg-config
 OPENCV_CFLAGS = $(eval OPENCV_CFLAGS := $(patsubst -I%,-isystem %,$(shell $(PKG_CONFIG) --cflags opencv4)))$(OPENCV_CFLAGS)
 OPENCV_LIBDIRS = $(eval OPENCV_LIBDIRS := $(shell $(PKG_CONFIG) --libs-only-L opencv4))$(OPENCV_LIBDIRS)
@@ -163,8 +164,9 @@ venv-rebuild:
 	rm -rf venv
 	$(MAKE) venv
 
-# 機械的チェックの集約エントリ。ツール追加時はここに依存を足す（例: lint: lint-md lint-c lint-py）
-lint: lint-md lint-py lint-geojson lint-html lint-trace
+# 機械的チェックの集約エントリ。ツール追加時はここに依存を足す。
+# 最初に失敗した依存で止まる（GNU make の既定）。すべての結果を 1 回で見るときは make -k lint（CI はこの形）
+lint: lint-md lint-py lint-geojson lint-html lint-trace lint-cpp lint-js lint-sh
 
 # Markdown lint（チェックのみ・ファイルは書き換えない）。
 # 既定対象: git 管理下の全 .md。
@@ -284,11 +286,13 @@ test-tools: venv
 # requirements.txt は lint ツールの版を固定しないため、実行後に venv を戻す必要はない。
 # make venv は導入済みの版を上げないので、既存 venv の lint ツールはこの target で上げる。
 # 対象は requirements.txt の lint ツールと揃え、ランタイム依存を -r で一括に上げない。
-# geojson-validator は shapely に依存するため、make venv と同じ --only-binary を付ける。
-# 更新後に 4 ツールの版を表示する（PyPI に届かず更新されなかった場合も、表示された版で確かめられるように）。
+# make venv と同じ --only-binary を付ける（geojson-validator は shapely に依存し、shellcheck-py・tree-sitter・
+# tree-sitter-javascript はソースの配布物もあるので、wheel が無ければ入れずに止める。ADR-OPS-016）。
+# 更新後に 7 つの道具の版を表示する（PyPI に届かず更新されなかった場合も、表示された版で確かめられるように）。
 lint-latest: venv
-	venv/bin/python3 -m pip install --upgrade --only-binary numpy,shapely,pillow pymarkdownlnt ruff geojson-validator djlint
-	venv/bin/python3 -m pip list --format=freeze | grep -iE '^(pymarkdownlnt|ruff|geojson[-_]validator|djlint)=='
+	venv/bin/python3 -m pip install --upgrade --only-binary numpy,shapely,pillow,shellcheck-py,tree-sitter,tree-sitter-javascript \
+		pymarkdownlnt ruff geojson-validator djlint shellcheck-py tree-sitter tree-sitter-javascript
+	venv/bin/python3 -m pip list --format=freeze | grep -iE '^(pymarkdownlnt|ruff|geojson[-_]validator|djlint|shellcheck[-_]py|tree[-_]sitter|tree[-_]sitter[-_]javascript)=='
 	@$(MAKE) lint
 
-.PHONY: all clean test FORCE proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest
+.PHONY: all clean test FORCE proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace lint-cpp lint-js lint-sh test-tools lint-latest

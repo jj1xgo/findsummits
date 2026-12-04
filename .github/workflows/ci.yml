@@ -16,8 +16,40 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: Lint (Markdown, Python, GeoJSON, HTML, traceability)
-        run: make lint
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      # make lint の lint-cpp（.cpp があるとき）と lint-js（tests/public/*.js があるとき）が使う（ADR-OPS-016）
+      - name: Install the lint dependencies (g++, pkg-config, OpenCV, GoogleTest)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ pkg-config libopencv-dev libgtest-dev
+      - name: Show the lint tool versions
+        run: |
+          g++ --version | head -1
+          node --version
+      # make -k で、失敗した検査の後の検査も走らせ、1 回ですべての結果を出す（手元の make lint は最初の失敗で止まる）
+      - name: Lint (Markdown, Python, GeoJSON, HTML, traceability, C++, JavaScript, bash)
+        run: make -k lint
+      # 足した GCC の警告の旗を、この GCC でも確かめる（ADR-OPS-016）。ok_*.cpp は通り、ng_W<名>.cpp は
+      # 終了コードが 0 以外で、出力に -Werror=<名> がある（その旗をこの GCC が知り、効いている）
+      - name: Check the GCC warning flags with this GCC
+        run: |
+          d=tests/tools/data/lint_cpp
+          make lint-cpp LINT_CPP_PATHS="$d/ok_src.cpp $d/ok_gtest.cpp"
+          fail=0
+          for f in "$d"/ng_W*.cpp; do
+            name=$(basename "$f" .cpp)
+            want=${name#ng_W}
+            rc=0
+            out=$(make lint-cpp LINT_CPP_PATHS="$f" 2>&1) || rc=$?
+            if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -q -- "-Werror=$want"; then
+              echo "$name: 終了コード $rc で、-Werror=$want で落ちない"
+              printf '%s\n' "$out"
+              fail=1
+            fi
+          done
+          exit "$fail"
       - name: Test lint tools
         run: make test-tools
 
