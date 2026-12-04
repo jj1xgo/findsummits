@@ -57,3 +57,7 @@ COD の進め方そのものは、[ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-un
 - [文書管理ルール](../CLAUDE.md#各ステージの成果物) の COD の成果物の行を、HLD 2.6.4 の製品の区分を指す形に直した。
 - COD の課題の木（ステージ・実装の追跡・カテゴリ 9・単位 26・作業項目）と作業の道具の課題は、この決定の規則に従って立てる（規則の実装はこの ADR の変更で済み、課題を立てるのは規則を当てる作業である）。
 - 用語集の ADR の次の番号を直した。
+
+## 追記（2026-12-04）: 単位ごとの照合
+
+Decision 5 の単位を閉じる条件 3 は、その単位を `tools/lint_trace.py` の `CLOSED_UNITS` に足した版で追跡の照合の指摘が 0 件で、`make lint` が通ることと読む。同じ Decision の「単位ごとに追跡を照合する手段は、まだ無い」は、`make lint-trace UNIT=<モジュール名>` と `CLOSED_UNITS` で満たした（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。

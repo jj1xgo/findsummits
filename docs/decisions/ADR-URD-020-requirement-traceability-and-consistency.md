@@ -48,3 +48,7 @@ Decision 4 の「T3 と T5 は、下位の段がフェーズゲートを通っ�
 ## 追記（2026-11-25）: 製品のコードの T5 の時期
 
 Decision 4 の「T3 と T5 は、下位の段がフェーズゲートを通った後に効かせる」のうち、製品のコードの照合（T2・T5）は、LLD に無いモジュールを名乗ること（T2）と、名乗ったモジュールの「ファイル」の欄にそのファイルが無いこと（T5）を LLD を `CONFIRMED_STAGES` に入れたときから、どのモジュールも名乗らないファイルなどを LLD を `IMPLEMENTED_STAGES` に入れたとき（製品のコードがそろったとき）から効かせるように改めた（[ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md)）。Consequences の「フェーズゲートの判定のたびに `CONFIRMED_STAGES` を書き換える作業が増える」は、LLD ではゲート 4 の判定の変更と、製品のコードをそろえる変更（`IMPLEMENTED_STAGES`）に読み替える。
+
+## 追記（2026-12-04）: 単位ごとの照合
+
+段で効かせる T2・T5 のうち、単位（LLD のモジュール）に割り当てられるものは、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。

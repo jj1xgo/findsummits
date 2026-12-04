@@ -76,3 +76,7 @@ ADR-OPS-011（[#246](https://github.com/jj1xgo/findsummits/issues/246)）で、�
 ## 追記（2026-12-03）: UT の確定を後で認める道
 
 2026-11-25 の追記の「UT の確定は、ゲート 4（LLD → COD）の判定と同じ場で承認者が認め、LLD を足す変更と同じ変更で `CONFIRMED_STAGES` に足す」は、同じ場で認めるときの扱いになった。同じ場で認めずに後で認める道を足し、そのときは確定を認めた変更で UT だけを足す（[ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md) の 2026-12-03 の追記）。
+
+## 追記（2026-12-04）: 単位ごとの照合
+
+UT を `IMPLEMENTED_STAGES` に入れたときから効かせるテストのコードの T5 のうち、UT の自動のケースのテストのコードの欠けは、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した。どのケースも名乗らないテストのファイルは段のまま（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。

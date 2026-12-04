@@ -179,3 +179,7 @@ Decision 8 の「各モジュールの『UT 候補』の小節からケースを
 ## 追記（2026-11-25）: 「ファイル」のパスの実在と製品のコードの照合の時期
 
 Decision 10 の「`CONFIRMED_STAGES` で行う」のうち、LLD の「ファイル」のパスの実在（T2）と、どのモジュールも名乗らない製品のファイル・「ファイル」のパスの対象外と名乗りの欠け（T5）は、LLD を `IMPLEMENTED_STAGES` に入れたときから効かせるように改めた。LLD を `CONFIRMED_STAGES` に入れたときから効くのは、T3 と、製品のコードの名乗りの誤り（LLD に無いモジュールを名乗る T2、名乗ったモジュールの「ファイル」の欄に無い T5）。Consequences の「`'LLD' in confirmed` のときだけ行う」と、ゲート 4 で LLD を入れると 3 つが一緒に効き始めるという記述、「製品のコードの T5 と、本 ADR の「ファイル」のパスの実在の検査は、今までどおり `CONFIRMED_STAGES` の LLD で判定する」という箇条は、これで置き換わる。同じ Consequences の T5 の対象に `public/index.html`・`tests/public/`・`.js`・`.html` が入っていないという箇条は、対象に足した（読み方は、行頭の `//` のコメントと、script 要素の中の同じ形のコメント）。[#246](https://github.com/jj1xgo/findsummits/issues/246) の決定は [ADR-OPS-011](ADR-OPS-011-separate-lld-confirmation-from-code-checks.md)。
+
+## 追記（2026-12-04）: 単位ごとの照合
+
+Decision 10 の「ファイル」のパスの実在の検査（T2。2026-11-25 の追記で LLD を `IMPLEMENTED_STAGES` に入れたときからに改めた）は、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。
