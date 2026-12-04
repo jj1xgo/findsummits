@@ -4,14 +4,17 @@
 BUILDDIR = build
 OBJDIR = $(BUILDDIR)/obj
 
-# pkg-config は C++ のビルドに入るターゲットでだけ走らせる（= の再帰展開。CI の lint には OpenCV が無い）
+# pkg-config は C++ のビルドに入るターゲットでだけ、初めて使うときに 1 回だけ走らせる（CI の lint には
+# OpenCV も gtest も無い）。VAR = $(eval VAR := …)$(VAR) は、最初の参照で値を決めて単純展開の変数に置き換える
 PKG_CONFIG ?= pkg-config
+OPENCV_CFLAGS = $(eval OPENCV_CFLAGS := $(patsubst -I%,-isystem %,$(shell $(PKG_CONFIG) --cflags opencv4)))$(OPENCV_CFLAGS)
+OPENCV_LIBDIRS = $(eval OPENCV_LIBDIRS := $(shell $(PKG_CONFIG) --libs-only-L opencv4))$(OPENCV_LIBDIRS)
+GTEST_CFLAGS = $(eval GTEST_CFLAGS := $(shell $(PKG_CONFIG) --cflags gtest_main))$(GTEST_CFLAGS)
+GTEST_LIBS = $(eval GTEST_LIBS := $(shell $(PKG_CONFIG) --libs gtest_main))$(GTEST_LIBS)
 CXX = g++
 CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -O2 -ffp-contract=off -pthread -MMD -MP \
-	-I src $(patsubst -I%,-isystem %,$(shell $(PKG_CONFIG) --cflags opencv4))
-LDLIBS_CMP4 = -pthread $(shell $(PKG_CONFIG) --libs-only-L opencv4) -lopencv_core -lopencv_imgcodecs
-GTEST_CFLAGS = $(shell $(PKG_CONFIG) --cflags gtest_main)
-GTEST_LIBS = $(shell $(PKG_CONFIG) --libs gtest_main)
+	-I src $(OPENCV_CFLAGS)
+LDLIBS_CMP4 = -pthread $(OPENCV_LIBDIRS) -lopencv_core -lopencv_imgcodecs
 
 CXX_SRCS := $(wildcard src/*.cpp)
 CXX_OBJS = $(CXX_SRCS:src/%.cpp=$(OBJDIR)/%.o)
@@ -67,6 +70,39 @@ $(OBJDIR)/tests/%.o: tests/src/%.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 -include $(wildcard $(OBJDIR)/*.d $(OBJDIR)/tests/*.d)
+
+# テストの入口（HLD 2.6.5 の表の make test、LLD 2.5）。集合は、その時点にあるソースのファイルから決める
+# （build/ のグロブで集めない。古い checkout の試作の実行ファイルを拾わないため）。ビルドやリンクの失敗
+# （後の単位の src/*.cpp が無いためのものを含む）は前提の段で止まり、実行に入らずに失敗で終わる。実行の
+# 失敗は最後まで走らせて名前を並べる。gtest はテストが 1 件も登録されていなければ失敗にする。
+# FINDSUMMITS_REQUIRE_BROWSERS は呼んだ側の環境をそのまま node に渡す（CI は chrome,firefox。LLD 2.6 の 4）。
+# FINDSUMMITS_LARGE_TESTS は設定しない（UT 6.6 の scan-022 は飛ぶ）
+TEST_SRCS := $(sort $(wildcard tests/src/test_*.cpp))
+TEST_BINS = $(TEST_SRCS:tests/src/%.cpp=$(BUILDDIR)/%)
+FLOW_BIN = $(if $(wildcard tests/src/flow_stage.cpp),$(BUILDDIR)/flow_stage)
+LAUNCH_MAIN_BIN = $(if $(wildcard tests/src/stub_stage.cpp),$(BUILDDIR)/test_launch_main)
+# unittest の discover が数える形のうち、直下の通常のファイルだけで段の有無を決める（同じ名前のディレクトリは除く）
+PY_TESTS := $(shell find tests/scripts -maxdepth 1 -type f -name 'test*.py' 2>/dev/null | sort)
+JS_TESTS := $(wildcard tests/public/test_*.js)
+
+test: $(FLOW_BIN) $(TEST_BINS) $(LAUNCH_MAIN_BIN) $(if $(PY_TESTS),venv)
+	@failed=''; \
+	if [ -n '$(strip $(FLOW_BIN) $(TEST_BINS))' ]; then \
+		for t in $(FLOW_BIN) $(TEST_BINS); do \
+			echo "make test: $$t"; \
+			GTEST_FAIL_IF_NO_TEST_LINKED=1 ./$$t || failed="$$failed $$t"; \
+		done; \
+	else echo 'make test: tests/src のテストが無いので飛ばした'; fi; \
+	if [ -n '$(PY_TESTS)' ]; then \
+		echo 'make test: tests/scripts'; \
+		venv/bin/python3 -m unittest discover -s tests/scripts -t . || failed="$$failed tests/scripts"; \
+	else echo 'make test: tests/scripts のテストが無いので飛ばした'; fi; \
+	if [ -n '$(JS_TESTS)' ]; then \
+		echo 'make test: tests/public'; \
+		node --test 'tests/public/test_*.js' || failed="$$failed tests/public"; \
+	else echo 'make test: tests/public のテストが無いので飛ばした'; fi; \
+	if [ -n "$$failed" ]; then echo "make test: 失敗:$$failed"; exit 1; fi; \
+	echo 'make test: すべて通った'
 
 # 試作（C）。成果物は build/proto/、中間のファイルは build/proto/obj/
 PROTO_CC = gcc
@@ -195,4 +231,4 @@ lint-latest: venv
 	venv/bin/python3 -m pip list --format=freeze | grep -iE '^(pymarkdownlnt|ruff|geojson[-_]validator|djlint)=='
 	@$(MAKE) lint
 
-.PHONY: all clean FORCE proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest
+.PHONY: all clean test FORCE proto proto-findsummits proto-test_mesh_analyze proto-test_analyze proto-test_terrain_image venv venv-rebuild lint-md lint-py lint-geojson lint-html lint-trace test-tools lint-latest
