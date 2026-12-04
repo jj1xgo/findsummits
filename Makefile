@@ -12,7 +12,10 @@ OPENCV_LIBDIRS = $(eval OPENCV_LIBDIRS := $(shell $(PKG_CONFIG) --libs-only-L op
 GTEST_CFLAGS = $(eval GTEST_CFLAGS := $(shell $(PKG_CONFIG) --cflags gtest_main))$(GTEST_CFLAGS)
 GTEST_LIBS = $(eval GTEST_LIBS := $(shell $(PKG_CONFIG) --libs gtest_main))$(GTEST_LIBS)
 CXX = g++
-CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -O2 -ffp-contract=off -pthread -MMD -MP \
+# 警告の旗（HLD 2.6.5 の DEC23。採った旗と採らなかった旗は ADR-OPS-016）。make lint-cpp はこれに -Werror を掛ける
+CXX_WARNINGS = -Wall -Wextra -pedantic -Wshadow -Wconversion -Wold-style-cast -Wuseless-cast -Wnull-dereference \
+	-Wduplicated-cond -Wduplicated-branches -Wlogical-op -Wformat=2 -Wdouble-promotion -Wcast-qual -Woverloaded-virtual
+CXXFLAGS = -std=c++20 $(CXX_WARNINGS) -O2 -ffp-contract=off -pthread -MMD -MP \
 	-I src $(OPENCV_CFLAGS)
 LDLIBS_CMP4 = -pthread $(OPENCV_LIBDIRS) -lopencv_core -lopencv_imgcodecs
 
@@ -211,6 +214,24 @@ lint-html: venv
 	@if [ -n "$(LINT_HTML_PATHS)" ]; then targets="$(LINT_HTML_PATHS)"; \
 	else targets=$$(git ls-files '*.html'); fi; \
 	venv/bin/python3 -m djlint $$targets --lint --profile html
+
+# C++ の検査（チェックのみ・ファイルは書き換えない。ADR-OPS-016）。
+# 既定対象: git 管理下の src/・tests/src/ の .cpp・.hpp。LINT_CPP_PATHS を指定した場合はそのパスを対象にする（override）。
+# .cpp ごとに、ビルドと同じ CXXFLAGS（依存の .d を書く -MMD -MP を除く）と gtest の旗に -Werror を掛けて
+# -c -o /dev/null でコンパイルし（-fsyntax-only は最適化の段を通らず -Wnull-dereference などが出ないため）、
+# 続けて LLD 1.2 の C++ の規約の検査（tools/lint_cpp.py）をすべての対象に走らせる。全部を見てから失敗をまとめる。
+# .cpp が無ければ CXXFLAGS を展開しないので、pkg-config も g++ も要らない。試作の C（src/*.c）は対象の外。
+# 抑止は GCC の #pragma GCC diagnostic だけで、同じ行か直前の行に理由を書く（docs/03_development.md §3）。
+LINT_CPP_PATHS ?=
+LINT_CPP_FILES = $(or $(LINT_CPP_PATHS),$(shell git ls-files 'src/*.cpp' 'src/*.hpp' 'tests/src/*.cpp' 'tests/src/*.hpp'))
+lint-cpp: venv
+	@$(if $(LINT_CPP_FILES),,echo "make lint: lint-cpp の対象が無いので飛ばした"; exit 0;) \
+	s1=0; \
+	$(if $(filter %.cpp,$(LINT_CPP_FILES)),for f in $(filter %.cpp,$(LINT_CPP_FILES)); do \
+	  $(CXX) $(filter-out -MMD -MP,$(CXXFLAGS)) $(GTEST_CFLAGS) -Werror -c "$$f" -o /dev/null || s1=1; \
+	done;) \
+	venv/bin/python3 tools/lint_cpp.py $(LINT_CPP_FILES); s2=$$?; \
+	exit $$([ $$s1 -ge $$s2 ] && echo $$s1 || echo $$s2)
 
 # 要求の追跡と整合の検査（docs/03_development.md「6. 要求の追跡と整合」）。
 # 文書をまたいで照合するため、LINT_*_PATHS に関係なく常にリポジトリ全体（git ls-files）を見る。
