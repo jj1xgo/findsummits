@@ -1816,7 +1816,7 @@ class MakeLintTraceTest(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_shell_characters_do_not_hide_the_failure(self):
-        for unit in ('nope|true', 'nope;true', 'nope&&true', "nope'|true", 'nope$(true)', 'nope`true`'):
+        for unit in ('nope|true', 'nope;true', 'nope&&true', "nope'|true", 'nope$(true)', 'nope`true`', '$(true)'):
             with self.subTest(unit=unit):
                 r = self.run_make(unit)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)

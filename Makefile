@@ -244,9 +244,10 @@ lint-cpp: venv
 # UNIT=<モジュール名> で、その単位（LLD のモジュール）に T2・T5 を段より先に掛ける（LLD- は付けても付けなくてもよい。
 # 空白で区切って複数を指定できる。例: make lint-trace UNIT="common LLD-index_calc"）。指定しても全体の検査と
 # tools/lint_trace.py の CLOSED_UNITS の単位の検査は走る（docs/03_development.md 6.2、ADR-OPS-017）。
-# UNIT の各語は ' で囲んで渡し、シェルに解釈させない（| や ; で lint_trace.py の失敗が隠れないように）。
+# UNIT は $(value) で make の展開をせずに読み、各語を ' で囲んで渡してシェルにも解釈させない
+# （| や ; や $(…) で lint_trace.py の失敗が隠れたり、単位が黙って消えたりしないように）。
 lint-trace: venv
-	venv/bin/python3 tools/lint_trace.py $(foreach u,$(UNIT),'--unit=$(subst ','\'',$(u))')
+	venv/bin/python3 tools/lint_trace.py $(foreach u,$(value UNIT),'--unit=$(subst ','\'',$(u))')
 
 # JavaScript の検査（チェックのみ・ファイルは書き換えない。ADR-OPS-016）。
 # 既定対象: git 管理下の public/index.html と tests/public/*.js。LINT_JS_PATHS を指定した場合はそのパスを対象にする（override）。
