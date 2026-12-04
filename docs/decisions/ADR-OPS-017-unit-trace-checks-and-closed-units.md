@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 |---|---|
-| 状態 | 採用・未実装 |
+| 状態 | 採用・実装済み |
 | 決定日 | 2026-12-04 |
 
 ---
@@ -46,4 +46,6 @@
 - [開発ガイド 6.2](../03_development.md#62-検査) の表の T1・T2・T5 の行と表の下の箇条に、単位の集合と入口を書いた。[7.4](../03_development.md#74-製造codの進め方) の単位を閉じる条件 3 を「その単位を `CLOSED_UNITS` に足した版で指摘が 0 件で、`make lint` が通る」と読める形にし、閉じるときの手順を足した。[§4](../03_development.md#4-フェーズゲート) の再審査の No-Go の段落に 6 を足した。
 - ADR-OPS-005・ADR-OPS-011・ADR-OPS-015・ADR-URD-020・ADR-LLD-001 に、この ADR を指す追記を足した。
 - 7.4 の条件 3 の書き換えと §4 への追加は、ゲート 4 の判定（条件付きGo とその条件）に影響しないと、jj1xgo が 2026-12-04 に判断した（求める中身〈その単位の T2・T5 が 0 件〉は変わらず、条件 (t) が作るよう求めた手段を書くだけで、No-Go のときの扱いは判定の結論に触れないため）。
-- 実装（`tools/lint_trace.py`・`Makefile`・`tests/tools/test_lint_trace.py`）は、この ADR の後の変更で行う。
+- 実装は commit 3e4e11f（`tools/lint_trace.py` の `CLOSED_UNITS`・`parse_units`・`check_units` と `check_lld`・`check_code`・`run_checks` の単位の集合、`Makefile` の `lint-trace` の `UNIT`、`tests/tools/test_lint_trace.py` の `UnitTest` 20 件。`make test-tools` は 472 件で成功）。
+- 実物での確かめ（2026-12-04、devel e45e3d0 の上）: `make lint-trace` と `make lint-trace UNIT=` は指摘なし。`make lint-trace UNIT=common` は `LLD-common` の「ファイル」が git に無い T2 が 1 件と、`UT-common-NNN` のテストのコードが無い T5 が 46 件で止まる（製造で消える）。`UNIT=nope` は T1（LLD に無い単位）で止まる。`CLOSED_UNITS` を一時的に `('LLD-common',)` にすると、`UNIT` を指定しない `make lint-trace` でも同じ 47 件が出て、`UNIT=fetch_tiles` を足すと `LLD-fetch_tiles` の 51 件が加わる。
+- LLD の 26 のモジュールをすべて単位に入れた T2・T5（903 件）は、LLD と UT を `IMPLEMENTED_STAGES` に入れたときの T2・T5（920 件）から段のままの 2 種（17 件）を除いたものと一致し、単位の側に重複は無い。
