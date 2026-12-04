@@ -3,11 +3,11 @@
 期待値は LLD 2.1〜2.4 と UT 2.1 から導いた値で、common の定数や出力から写していない。
 """
 
-# trace: UT-common-025, UT-common-026, UT-common-027, UT-common-028, UT-common-029, UT-common-042
-
 import importlib
+import io
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,6 +100,33 @@ class ConstantsConvertTest(CommonCase):
             'unmatched_summit_threshold',
         )
         self.assertEqual(common.CONFIG_KEY_NAMES, expected)
+
+
+class LogBeforeStartTest(CommonCase):
+    """start_log の前のログの関数（UT-common-015）。start_log は呼ばず、_state も書き換えない。"""
+
+    def capture(self, fn, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            fn(*args)
+        return out.getvalue(), err.getvalue()
+
+    def test_ut_common_015(self):  # trace: UT-common-015
+        cases = (
+            # (a) 改行なし
+            ('info', ('m',), 'm\n', ''),
+            ('warning', ('w', 'a'), '', 'WARNING: w\n対処: a\n'),
+            ('error', ('w', 'a'), '', 'ERROR: w\n対処: a\n'),
+            # (b) 改行を含む（接頭辞は what と action の最初の行にだけ付く）
+            ('info', ('m1\nm2',), 'm1\nm2\n', ''),
+            ('warning', ('w1\nw2', 'a1\na2'), '', 'WARNING: w1\nw2\n対処: a1\na2\n'),
+            ('error', ('w1\nw2', 'a1\na2'), '', 'ERROR: w1\nw2\n対処: a1\na2\n'),
+        )
+        for name, args, want_out, want_err in cases:
+            with self.subTest(fn=name, args=args):
+                out, err = self.capture(getattr(common, f'log_{name}'), *args)
+                self.assertEqual(out, want_out)
+                self.assertEqual(err, want_err)
 
 
 if __name__ == '__main__':

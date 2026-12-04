@@ -5,10 +5,11 @@
 import math
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NamedTuple
+from typing import NamedTuple, TextIO
 
 # 終了コード（HLD 2.5.1）
 EXIT_OK = 0
@@ -138,3 +139,45 @@ def latlon_to_tile(lat: float, lon: float, z: int) -> tuple[int, int]:
     r = (lat * math.pi) / 180
     y = math.floor(((1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2) * n)
     return x, y
+
+
+@dataclass
+class _State:
+    """モジュールの状態（LLD 2.1.2）。_state という 1 つのインスタンスで持つ。"""
+
+    file: TextIO | None = None  # ログファイル
+    path: str | None = None  # ログファイルの絶対パス
+    program: str = ''
+    start: StartTime | None = None
+    broken: bool = False  # ログファイルに書けなくなった
+    exit_code: int | None = None  # 記録した終了コード
+    signum: int | None = None  # 受けたシグナル（_on_signal の 1 回目で入れる）
+    lock_fd: int | None = None  # ロックファイルの記述子（閉じないために持つ）
+
+
+_state = _State()
+
+
+def _emit(lines: list[str], stream: TextIO, ignore_screen_errors: bool = False) -> None:
+    """渡された全行を、改行で分けてから画面（stream）へ時刻なしで出して flush する。
+
+    ログファイルへの書き込みは、ログを始めた後（start_log）の道で足す。
+    """
+    split = [part for line in lines for part in line.split('\n')]
+    stream.write(''.join(f'{line}\n' for line in split))
+    stream.flush()
+
+
+def log_info(message: str) -> None:
+    """message を標準出力に出す（改行があれば、分けたそれぞれが 1 行）。"""
+    _emit([message], sys.stdout)
+
+
+def log_warning(what: str, action: str) -> None:
+    """`WARNING: {what}` と `対処: {action}` を標準エラー出力に出す。"""
+    _emit([f'WARNING: {what}', f'対処: {action}'], sys.stderr)
+
+
+def log_error(what: str, action: str) -> None:
+    """`ERROR: {what}` と `対処: {action}` を標準エラー出力に出す。"""
+    _emit([f'ERROR: {what}', f'対処: {action}'], sys.stderr)
