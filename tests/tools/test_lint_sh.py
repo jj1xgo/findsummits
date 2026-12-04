@@ -1,4 +1,6 @@
 """tools/lint_sh.py のテスト（標準ライブラリの unittest）"""
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -109,9 +111,15 @@ class MainTest(unittest.TestCase):
             Path('a.py').write_text('x = 1\n', encoding='utf-8')
             Path('scripts/run_pipeline.sh').write_text(
                 '\n'.join(HEADER + ['cd x']) + '\n', encoding='utf-8')
-            self.assertEqual(ls.main(['--list', 'a.sh', 'a.py']), 0)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(ls.main(['--list', 'a.sh', 'a.py']), 0)
+            self.assertEqual(out.getvalue(), 'a.sh\n')
             self.assertEqual(ls.main(['a.sh']), 0)
-            self.assertEqual(ls.main(['scripts/run_pipeline.sh']), 1)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(ls.main(['scripts/run_pipeline.sh']), 1)
+            self.assertIn('scripts/run_pipeline.sh:7: SH-CD: ', out.getvalue())
 
 
 if __name__ == '__main__':
