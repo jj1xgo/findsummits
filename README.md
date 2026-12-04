@@ -34,6 +34,9 @@ make
 
 # 試作のビルド（build/proto/）
 make proto
+
+# テストのビルドと実行
+make test
 ```
 
 ## 使い方

@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-09-15 |
-| 最終更新日 | 2026-12-03 |
+| 最終更新日 | 2026-12-04 |
 | ステータス | 確定 |
 
 ## 目次
@@ -34,6 +34,7 @@ Python のセットアップと実行方法は [01_environment.md「Python 環�
 make venv                                  # 初回・requirements.txt 変更時
 make                                       # build/analyze_terrain（src/*.cpp が無い間は何もせず、main が入るまではオブジェクトだけを作る）
 make proto                                 # 試作を build/proto/ に作る
+make test                                  # テストをビルドして実行（HLD 2.6.5）
 ./build/proto/test_mesh_analyze 4929        # 試作のテスト。キャッシュ等の前提を整えて実行
 ./build/proto/test_mesh_analyze 4929 --save-image  # 標高地形図 PNG も出力
 make clean                                 # build/ を削除
