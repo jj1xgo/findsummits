@@ -4268,7 +4268,9 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
   - `_STYLES: dict[str, tuple[tuple[str, object], ...]]`: `feature_type` から、[HLD 4.16.2](30_HLD.md#4162-処理の流れ)の表のスタイルの属性の (名前, 値) の組を表の順に並べたもの。値は、色と `CircleMarker` は `str`、数は `cmp5_common.JsonNumber`（表の字句どおり `JsonNumber('2')`・`JsonNumber('1')`・`JsonNumber('5')`・`JsonNumber('6')`）。キーは `peak_col_link`・`key_col`・`peak` の 3 つだけ（ゾーンのスタイルは per-mesh GeoJSON の `properties` のまま写すので持たない）。
   - `_UNRESOLVED_FILL = '#7b1fa2'`（HLD の [DEC77](30_HLD.md#4184-設計判断)「コル未確定のピークの点は色を変える」。`peak` の `_fillColor` だけを置き換える）。
   - 種類の並び `_ZONE_KINDS = (cmp5_common.ACTIVATION_ZONE, cmp5_common.DELETE_ZONE)`（欠けのメッセージと要約の種類の順。HLD 4.18.2 の 4 の「アクティベーションゾーンと delete判定ゾーン」の順）。
-- 内部の状態（モジュールの最上位）: `_config_opt: str = ''`（`main` の 5 が入れる、[7.3.4](#734-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)と同じ）。
+- 内部の状態（モジュールの最上位）:
+  - `_config_opt: str = ''`（`main` の 5 が入れる、[7.3.4](#734-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)と同じ）。
+  - `_replacing: bool = False`（`write_merged_peak_geojson` が `os.replace` を呼ぶ直前に真にし、置き換えの `OSError` では一時ファイルを消す前に偽に戻す。`main` の `finally` が ZL2 の `{state}` を分ける。理由は [7.2.2](#722-型とデータ)の `_replacing` と同じ）。`main` を通らない同じプロセスの UT は、ケースの前に `False` に戻す。
 - `@dataclass(frozen=True) class _Args`（内部）: `config: str`（`--config` の値のまま）、`mesh_codes: set[str] | None`（`--mesh` を `common.read_mesh_arg` で読んだ集合。無ければ `None`）。
 - `@dataclass(frozen=True) class ZoneFile`: `path: str`（`csv_dir` と名前を `os.path.join` でつないだもの）、`analysis_id: str`（ファイル名から `.geojson` を除いたもの）。
 - `@dataclass(frozen=True) class ZoneChoice`: `zone: cmp5_common.ZoneFeature`、`analysis_id: str`（そのゾーンを読んだファイルの解析識別子）。フィールドはこの順に並べる。
@@ -4307,7 +4309,7 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
       5. `features = build_peak_features(table, candidates)`。
    4. `table` が空なら `features = []`（per-mesh ピーク候補 GeoJSON を読まない。HLD 4.18.2 の 2「`merged_peak.csv` を読む」。対象のファイルが 1 つ以上あることは 1 で確かめてあるので、ファイルが 1 つも無ければ、0 行でも 1 で止まる）。
    5. `counts` は、`features` の `properties` の `feature_type` ごとの数。`write_merged_peak_geojson(features, os.path.join(data_dir, 'results', 'merged_peak.geojson'))`。`completed = True`。
-7. `finally` で結果の要約を `common.log_info` で出す（`completed` が真なら ZL1、偽なら ZL2）。
+7. `finally` で結果の要約を `common.log_info` で出す（`completed` が真なら ZL1、偽なら ZL2。ZL2 の `{state}` は [7.3.4](#734-メッセージ文面)）。
 8. `sys.exit(code)`。
 
 `start_log` の前に止まる誤り（`_parse_args`・`load_config`）は、標準エラー出力だけに出て、ログファイルと `log_dir` を作らない（[HLD 3.5.3](30_HLD.md#353-関数)の「ここまでの誤りは、ログファイルを作らずに終了コード 2」）。
@@ -4376,7 +4378,7 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
 
 1. 中身（全部の行の文字列を、一時ファイルを開く前に組み立て終える。`_encode` の `TypeError` で止まるときに、一時ファイルも前の `merged_peak.geojson` も触らないため。[HLD 4.18.1](30_HLD.md#4181-目的と範囲)の対象外の行の「JSON の数と空白の書き方」。行の形は 6.8.3 の `write_zone_geojson` の「GeoJSON の書き方」と同じ）: 1 行目 `{"type":"FeatureCollection","features":[`、続けて Feature を 1 行に 1 つ（最後のほかは行末に `,`）、最後の行 `]}`。どの行も LF で終える。Feature が 0 なら 1 行目と最後の行の 2 行だけ。BOM・CR・`crs` を書かない。各 Feature は内部の関数 `_encode` で 1 行の文字列にする。
 2. `_encode(value: object) -> str`（内部）: `dict` は `{` と、キーの順に `json.dumps(key)`・`:`・値の `_encode` を `,` でつないだものと `}`。`list` は `[`・要素の `_encode` を `,` でつないだもの・`]`。`cmp5_common.JsonNumber` は `text` をそのまま（HLD の [DEC76](30_HLD.md#4184-設計判断)「ピークは Z15 の画素で突き合わせ、ゾーンは写す」。`1E5`・`35.10`・`-0` も読んだ字句のまま）。`str` は `json.dumps(value)`（既定の `ensure_ascii=True` で、ASCII の外の字は `\uXXXX`〈16 進は小文字〉になり、出力はいつも ASCII だけになる）。`True`・`False`・`None` は `true`・`false`・`null`（`bool` は `int` より先に見る）。ほかの型（`int`・`float` を含む）は `TypeError`（プログラムの誤り。数はどれも `JsonNumber` で持つ）。空白を書かない。
-3. [2.3](#23-ファイルの名前と書き方)の一時ファイルの決まりで `out_path + '.tmp'` に書いて（テキスト。`open(tmp, 'w', encoding='utf-8', newline='\n')`、`flush`、`os.fsync`、閉じる）、`os.replace(tmp, out_path)` で置き換える。書く段の `OSError` は 2.3 のとおり一時ファイルを消してから ZO1、置き換えの `OSError` も一時ファイルを `os.remove` で消して（消せないときは無視）から ZO1 で止まる。ZO1 の `{path}` はどの段でも `out_path` のまま、`{dir}` は `os.path.dirname(out_path)`（どちらも正規化しない）。ディレクトリ（`results/`）は作らない。止まったときは前の `merged_peak.geojson` を消さない（CMP3 が統合の前に消している。[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）。
+3. [2.3](#23-ファイルの名前と書き方)の一時ファイルの決まりで `out_path + '.tmp'` に書いて（テキスト。`open(tmp, 'w', encoding='utf-8', newline='\n')`、`flush`、`os.fsync`、閉じる）、`os.replace(tmp, out_path)` で置き換える。`os.replace` を呼ぶ直前に `_replacing = True` にする（書く段の途中で止まったときは印が立っておらず、ZL2 は「書き換えていない」と言い切れる）。書く段の `OSError` は 2.3 のとおり一時ファイルを消してから ZO1、置き換えの `OSError` は、最初に `_replacing = False` に戻してから（`os.replace` が `OSError` を上げたときは置き換わっていない）、一時ファイルを `os.remove` で消して（消せないときは無視）から ZO1 で止まる。ZO1 の `{path}` はどの段でも `out_path` のまま、`{dir}` は `os.path.dirname(out_path)`（どちらも正規化しない）。ディレクトリ（`results/`）は作らない。止まったときは前の `merged_peak.geojson` を消さない（CMP3 が統合の前に消している。[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）。
 
 #### 7.3.4 メッセージ文面
 
@@ -4405,14 +4407,15 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
 | 記号 | 行 | 文面 |
 |---|---|---|
 | ZL1 | 結果の要約 | `結果の要約: 読んだ per-mesh ピーク候補 GeoJSON {files_read} 件、ピーク {peaks}、area_complete=false のゾーンしか無かったピーク activation_zone {az_false}・delete_zone {dz_false}、merged_peak.geojson に書いたフィーチャ delete_zone {n_delete}・activation_zone {n_activation}・peak_col_link {n_link}・key_col {n_col}・peak {n_peak}` |
-| ZL2 | 結果の要約（途中で止まった） | `結果の要約: 途中で止まった（読んだ per-mesh ピーク候補 GeoJSON {files_read} 件、ピーク {peaks}）。merged_peak.geojson は書き換えていない` |
+| ZL2 | 結果の要約（途中で止まった） | `結果の要約: 途中で止まった（読んだ per-mesh ピーク候補 GeoJSON {files_read} 件、ピーク {peaks}）。{state}` |
 
 - ZL1 の `area_complete=false のゾーンしか無かったピーク` は、採ったゾーンの `area_complete` が偽の数（`true` の候補があれば `true` を採るので、同じ数になる）。
 - ZL2 の数は、止まった時点までのもの（HLD 5.7.2 の 7「結果の要約」の「そこまでに終えた分の件数」）。`{peaks}` は `index_peaks_by_pixel` を終える前に止まれば 0。
+- ZL2 の `{state}`（[7.2.4](#724-メッセージ文面)の ML3 と同じ形。置き換えに入ったかで書き分ける）: `_replacing` が偽なら `merged_peak.geojson は書き換えていない`、真なら `merged_peak.geojson の置き換えに入った後に止まった（書き換えたかは分からない）`。採らなかった案は 7.2.4 の ML3 と同じ。
 
 #### 7.3.5 UT 候補
 
-ケースは単体テスト仕様書の [7.3](50_UT.md#73-merge_zones)（`UT-merge_zones-001`〜`UT-merge_zones-015`）にある。
+ケースは単体テスト仕様書の [7.3](50_UT.md#73-merge_zones)（`UT-merge_zones-001`〜`UT-merge_zones-016`）にある。
 
 ### 7.4 `check_cols`
 
