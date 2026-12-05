@@ -61,6 +61,7 @@ build/
 
 # 環境設定（個人のパス等を含むため）
 params/config.ini
+params/product_config.ini
 .claude-container
 # c3c の設定ディレクトリはメンテナ個人の環境のため追跡しない（手元では symlink の場合がある）。
 /.c3c

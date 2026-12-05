@@ -68,7 +68,7 @@ venv/bin/python3 scripts/merge.py ...
 
 ## データディレクトリ設定
 
-試作は `params/proto_config.ini.example` を複製して `params/config.ini` を作り、`DATA_DIR` を記入する。製品の設定の書き方は、製品のコマンドを作るときに書き足す。製品のコマンドは、データ置き場への同時起動の排他に `flock` のロックを使うので、データ置き場はローカルのファイルシステムに置く（`flock` はネットワークのファイルシステムでは確実に働かないため。今の試作はロックを掛けない）。
+試作は `params/proto_config.ini.example` を複製して `params/config.ini` を作り、`DATA_DIR` を記入する。製品のコマンド（今は `scripts/preprocess_boundaries.py`）の設定は、`params/config.ini.example` を `params/product_config.ini` に複製して、`data_dir` と `user_agent_email` を書く。試作を除くまで（取りまとめまで）は、試作が `params/config.ini` を読むので、製品のコマンドには `--config params/product_config.ini` を付ける。取りまとめで試作を除くときに、`params/config.ini` へ移す。製品のコマンドは、データ置き場への同時起動の排他に `flock` のロックを使うので、データ置き場はローカルのファイルシステムに置く（`flock` はネットワークのファイルシステムでは確実に働かないため。今の試作はロックを掛けない）。
 
 ## データソース・出典
 
