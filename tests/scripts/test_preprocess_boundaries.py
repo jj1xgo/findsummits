@@ -10,6 +10,8 @@ import importlib
 import io
 import json
 import os
+import re
+import select
 import shutil
 import signal
 import subprocess
@@ -1387,6 +1389,412 @@ class OutputTest(BoundariesCase):
             self.assertFalse(os.path.exists(self.version))
             self.assertFalse(os.path.exists(self.record))
             self.outputs_are_new(b)
+
+
+
+HELP_TEXT = (
+    "使い方: venv/bin/python3 scripts/preprocess_boundaries.py [--config <パス>] [--rebuild]\n"
+    "       venv/bin/python3 scripts/preprocess_boundaries.py --help\n"
+    "\n"
+    "N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除外タイルリスト、"
+    "北方領土除外メッシュリストを作る。出力と版の記録がそろっていれば作り直さない。\n"
+    "\n"
+    "  --config <パス>  設定ファイル（省くとソースツリーの params/config.ini）\n"
+    "  --rebuild        出力と版の記録がそろっていても作り直す\n"
+    "  --help           この使い方を出して終わる\n"
+)
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} ")
+L3_ZERO = re.compile(
+    r"^終了: 終了コード 0、終了時刻 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}、所要時間 \d+\.\d{3} 秒$"
+)
+L3_TERM = re.compile(
+    r"^終了: 終了コード 143（SIGTERM を受けて止まった）、終了時刻 "
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}、所要時間 \d+\.\d{3} 秒$"
+)
+BL5_NONE = "結果の要約: 途中で止まった。終えた分: なし"
+
+
+class MainTest(BoundariesCase):
+    """main のケース（子のプロセス）。"""
+
+    def make_tree(self):
+        """UT 3.1 の「子のプロセス」の準備。(<tmp>, <tmp>/src/scripts/preprocess_boundaries.py) を返す。"""
+        tmp = self.tmp
+        scripts = os.path.join(tmp, "src", "scripts")
+        os.makedirs(scripts)
+        for name in ("preprocess_boundaries.py", "common.py"):
+            shutil.copy(ROOT / "scripts" / name, scripts)
+        os.makedirs(os.path.join(tmp, "src", "params"))
+        with open(os.path.join(tmp, "src", "params", "mesh_list_japan.txt"), "w", encoding="utf-8") as f:
+            f.write("3720\n6747\n6848\n")
+        with open(os.path.join(tmp, "c.ini"), "w", encoding="utf-8") as f:
+            f.write(f"[paths]\ndata_dir = {tmp}/data\nlog_dir = {tmp}/logs\n")
+        self.zip_path = self.write_zip(os.path.join(tmp, "data"), small_n03())
+        os.mkdir(os.path.join(tmp, "work"))
+        return tmp, os.path.join(scripts, "preprocess_boundaries.py")
+
+    def reset_tmp(self):
+        """<tmp> の下を、作業用の <tmp>/t だけ残して空にする（入力ごとに作り直す）。"""
+        for entry in os.listdir(self.tmp):
+            if entry != "t":
+                path = os.path.join(self.tmp, entry)
+                if os.path.isdir(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+
+    def spawn(self, argv):
+        """子のプロセスを cwd=<tmp>/work、TMPDIR=<tmp>/t で起こす。(Popen, 期限) を返す。"""
+        deadline = time.monotonic() + CHILD_LIMIT
+        proc = subprocess.Popen(
+            argv,
+            cwd=os.path.join(self.tmp, "work"),
+            env={**os.environ, "TMPDIR": os.path.join(self.tmp, "t")},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            process_group=0,
+        )
+        self.addCleanup(self._reap, proc)
+        return proc, deadline
+
+    def run_script(self, args=("--config", "../c.ini")):
+        script = os.path.join(self.tmp, "src", "scripts", "preprocess_boundaries.py")
+        return self.collect_child(*self.spawn([sys.executable, script, *args]))
+
+    def run_program(self, program):
+        return self.collect_child(*self.spawn([sys.executable, "-c", program]))
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def boundaries(self, name=""):
+        return os.path.join(self.tmp, "data", "boundaries", name)
+
+    def log_names(self, log_dir=None):
+        log_dir = log_dir or os.path.join(self.tmp, "logs")
+        return set(os.listdir(log_dir)) if os.path.isdir(log_dir) else set()
+
+    def new_log_lines(self, before):
+        log_dir = os.path.join(self.tmp, "logs")
+        new = self.log_names(log_dir) - before
+        self.assertEqual(len(new), 1, new)
+        with open(os.path.join(log_dir, new.pop()), encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        self.assertEqual(lines[-1], "")
+        stripped = []
+        for line in lines[:-1]:
+            self.assertRegex(line, STAMP)
+            stripped.append(STAMP.sub("", line, count=1))
+        return stripped
+
+    def head_lines(self, args="--config ../c.ini"):
+        """L1・L2 の 4 行。"""
+        return [
+            f"開始: preprocess_boundaries {args}",
+            f"設定ファイル: {self.tmp}/c.ini",
+            f"設定: [paths] data_dir = {self.tmp}/data（ファイル）",
+            f"設定: [paths] log_dir = {self.tmp}/logs（ファイル）",
+        ]
+
+    def zip_bl1(self, zip_path):
+        date = os.path.basename(zip_path)[4:12]
+        return f"N03 行政区域 ZIP: {zip_path}（版 {date}、{os.path.getsize(zip_path)} バイト）"
+
+    def tile_lines(self):
+        text = self.read(self.boundaries("nt_excluded_tiles.txt")).decode("utf-8")
+        return text.split("\n")[:-1]
+
+    def build_first(self):
+        """027 と同じ起動（取得完了の記録を置いて、初めて作る）。終了コード 0 を確かめる。"""
+        self.make_tree()
+        self.put_record()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+
+    def put_record(self):
+        record = os.path.join(self.tmp, "data", "tiles", "fetch_complete.txt")
+        os.makedirs(os.path.dirname(record), exist_ok=True)
+        with open(record, "wb") as f:
+            f.write(b"6848\n")
+        return record
+
+    def outputs_state(self):
+        state = {}
+        for name in (*OUTPUT_NAMES, "n03_version.txt"):
+            path = self.boundaries(name)
+            state[name] = (self.read(path), os.stat(path).st_mtime_ns)
+        return state
+
+    def test_ut_preprocess_boundaries_003(self):  # trace: UT-preprocess_boundaries-003
+        self.make_tree()
+        for label, args in (("a", ["--rebuild", "--help", "--foo"]), ("c", ["--config", "", "--help"])):
+            with self.subTest(label):
+                r = self.run_script(args)
+                self.assertEqual((r.returncode, r.stdout.decode(), r.stderr), (0, HELP_TEXT, b""))
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "findsummits.lock")))
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "logs")))
+        with self.subTest("b"):
+            r = self.run_script(["--foo", "--help"])
+            expected = err(
+                "preprocess_boundaries の知らない引数: --foo",
+                f"使える引数は --config・--rebuild・--help（{HELP_CMD} で使い方を出す）",
+            )
+            self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (2, b"", expected))
+
+    def test_ut_preprocess_boundaries_011(self):  # trace: UT-preprocess_boundaries-011
+        self.make_tree()
+        program = (
+            "import json, os, signal, sys\n"
+            f"sys.path.insert(0, {os.path.join(self.tmp, 'src', 'scripts')!r})\n"
+            "import preprocess_boundaries\n"
+            "orig = json.load\n"
+            "def fake(*a, **k):\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return orig(*a, **k)\n"
+            "json.load = fake\n"
+            f"sys.argv = ['preprocess_boundaries.py', '--config', {os.path.join(self.tmp, 'c.ini')!r}]\n"
+            "preprocess_boundaries.main()\n"
+        )
+        before = self.log_names()
+        r = self.run_program(program)
+        self.assertEqual(r.returncode, 143, r.stderr.decode())
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
+        self.assertFalse(os.path.exists(self.boundaries()))
+        lines = self.new_log_lines(before)
+        self.assertEqual(lines[-2], BL5_NONE)
+        self.assertRegex(lines[-1], L3_TERM)
+
+    def test_ut_preprocess_boundaries_027(self):  # trace: UT-preprocess_boundaries-027
+        self.make_tree()
+        record = self.put_record()
+        before = self.log_names()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        for name in OUTPUT_NAMES:
+            self.assertTrue(os.path.isfile(self.boundaries(name)), name)
+        self.assertEqual(self.read(self.boundaries("n03_version.txt")), b"20250101\n")
+        regions = json.loads(self.read(self.boundaries("regions.geojson")))
+        municipalities = json.loads(self.read(self.boundaries("municipalities.geojson")))
+        self.assertEqual((len(regions["features"]), len(municipalities["features"])), (60, 66))
+        self.assertEqual(self.read(self.boundaries("nt_excluded_meshes.txt")), b"6848\n")
+        tiles = self.tile_lines()
+        self.assertGreaterEqual(len(tiles), 1)
+        pairs = []
+        for line in tiles:
+            self.assertRegex(line, r"^[0-9]+ [0-9]+$")
+            x, y = line.split(" ")
+            pairs.append((int(x), int(y)))
+        self.assertEqual(pairs, sorted(set(pairs)))
+        self.assertFalse(os.path.exists(record))
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "data", "findsummits.lock")))
+        lines = self.new_log_lines(before)
+        want = [
+            *self.head_lines(),
+            self.zip_bl1(self.zip_path),
+            f"作り直す: {self.boundaries('regions.geojson')} が無い",
+            f"結果の要約: 作り直した（版 20250101）。地域 60、市区町村 66、除外タイル {len(tiles)}、除外メッシュ 1",
+        ]
+        self.assertEqual(lines[:-1], want)
+        self.assertRegex(lines[-1], L3_ZERO)
+        out = r.stdout.decode().split("\n")
+        self.assertEqual(out[-1], "")
+        self.assertEqual(out[:-2], want)
+        self.assertRegex(out[-2], L3_ZERO)
+        self.assertEqual(r.stderr, b"")
+
+    def test_ut_preprocess_boundaries_028(self):  # trace: UT-preprocess_boundaries-028
+        for label in ("a", "b"):
+            with self.subTest(label):
+                self.reset_tmp()
+                self.build_first()
+                record = self.put_record()
+                state = self.outputs_state()
+                zip_path = self.zip_path
+                if label == "b":
+                    zip_path = self.write_zip(os.path.join(self.tmp, "data"), small_n03(), zip_date="20260101")
+                before = self.log_names()
+                r = self.run_script()
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                self.assertEqual(self.outputs_state(), state)
+                self.assertTrue(os.path.exists(record))
+                lines = self.new_log_lines(before)
+                kept = "作り直さない: 出力と版の記録がそろっている（版 20250101）"
+                if label == "a":
+                    summary = "結果の要約: 作り直さなかった。採用した ZIP の版 20250101、版の記録 20250101"
+                    want = [*self.head_lines(), self.zip_bl1(zip_path), kept, summary]
+                    self.assertEqual(r.stderr, b"")
+                else:
+                    warning = [
+                        "WARNING: 記録した版より新しい N03 行政区域 ZIP がある:"
+                        " 記録した版 20250101、置いてある最新の版 20260101",
+                        "対処: 新しい版を使うなら venv/bin/python3 scripts/preprocess_boundaries.py"
+                        f" --config {self.tmp}/c.ini --rebuild を起動する"
+                        "（作り直すと取得完了の記録が消えるので、タイル取得からやり直す）",
+                    ]
+                    summary = "結果の要約: 作り直さなかった。採用した ZIP の版 20260101、版の記録 20250101"
+                    want = [*self.head_lines(), self.zip_bl1(zip_path), kept, *warning, summary]
+                    self.assertEqual(r.stderr.decode(), "\n".join(warning) + "\n")
+                self.assertEqual(lines[:-1], want)
+                self.assertRegex(lines[-1], L3_ZERO)
+
+    def test_ut_preprocess_boundaries_029(self):  # trace: UT-preprocess_boundaries-029
+        self.build_first()
+        record = self.put_record()
+        before = self.log_names()
+        r = self.run_script(["--config", "../c.ini", "--rebuild"])
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertIn("作り直す: --rebuild を付けた", self.new_log_lines(before))
+        self.assertFalse(os.path.exists(record))
+        self.assertEqual(self.read(self.boundaries("n03_version.txt")), b"20250101\n")
+
+    def test_ut_preprocess_boundaries_030(self):  # trace: UT-preprocess_boundaries-030
+        self.build_first()
+        record = self.put_record()
+        state = self.outputs_state()
+        doc = small_n03()
+        doc["features"][0]["properties"]["N03_001"] = "テスト県"
+        self.write_zip(os.path.join(self.tmp, "data"), doc)
+        before = self.log_names()
+        r = self.run_script(["--config", "../c.ini", "--rebuild"])
+        self.assertEqual(r.returncode, 1)
+        rerun = (
+            "タイル取得とパイプライン制御を起動する前に venv/bin/python3 scripts/preprocess_boundaries.py"
+            f" --config {self.tmp}/c.ini --rebuild を起動し、正常に終える"
+        )
+        first = f"N03 の都道府県名か振興局名が地域の対応表に無い: テスト県（{self.zip_path} の N03-20250101.geojson）"
+        second = (
+            "N03 行政区域 ZIP が正しいかを確かめる。正しければ、都道府県か振興局の再編か改称なので、"
+            f"preprocess_boundaries の地域の対応表を直す（開発者に知らせる）。{rerun}"
+        )
+        self.assertEqual(r.stderr.decode(), f"ERROR: {first}\n対処: {second}\n")
+        lines = self.new_log_lines(before)
+        self.assertIn(f"ERROR: {first}", lines)
+        self.assertIn(f"対処: {second}", lines)
+        self.assertEqual(lines[-2], BL5_NONE)
+        self.assertEqual(self.outputs_state(), state)
+        self.assertTrue(os.path.exists(record))
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
+
+    def test_ut_preprocess_boundaries_031(self):  # trace: UT-preprocess_boundaries-031
+        with self.subTest("a"):
+            self.make_tree()
+            r = self.run_script(["--config", "../none.ini"])
+            expected = err(f"設定ファイルが無い: {self.tmp}/none.ini", "--config に渡したパスを確かめる")
+            self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (2, b"", expected))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "data", "findsummits.lock")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "logs")))
+        with self.subTest("b"):
+            lock_path = os.path.join(self.tmp, "data", "findsummits.lock")
+            holder_code = (
+                "import fcntl, sys\n"
+                f"fd = open({lock_path!r}, 'a')\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                "print('LOCKED', flush=True)\n"
+                "sys.stdin.read()\n"
+            )
+            holder = subprocess.Popen(
+                [sys.executable, "-c", holder_code],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                process_group=0,
+            )
+            self.addCleanup(self._reap, holder)
+            self.assertEqual(self.read_line(holder), b"LOCKED\n")
+            r = self.run_script()
+            holder.stdin.close()
+            expected = err(
+                f"同じデータ置き場で別のコマンドが動いている: {lock_path}", "動いているコマンドが終わってから起動し直す"
+            )
+            self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (1, b"", expected))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "logs")))
+        for label in ("c", "d"):
+            with self.subTest(label):
+                self.reset_tmp()
+                self.make_tree()
+                if label == "c":
+                    os.remove(os.path.join(self.tmp, "src", "params", "mesh_list_japan.txt"))
+                else:
+                    os.remove(self.zip_path)
+                before = self.log_names()
+                r = self.run_script()
+                self.assertEqual(r.returncode, 1)
+                lines = self.new_log_lines(before)
+                self.assertEqual(lines[-2], BL5_NONE)
+                if label == "c":
+                    path = os.path.join(self.tmp, "src", "params", "mesh_list_japan.txt")
+                    expected = err(
+                        f"メッシュコードのリストが無い: {path}", f"ファイル {path} があり、読み取れることを確かめる"
+                    )
+                    self.assertFalse(os.path.exists(self.boundaries()))
+                else:
+                    ref = os.path.join(self.tmp, "data", "ref")
+                    expected = err(
+                        f"N03 行政区域 ZIP が無い: {ref}/N03-YYYYMMDD_GML.zip（YYYYMMDD は半角の数字 8 桁）",
+                        "国土数値情報の行政区域データ（全国）の ZIP を入手し、名前を変えずに"
+                        f" {ref} の直下に置いてから、もう一度起動する",
+                    )
+                self.assertEqual(r.stderr.decode(), expected)
+
+    def read_line(self, proc, limit=10.0):
+        """proc の標準出力から改行までの 1 行を、limit 秒の期限で読む（非ブロッキング）。"""
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        deadline = time.monotonic() + limit
+        data = b""
+        while b"\n" not in data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.fail(f"{limit} 秒の内に 1 行が読めなかった: {data!r}")
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if ready:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    self.fail(f"行の終わりの前に閉じた: {data!r}")
+                data += chunk
+        return data
+
+    def test_ut_preprocess_boundaries_032(self):  # trace: UT-preprocess_boundaries-032
+        self.build_first()
+        tiles = len(self.tile_lines())
+        program = (
+            "import os, signal, sys\n"
+            f"sys.path.insert(0, {os.path.join(self.tmp, 'src', 'scripts')!r})\n"
+            "import preprocess_boundaries\n"
+            "orig = os.replace\n"
+            "calls = []\n"
+            "def fake(src, dst, *a, **k):\n"
+            "    calls.append(dst)\n"
+            "    if len(calls) == 3:\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "        return None\n"
+            "    return orig(src, dst, *a, **k)\n"
+            "os.replace = fake\n"
+            f"sys.argv = ['preprocess_boundaries.py', '--config', {os.path.join(self.tmp, 'c.ini')!r}, '--rebuild']\n"
+            "preprocess_boundaries.main()\n"
+        )
+        before = self.log_names()
+        r = self.run_program(program)
+        self.assertEqual(r.returncode, 143, r.stderr.decode())
+        lines = self.new_log_lines(before)
+        self.assertEqual(
+            lines[-2],
+            f"結果の要約: 途中で止まった。終えた分: 地域 60、市区町村 66、除外タイル {tiles}、除外メッシュ 1。"
+            "出力の置き換えに入った後に止まった（版の記録が消えていれば、次の起動で作り直す）",
+        )
+        self.assertFalse(os.path.exists(self.boundaries("n03_version.txt")))
+        for name in OUTPUT_NAMES:
+            self.assertTrue(os.path.isfile(self.boundaries(name)), name)
+        before = self.log_names()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        lines = self.new_log_lines(before)
+        self.assertIn(
+            f"作り直す: 版の記録が読めないか、8 桁の数字の 1 行でない: {self.boundaries('n03_version.txt')}", lines
+        )
 
 
 if __name__ == "__main__":

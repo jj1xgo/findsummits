@@ -99,6 +99,18 @@ _LIST_LIMIT = 10
 
 _HELP_CMD = 'venv/bin/python3 scripts/preprocess_boundaries.py --help'
 
+_HELP_TEXT = (
+    '使い方: venv/bin/python3 scripts/preprocess_boundaries.py [--config <パス>] [--rebuild]\n'
+    '       venv/bin/python3 scripts/preprocess_boundaries.py --help\n'
+    '\n'
+    'N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除外タイルリスト、北方領土除外メッシュリストを作る。'
+    '出力と版の記録がそろっていれば作り直さない。\n'
+    '\n'
+    '  --config <パス>  設定ファイル（省くとソースツリーの params/config.ini）\n'
+    '  --rebuild        出力と版の記録がそろっていても作り直す\n'
+    '  --help           この使い方を出して終わる\n'
+)
+
 # モジュールの状態（LLD 3.1.2。初めは空の文字列）
 _n03_source = ''  # load_n03_features が入れる、メッセージの対象のファイルを示す文
 _config_opt = ''  # main が start_log の後に入れる、メッセージの {config_opt}
@@ -139,6 +151,10 @@ def _parse_args(argv: Sequence[str]) -> _Args:
         arg = argv[i]
         i += 1
         name, eq, value = arg.partition('=')
+        if name == '--help' and not eq:
+            sys.stdout.write(_HELP_TEXT)
+            sys.stdout.flush()
+            sys.exit(common.EXIT_OK)
         if name == '--config':
             if name in seen:
                 _usage_error(f'{name} を 2 回渡した', f'{name} は 1 回だけ渡す')
@@ -750,8 +766,70 @@ def replace_outputs(temp_paths: Sequence[str], data_dir: str, zip_date: str) -> 
         stop(version_path, e)
 
 
+_COUNT_NAMES = ('地域', '市区町村', '除外タイル', '除外メッシュ')
+
+
+def _summary(completed: bool, outcome: str | None, zip_date: str | None, recorded: str | None,
+             counts: dict[str, int], replacing: bool) -> str:
+    """結果の要約（BL3〜BL5）。"""
+    if completed and outcome == 'rebuilt':
+        shown = '、'.join(f'{name} {counts[name]}' for name in _COUNT_NAMES)
+        return f'結果の要約: 作り直した（版 {zip_date}）。{shown}'
+    if completed:
+        return f'結果の要約: 作り直さなかった。採用した ZIP の版 {zip_date}、版の記録 {recorded}'
+    done = '、'.join(f'{name} {counts[name]}' for name in _COUNT_NAMES if name in counts) or 'なし'
+    text = f'結果の要約: 途中で止まった。終えた分: {done}'
+    if replacing:
+        text += '。出力の置き換えに入った後に止まった（版の記録が消えていれば、次の起動で作り直す）'
+    return text
+
+
 def main() -> None:
-    pass
+    global _config_opt
+    start = common.StartTime.now()
+    args = _parse_args(sys.argv[1:])
+    config_path = common.DEFAULT_CONFIG_PATH if args.config is None else args.config
+    config = common.load_config(config_path, ('data_dir', 'log_dir'), ('data_dir',))
+    data_dir = config.values['data_dir'].value
+    log_dir = config.values['log_dir'].value
+    boundaries_dir = os.path.join(data_dir, 'boundaries')
+    common.acquire_lock(data_dir)
+    common.start_log(log_dir, config, 'preprocess_boundaries', sys.argv[1:], start)
+    _config_opt = f' --config {shlex.quote(config.path)}' if args.config is not None else ''
+    completed = False
+    code = common.EXIT_OK
+    counts: dict[str, int] = {}
+    replacing = False
+    outcome: str | None = None
+    zip_date: str | None = None
+    recorded: str | None = None
+    try:
+        zip_path, zip_date = find_n03_zip(os.path.join(data_dir, 'ref'))
+        if not needs_rebuild(boundaries_dir, args.rebuild, zip_date):
+            recorded = _read_version(os.path.join(boundaries_dir, _VERSION_NAME))
+            outcome = 'skipped'
+            completed = True
+        else:
+            japan = common.read_mesh_list_file(_JAPAN_MESH_LIST_PATH, None)
+            features = load_n03_features(zip_path, zip_date)
+            validate_n03(features)
+            regions = build_regions(features)
+            counts['地域'] = len(regions)
+            municipalities = build_municipalities(features)
+            counts['市区町村'] = len(municipalities)
+            nt, other = split_nt_polygons(features)
+            tiles = list_excluded_tiles(nt)
+            counts['除外タイル'] = len(tiles)
+            meshes = list_excluded_meshes(japan, nt, other)
+            counts['除外メッシュ'] = len(meshes)
+            temp_paths = write_temp_outputs(regions, municipalities, tiles, meshes, boundaries_dir)
+            replacing = True
+            replace_outputs(temp_paths, data_dir, zip_date)
+            outcome = 'rebuilt'
+            completed = True
+    finally:
+        common.log_info(_summary(completed, outcome, zip_date, recorded, counts, replacing))
+    sys.exit(code)
 
 
 if __name__ == '__main__':
