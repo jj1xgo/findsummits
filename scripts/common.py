@@ -4,6 +4,7 @@
 
 import atexit
 import errno
+import fcntl
 import math
 import os
 import re
@@ -649,3 +650,31 @@ def read_mesh_list_file(path: str, guidance: str | None) -> set[str]:
         log_error(f'メッシュコードのリストの {line_no} 行目が 4 桁の数字でない: {path}: {line}', action)
         sys.exit(EXIT_ERROR)
     return meshes
+
+
+def _lock_error(lock_path: str, error: OSError) -> NoReturn:
+    """G2（ロックファイルを開けないか、ロックを掛けられない）を出して EXIT_ERROR で止まる。"""
+    log_error(
+        f'ロックファイルを開けないか、ロックを掛けられない: {lock_path}: {error.strerror or error}',
+        '設定ファイルの data_dir と、そのディレクトリの書き込みの権限を確かめる',
+    )
+    sys.exit(EXIT_ERROR)
+
+
+def acquire_lock(data_dir: str) -> None:
+    """データ置き場のロックを取る。取れなければ G1・G2 で EXIT_ERROR。取ったロックはプロセスが終わるまで持つ。"""
+    path = os.path.join(data_dir, _LOCK_NAME)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as e:
+        _lock_error(path, e)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        log_error(f'同じデータ置き場で別のコマンドが動いている: {path}', '動いているコマンドが終わってから起動し直す')
+        sys.exit(EXIT_ERROR)
+    except OSError as e:
+        os.close(fd)
+        _lock_error(path, e)
+    _state.lock_fd = fd

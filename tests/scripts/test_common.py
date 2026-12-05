@@ -1470,5 +1470,75 @@ class MeshInputTest(CommonCase):
                 self.assertEqual(res.stdout.decode("utf-8"), want)
 
 
+class LockTest(CommonCase):
+    """acquire_lock（子のプロセス 3 つ。UT-common-024）。"""
+
+    def test_ut_common_024(self):  # trace: UT-common-024
+        tmp = self.tmpdir()
+        logs = os.path.join(tmp, "logs")
+        config = self.write_config(tmp, f"[paths]\ndata_dir = {tmp}\nlog_dir = {logs}\n")
+        lock = os.path.join(tmp, "findsummits.lock")
+        keys = "('data_dir', 'log_dir')"
+        first = (
+            "import common, sys\n"
+            f"config = common.load_config({config!r}, {keys}, ('data_dir',))\n"
+            "common.acquire_lock(config.values['data_dir'].value)\n"
+            "print('LOCKED', flush=True)\n"
+            "sys.stdin.read()\n"
+        )
+        proc, deadline = self.spawn_child(first, stdin=subprocess.PIPE)
+
+        def finish_first():
+            """どこで失敗しても 1 つ目の子を終わらせる（標準入力を閉じて回収。回収済みなら何もしない）。"""
+            if proc.returncode is not None:
+                return
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+            proc.wait(timeout=RECOVER_LIMIT)
+
+        self.addCleanup(finish_first)
+        self.assertEqual(self.read_line(proc), b"LOCKED\n")
+
+        def second_prog(config_path):
+            return (
+                self.child_prelude(config_path)
+                + "common.acquire_lock(config.values['data_dir'].value)\n"
+                + "common.start_log(config.values['log_dir'].value, config, 'ut024', sys.argv[1:], start)\n"
+            )
+
+        started = time.monotonic()
+        res2 = self.run_child(second_prog(config))
+        self.assertLess(time.monotonic() - started, CHILD_LIMIT)
+        self.assertEqual(res2.returncode, 1, res2.stderr)
+        self.assertEqual(res2.stdout, b"")
+        self.assertEqual(
+            res2.stderr.decode("utf-8"),
+            err(f"同じデータ置き場で別のコマンドが動いている: {lock}", "動いているコマンドが終わってから起動し直す"),
+        )
+        self.assertFalse(os.path.exists(logs))
+
+        tmp3 = self.tmpdir()
+        no_data = os.path.join(tmp3, "nodata")
+        logs3 = os.path.join(tmp3, "logs")
+        config3 = self.write_config(tmp3, f"[paths]\ndata_dir = {no_data}\nlog_dir = {logs3}\n")
+        res3 = self.run_child(second_prog(config3))
+        self.assertEqual(res3.returncode, 1, res3.stderr)
+        self.assertEqual(res3.stdout, b"")
+        self.assertEqual(
+            res3.stderr.decode("utf-8"),
+            err(
+                f"ロックファイルを開けないか、ロックを掛けられない: {os.path.join(no_data, 'findsummits.lock')}"
+                ": No such file or directory",
+                "設定ファイルの data_dir と、そのディレクトリの書き込みの権限を確かめる",
+            ),
+        )
+        self.assertFalse(os.path.exists(logs3))
+
+        proc.stdin.close()
+        res1 = self.collect_child(proc, deadline)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertTrue(os.path.exists(lock))
+
+
 if __name__ == "__main__":
     unittest.main()
