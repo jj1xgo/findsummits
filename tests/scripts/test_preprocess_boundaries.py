@@ -1161,5 +1161,233 @@ class ExcludedTest(BoundariesCase):
                 self.assertEqual(pb.list_excluded_meshes(japan, nt_polygons, others), expected)
 
 
+
+EMPTY_COLLECTION = '{"type":"FeatureCollection","features":[]}\n'
+
+
+def bf4(path, reason):
+    return err(
+        f"出力を置き換えられない: {path}: {reason}",
+        f"{path} とそのディレクトリの権限を確かめる（版の記録を消した後なら、次の起動で作り直す）。{RERUN}",
+    )
+
+
+class OutputTest(BoundariesCase):
+    """write_temp_outputs・replace_outputs のケース。"""
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def tmp_paths(self, directory):
+        return [os.path.join(directory, name + ".tmp") for name in OUTPUT_NAMES]
+
+    def test_ut_preprocess_boundaries_018(self):  # trace: UT-preprocess_boundaries-018
+        results = {}
+        for label in ("a", "b"):
+            doc = small_n03()
+            if label == "b":
+                doc["features"].reverse()
+            data = os.path.join(self.tmp, label)
+            zip_path = self.write_zip(data, doc)
+            feats, _, _ = self.call_capturing(pb.load_n03_features, zip_path, "20250101")
+            nt, other = pb.split_nt_polygons(feats)
+            regions = pb.build_regions(feats)
+            municipalities = pb.build_municipalities(feats)
+            tiles = pb.list_excluded_tiles(nt)
+            meshes = pb.list_excluded_meshes({"3720", "6747", "6848"}, nt, other)
+            paths = pb.write_temp_outputs(regions, municipalities, tiles, meshes, os.path.join(data, "boundaries"))
+            results[label] = [self.read(p) for p in paths]
+        for position, name in enumerate(OUTPUT_NAMES):
+            with self.subTest(name):
+                self.assertEqual(results["a"][position], results["b"][position])
+
+    def test_ut_preprocess_boundaries_023(self):  # trace: UT-preprocess_boundaries-023
+        b = os.path.join(self.tmp, "b")
+        with self.subTest("a"):
+            paths = pb.write_temp_outputs([], [], [(1, 2), (3, 4)], ["6848"], b)
+            self.assertEqual(paths, self.tmp_paths(b))
+            self.assertTrue(os.path.isdir(b))
+            got = [self.read(p) for p in paths]
+            want = [EMPTY_COLLECTION.encode(), EMPTY_COLLECTION.encode(), b"1 2\n3 4\n", b"6848\n"]
+            self.assertEqual(got, want)
+        shutil.rmtree(b)
+        os.mkdir(b)
+        self.write(os.path.join(b, "nt_excluded_meshes.txt.tmp"), b"old")
+        tokyo = {
+            "type": "Feature",
+            "properties": {"assoc": "JA", "area_code": "TK", "region_name": "東京都"},
+            "geometry": shapely.geometry.mapping(shapely.box(0, 0, 1, 1)),
+        }
+        with self.subTest("b"):
+            paths = pb.write_temp_outputs([tokyo], [], [], [], b)
+            want = (
+                '{"type":"FeatureCollection","features":[{"type":"Feature","properties":'
+                '{"assoc":"JA","area_code":"TK","region_name":"東京都"},"geometry":{"type":"Polygon",'
+                '"coordinates":[[[1.0,0.0],[1.0,1.0],[0.0,1.0],[0.0,0.0],[1.0,0.0]]]}}]}\n'
+            )
+            self.assertEqual(self.read(paths[0]), want.encode("utf-8"))
+            self.assertEqual(self.read(paths[3]), b"")
+        shutil.rmtree(b)
+        os.mkdir(b)
+        for name in OUTPUT_NAMES:
+            self.write(os.path.join(b, name), b"old")
+        self.write(os.path.join(b, "n03_version.txt"), b"20240101\n")
+        record = os.path.join(self.tmp, "data", "tiles", "fetch_complete.txt")
+        self.write(record, b"6848\n")
+        before = {p: self.read(p) for p in [os.path.join(b, n) for n in OUTPUT_NAMES] + [record]}
+        before[os.path.join(b, "n03_version.txt")] = b"20240101\n"
+        with self.subTest("c"):
+            paths = pb.write_temp_outputs([], [], [], [], b)
+            self.assertEqual(paths, self.tmp_paths(b))
+            self.assertTrue(all(os.path.isfile(p) for p in paths))
+            for path, content in before.items():
+                self.assertEqual(self.read(path), content)
+
+    def test_ut_preprocess_boundaries_024(self):  # trace: UT-preprocess_boundaries-024
+        b = os.path.join(self.tmp, "b")
+        action = f"ディスクの空きと {b} の権限を確かめる（前の出力は残っている）。{RERUN}"
+        self.write(b, b"x")  # (a) b を通常のファイルにする
+        with self.subTest("a"):
+            code, out, stderr = self.call_stopping(pb.write_temp_outputs, [], [], [], [], b)
+            lines = stderr.split("\n")
+            self.assertEqual((code, out), (1, ""))
+            self.assertTrue(lines[0].startswith(f"ERROR: 出力を一時ファイルに書けない: {b}: "), lines[0])
+            self.assertGreater(len(lines[0]), len(f"ERROR: 出力を一時ファイルに書けない: {b}: "))
+            self.assertEqual(lines[1], f"対処: {action}")
+        os.remove(b)
+        os.makedirs(os.path.join(b, "nt_excluded_tiles.txt.tmp"))
+        with self.subTest("b"):
+            bad = os.path.join(b, "nt_excluded_tiles.txt.tmp")
+            code, out, stderr = self.call_stopping(pb.write_temp_outputs, [], [], [], [], b)
+            lines = stderr.split("\n")
+            self.assertEqual((code, out), (1, ""))
+            self.assertTrue(lines[0].startswith(f"ERROR: 出力を一時ファイルに書けない: {bad}: "), lines[0])
+            self.assertEqual(lines[1], f"対処: {action}")
+            self.assertFalse(os.path.exists(os.path.join(b, "regions.geojson.tmp")))
+            self.assertFalse(os.path.exists(os.path.join(b, "municipalities.geojson.tmp")))
+
+    # --- replace_outputs（025・026） ---
+
+    def prepare_replace(self, with_records=True):
+        """4 つの出力（old）・版の記録・取得完了の記録を置き、4 つの一時ファイルを書き終える。"""
+        data = os.path.join(self.tmp, "data")
+        if os.path.lexists(data):
+            shutil.rmtree(data)
+        b = os.path.join(data, "boundaries")
+        os.makedirs(b)
+        self.record = os.path.join(data, "tiles", "fetch_complete.txt")
+        self.version = os.path.join(b, "n03_version.txt")
+        if with_records:
+            for name in OUTPUT_NAMES:
+                self.write(os.path.join(b, name), b"old")
+            self.write(self.version, b"20240101\n")
+            self.write(self.record, b"6848\n")
+        temps = pb.write_temp_outputs([], [], [], [], b)
+        return data, b, temps
+
+    def outputs_are_new(self, b):
+        want = [EMPTY_COLLECTION.encode(), EMPTY_COLLECTION.encode(), b"", b""]
+        self.assertEqual([self.read(os.path.join(b, n)) for n in OUTPUT_NAMES], want)
+
+    def tmp_files(self, b):
+        return sorted(n for n in os.listdir(b) if n.endswith(".tmp"))
+
+    def test_ut_preprocess_boundaries_025(self):  # trace: UT-preprocess_boundaries-025
+        data, b, temps = self.prepare_replace()
+        calls = []
+        real_remove, real_replace = os.remove, os.replace
+
+        def remove(path, *a, **k):
+            calls.append(("remove", path))
+            return real_remove(path, *a, **k)
+
+        def replace(src, dst, *a, **k):
+            calls.append(("replace", src, dst))
+            return real_replace(src, dst, *a, **k)
+
+        with mock.patch.object(pb.os, "remove", remove), mock.patch.object(pb.os, "replace", replace):
+            pb.replace_outputs(temps, data, "20250101")
+        want = [("remove", self.version), ("remove", self.record)]
+        want += [("replace", os.path.join(b, n + ".tmp"), os.path.join(b, n)) for n in OUTPUT_NAMES]
+        want.append(("replace", self.version + ".tmp", self.version))
+        self.assertEqual(calls, want)
+        self.assertEqual(self.read(self.version), b"20250101\n")
+        self.assertFalse(os.path.exists(self.record))
+        self.outputs_are_new(b)
+        self.assertEqual(self.tmp_files(b), [])
+
+    def test_ut_preprocess_boundaries_026(self):  # trace: UT-preprocess_boundaries-026
+        eacces = OSError(errno.EACCES, os.strerror(errno.EACCES))
+        real_replace, real_remove = os.replace, os.remove
+        with self.subTest("a"):
+            data, b, temps = self.prepare_replace(with_records=False)
+            pb.replace_outputs(temps, data, "20250101")
+            self.assertEqual(self.read(self.version), b"20250101\n")
+        with self.subTest("b"):
+            data, b, temps = self.prepare_replace()
+            count = []
+
+            def third_fails(src, dst, *a, **k):
+                count.append(dst)
+                if len(count) == 3:
+                    raise eacces
+                return real_replace(src, dst, *a, **k)
+
+            with mock.patch.object(pb.os, "replace", third_fails):
+                code, out, stderr = self.call_stopping(pb.replace_outputs, temps, data, "20250101")
+            dest = os.path.join(b, "nt_excluded_tiles.txt")
+            self.assertEqual((code, out, stderr), (1, "", bf4(dest, "Permission denied")))
+            self.assertFalse(os.path.exists(self.version))
+            self.assertFalse(os.path.exists(self.record))
+        with self.subTest("c"):
+            data, b, temps = self.prepare_replace()
+            eio = OSError(errno.EIO, os.strerror(errno.EIO))
+            with mock.patch.object(pb.os, "fsync", side_effect=eio):
+                code, out, stderr = self.call_stopping(pb.replace_outputs, temps, data, "20250101")
+            self.assertEqual((code, out, stderr), (1, "", bf4(self.version + ".tmp", "Input/output error")))
+            self.assertFalse(os.path.exists(self.version + ".tmp"))
+            self.assertFalse(os.path.exists(self.version))
+            self.assertFalse(os.path.exists(self.record))
+            self.outputs_are_new(b)
+        with self.subTest("d"):
+            data, b, temps = self.prepare_replace()
+            first = []
+
+            def first_fails(path, *a, **k):
+                first.append(path)
+                if len(first) == 1:
+                    raise eacces
+                return real_remove(path, *a, **k)
+
+            with mock.patch.object(pb.os, "remove", first_fails):
+                code, out, stderr = self.call_stopping(pb.replace_outputs, temps, data, "20250101")
+            self.assertEqual((code, out, stderr), (1, "", bf4(self.version, "Permission denied")))
+            self.assertEqual(self.read(self.version), b"20240101\n")
+            self.assertEqual(self.read(self.record), b"6848\n")
+            self.assertEqual([self.read(os.path.join(b, n)) for n in OUTPUT_NAMES], [b"old"] * 4)
+            self.assertEqual(self.tmp_files(b), sorted(n + ".tmp" for n in OUTPUT_NAMES))
+        with self.subTest("e"):
+            data, b, temps = self.prepare_replace()
+
+            def version_fails(src, dst, *a, **k):
+                if dst.endswith("n03_version.txt"):
+                    raise eacces
+                return real_replace(src, dst, *a, **k)
+
+            with mock.patch.object(pb.os, "replace", version_fails):
+                code, out, stderr = self.call_stopping(pb.replace_outputs, temps, data, "20250101")
+            self.assertEqual((code, out, stderr), (1, "", bf4(self.version, "Permission denied")))
+            self.assertEqual(self.read(self.version + ".tmp"), b"20250101\n")
+            self.assertFalse(os.path.exists(self.version))
+            self.assertFalse(os.path.exists(self.record))
+            self.outputs_are_new(b)
+
+
 if __name__ == "__main__":
     unittest.main()

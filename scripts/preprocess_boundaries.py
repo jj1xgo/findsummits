@@ -14,9 +14,9 @@ import sys
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from typing import IO, NoReturn
+from typing import IO, NoReturn, TextIO
 
 import common
 import shapely
@@ -641,6 +641,113 @@ def list_excluded_meshes(japan_codes: Collection[str], nt_polygons: Sequence, ot
     except shapely.errors.GEOSException as e:
         _stop_geometry('除外メッシュを求める', _reason(e))
     return excluded
+
+
+def _write_text(path: str, fill: Callable[[TextIO], None]) -> None:
+    """一時ファイルを書く（LLD 2.3 の一時ファイルの決まり）。開いて中身を捨て、書き、flush・fsync して閉じる。"""
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        fill(f)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_temp_outputs(
+    regions: Sequence[dict],
+    municipalities: Sequence[dict],
+    tiles: Sequence[tuple[int, int]],
+    meshes: Sequence[str],
+    boundaries_dir: str,
+) -> list[str]:
+    """4 つの出力を一時ファイル（<名前>.tmp）に書き、_OUTPUT_NAMES の順のパスを返す（LLD 3.1.3）。置き換えはしない。"""
+
+    def stop(path: str, e: OSError) -> NoReturn:
+        _stop(
+            f'出力を一時ファイルに書けない: {path}: {_reason(e)}',
+            f'ディスクの空きと {boundaries_dir} の権限を確かめる（前の出力は残っている）。{_rerun()}',
+        )
+
+    try:
+        os.makedirs(boundaries_dir, exist_ok=True)
+    except OSError as e:
+        stop(boundaries_dir, e)
+
+    def geojson(features: Sequence[dict]) -> Callable[[TextIO], None]:
+        def fill(f: TextIO) -> None:
+            json.dump(
+                {'type': 'FeatureCollection', 'features': list(features)},
+                f,
+                ensure_ascii=False,
+                separators=(',', ':'),
+                allow_nan=False,
+            )
+            f.write('\n')
+
+        return fill
+
+    def lines(rows: Sequence[str]) -> Callable[[TextIO], None]:
+        def fill(f: TextIO) -> None:
+            f.writelines(rows)
+
+        return fill
+
+    fills = [
+        geojson(regions),
+        geojson(municipalities),
+        lines([f'{x} {y}\n' for x, y in tiles]),
+        lines([f'{code}\n' for code in meshes]),
+    ]
+    paths = [os.path.join(boundaries_dir, name + '.tmp') for name in _OUTPUT_NAMES]
+    for i, (path, fill) in enumerate(zip(paths, fills, strict=True)):
+        try:
+            _write_text(path, fill)
+        except OSError as e:
+            for written in paths[: i + 1]:  # 先に書き終えたものと、書けなかったもの
+                _remove_quietly(written)
+            stop(path, e)
+    return paths
+
+
+def replace_outputs(temp_paths: Sequence[str], data_dir: str, zip_date: str) -> None:
+    """版の記録と取得完了の記録を消してから、一時ファイルを出力に置き換え、最後に版の記録を置く（LLD 3.1.3）。"""
+
+    def stop(path: str, e: OSError) -> NoReturn:
+        _stop(
+            f'出力を置き換えられない: {path}: {_reason(e)}',
+            f'{path} とそのディレクトリの権限を確かめる（版の記録を消した後なら、次の起動で作り直す）。{_rerun()}',
+        )
+
+    boundaries_dir = os.path.join(data_dir, 'boundaries')
+    version_path = os.path.join(boundaries_dir, _VERSION_NAME)
+    for target in (version_path, common.fetch_record_path(data_dir)):
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            stop(target, e)
+    for temp, name in zip(temp_paths, _OUTPUT_NAMES, strict=True):
+        dest = os.path.join(boundaries_dir, name)
+        try:
+            os.replace(temp, dest)
+        except OSError as e:
+            stop(dest, e)
+    version_tmp = version_path + '.tmp'
+    try:
+        _write_text(version_tmp, lambda f: f.write(f'{zip_date}\n'))
+    except OSError as e:
+        _remove_quietly(version_tmp)
+        stop(version_tmp, e)
+    try:
+        os.replace(version_tmp, version_path)
+    except OSError as e:
+        stop(version_path, e)
 
 
 def main() -> None:
