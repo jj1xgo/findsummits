@@ -12,6 +12,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -357,7 +358,9 @@ class ZipVersionTest(BoundariesCase):
         plain = os.path.join(self.tmp, "plain")
         self.write(plain, b"x")
         run("c", plain, bz1(plain))
-        if os.geteuid() != 0:
+        with self.subTest("d"):
+            if os.geteuid() == 0:
+                self.skipTest("root では (d) の権限を試せない")
             locked = os.path.join(self.tmp, "locked")
             os.mkdir(locked)
             self.make_unreadable(locked, 0o000)
@@ -1619,7 +1622,7 @@ class MainTest(BoundariesCase):
                 r = self.run_script()
                 self.assertEqual(r.returncode, 0, r.stderr.decode())
                 self.assertEqual(self.outputs_state(), state)
-                self.assertTrue(os.path.exists(record))
+                self.assertEqual(self.read(record), b"6848\n")
                 lines = self.new_log_lines(before)
                 kept = "作り直さない: 出力と版の記録がそろっている（版 20250101）"
                 if label == "a":
@@ -1631,7 +1634,7 @@ class MainTest(BoundariesCase):
                         "WARNING: 記録した版より新しい N03 行政区域 ZIP がある:"
                         " 記録した版 20250101、置いてある最新の版 20260101",
                         "対処: 新しい版を使うなら venv/bin/python3 scripts/preprocess_boundaries.py"
-                        f" --config {self.tmp}/c.ini --rebuild を起動する"
+                        f" --config {shlex.quote(self.tmp + '/c.ini')} --rebuild を起動する"
                         "（作り直すと取得完了の記録が消えるので、タイル取得からやり直す）",
                     ]
                     summary = "結果の要約: 作り直さなかった。採用した ZIP の版 20260101、版の記録 20250101"
@@ -1662,7 +1665,7 @@ class MainTest(BoundariesCase):
         self.assertEqual(r.returncode, 1)
         rerun = (
             "タイル取得とパイプライン制御を起動する前に venv/bin/python3 scripts/preprocess_boundaries.py"
-            f" --config {self.tmp}/c.ini --rebuild を起動し、正常に終える"
+            f" --config {shlex.quote(self.tmp + '/c.ini')} --rebuild を起動し、正常に終える"
         )
         first = f"N03 の都道府県名か振興局名が地域の対応表に無い: テスト県（{self.zip_path} の N03-20250101.geojson）"
         second = (
@@ -1675,7 +1678,7 @@ class MainTest(BoundariesCase):
         self.assertIn(f"対処: {second}", lines)
         self.assertEqual(lines[-2], BL5_NONE)
         self.assertEqual(self.outputs_state(), state)
-        self.assertTrue(os.path.exists(record))
+        self.assertEqual(self.read(record), b"6848\n")
         self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
 
     def test_ut_preprocess_boundaries_031(self):  # trace: UT-preprocess_boundaries-031

@@ -198,18 +198,12 @@ def _open_input(path: str, mode: str, **kwargs) -> IO:
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         st = os.fstat(fd)
-    except OSError:
-        os.close(fd)
-        raise
-    if stat.S_ISDIR(st.st_mode):
-        os.close(fd)
-        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
-    if not stat.S_ISREG(st.st_mode):
-        os.close(fd)
-        raise OSError(errno.EINVAL, '通常のファイルでない', path)
-    try:
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, '通常のファイルでない', path)
         return os.fdopen(fd, mode, **kwargs)
-    except BaseException:
+    except BaseException:  # fstat 中のシグナル（SignalStop）でも、ファイルオブジェクトに渡す前の記述子を閉じる
         try:
             os.close(fd)
         except OSError:
