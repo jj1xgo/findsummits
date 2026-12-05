@@ -6,16 +6,36 @@
 import importlib
 import io
 import os
+import re
+import selectors
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import NamedTuple
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 common = importlib.import_module("common")
+
+
+CHILD_LIMIT = 60.0  # 子が終わるのを待つ上限（秒。UT 1.2「待ちの上限」）
+RECOVER_LIMIT = 5.0  # 止めた後の回収の上限（秒）
+STAMPED = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}) (.*)$")
+L3_RE = re.compile(
+    r"^終了: 終了コード (\d+)、終了時刻 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})、所要時間 (\d+\.\d{3}) 秒$"
+)
+
+
+class ChildResult(NamedTuple):
+    returncode: int
+    stdout: bytes
+    stderr: bytes
 
 
 EXAMPLE = str(ROOT / "params" / "config.ini.example")
@@ -133,6 +153,115 @@ class CommonCase(unittest.TestCase):
             config = common.load_config(path, common.CONFIG_KEY_NAMES if keys is None else keys, required)
         self.assertEqual((out.getvalue(), err_.getvalue()), ("", ""))
         return config
+
+    # --- 子のプロセス（UT 1.2「待ちの上限」の形） ---
+
+    def spawn_child(self, program, args=(), *, cwd=None, stdin=subprocess.DEVNULL):
+        """試験用のプログラムを子のプロセスで起こす。(Popen, 期限の単調時計の値) を返す。"""
+        code = f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n" + program
+        deadline = time.monotonic() + CHILD_LIMIT
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code, *args],
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            process_group=0,
+            cwd=cwd,
+        )
+        self.addCleanup(self._reap, proc)
+        return proc, deadline
+
+    def _reap(self, proc):
+        """テストが終わっても子が残っていたら、グループごと止めて回収する（後始末）。"""
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+        try:
+            proc.wait(timeout=RECOVER_LIMIT)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def stop_child(self, proc, reason):
+        """子のプロセスグループに SIGKILL を送って回収し、そのケースを不合格にする。"""
+        recover = time.monotonic() + RECOVER_LIMIT
+        notes = [reason]
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            notes.append(f"グループへの送信が失敗した（{e}）ので pid に送った")
+            proc.kill()
+        try:
+            proc.communicate(timeout=max(0.0, recover - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+            try:
+                proc.wait(timeout=max(0.0, recover - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                notes.append(f"子 {proc.pid} を回収できなかった")
+        self.fail("。".join(notes))
+
+    def collect_child(self, proc, deadline):
+        """子の終了を deadline まで待ち、ChildResult にする。過ぎたら stop_child。"""
+        try:
+            out, err_ = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            self.stop_child(proc, "子が上限の時間内に終わらなかった")
+        return ChildResult(proc.returncode, out, err_)
+
+    def run_child(self, program, args=(), *, cwd=None):
+        proc, deadline = self.spawn_child(program, args, cwd=cwd)
+        return self.collect_child(proc, deadline)
+
+    def read_line(self, proc, limit=10.0):
+        """子の標準出力から 1 行読む（改行が来るまで。limit 秒を過ぎるか EOF なら stop_child）。"""
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        end = time.monotonic() + limit
+        buf = b""
+        with selectors.DefaultSelector() as sel:
+            sel.register(fd, selectors.EVENT_READ)
+            while b"\n" not in buf:
+                remain = end - time.monotonic()
+                if remain <= 0:
+                    self.stop_child(proc, "子の出力に改行が来なかった（待ちの上限）")
+                if not sel.select(timeout=remain):
+                    continue
+                chunk = os.read(fd, 4096)
+                if chunk == b"":
+                    self.stop_child(proc, "改行の前に子の出力が終わった")
+                buf += chunk
+        return buf
+
+    def child_prelude(self, config_path, keys=("data_dir", "log_dir")):
+        """子の試験用のプログラムの頭。start_log は各ケースの手順の位置で呼ぶ。"""
+        return (
+            "import common, sys\n"
+            "start = common.StartTime.now()\n"
+            f"config = common.load_config({config_path!r}, {tuple(keys)!r}, ('data_dir',))\n"
+        )
+
+    def log_lines(self, log_dir):
+        """log_dir のログファイルがちょうど 1 つであることと各行の時刻を照らし、時刻を除いた文面の並びを返す。"""
+        names = os.listdir(log_dir)
+        self.assertEqual(len(names), 1, names)
+        with open(os.path.join(log_dir, names[0]), "rb") as f:
+            raw = f.read().decode("utf-8")
+        self.assertTrue(raw.endswith("\n"))
+        texts = []
+        for line in raw[:-1].split("\n"):
+            m = STAMPED.match(line)
+            self.assertIsNotNone(m, line)
+            texts.append(m.group(2))
+        return texts
 
 
 class ConstantsConvertTest(CommonCase):
@@ -614,6 +743,203 @@ class LoadConfigTest(CommonCase):
                         else:
                             expected += cf7(item[1], path)
                 self.assertEqual(err_, expected)
+
+
+class StartLogTest(CommonCase):
+    """start_log・_exit・_finish_log・_excepthook の通常の道（子のプロセス。UT-common-016〜021・032・033・045）。"""
+
+    def setup_dirs(self):
+        """一時のディレクトリと、data_dir・log_dir を書いた設定ファイルを用意する。"""
+        tmp = self.tmpdir()
+        data, logs = os.path.join(tmp, "data"), os.path.join(tmp, "logs")
+        config = self.write_config(tmp, f"[paths]\ndata_dir = {data}\nlog_dir = {logs}\n")
+        return tmp, data, logs, config
+
+    def run_logged(self, tail, program="ut", args=(), keys=("data_dir", "log_dir")):
+        """設定を読み、start_log を呼び、tail を実行する子を回す。(結果, 設定ファイル, log_dir, data_dir)。"""
+        tmp, data, logs, config = self.setup_dirs()
+        prog = (
+            self.child_prelude(config, keys)
+            + f"common.start_log(config.values['log_dir'].value, config, {program!r}, sys.argv[1:], start)\n"
+            + tail
+        )
+        return self.run_child(prog, args), config, logs, data
+
+    def lines(self, data):
+        return data.decode("utf-8").splitlines()
+
+    def l3(self, text, code):
+        m = L3_RE.match(text)
+        self.assertIsNotNone(m, text)
+        self.assertEqual(int(m.group(1)), code)
+        return m
+
+    def test_ut_common_016(self):  # trace: UT-common-016
+        tmp, data, logs, config = self.setup_dirs()
+        prog = (
+            self.child_prelude(config, ("data_dir", "log_dir", "max_parallel", "user_agent_email"))
+            + "common.start_log(config.values['log_dir'].value, config, 'ut016', sys.argv[1:], start)\n"
+            + "common.log_info('hello')\n"
+            + "common.log_warning('what', 'action')\n"
+        )
+        self.assertFalse(os.path.exists(logs))
+        res = self.run_child(prog)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.isdir(logs))
+        (name,) = os.listdir(logs)
+        self.assertRegex(name, r"^ut016_\d{8}T\d{6}_\d+\.log$")
+        head = [
+            "開始: ut016",
+            f"設定ファイル: {config}",
+            f"設定: [paths] data_dir = {data}（ファイル）",
+            f"設定: [paths] log_dir = {logs}（ファイル）",
+            "設定: [fetch] max_parallel = 8（デフォルト）",
+            "設定: [fetch] user_agent_email = 未設定（デフォルト）",
+        ]
+        log = self.log_lines(logs)
+        self.assertEqual(log[:6], head)
+        self.assertEqual(log[6:9], ["hello", "WARNING: what", "対処: action"])
+        self.l3(log[9], 0)
+        self.assertEqual(len(log), 10)
+        out = self.lines(res.stdout)
+        self.assertEqual(out[:7], head + ["hello"])
+        self.assertEqual(out[7], log[9])
+        self.assertEqual(len(out), 8)
+        self.assertEqual(self.lines(res.stderr), ["WARNING: what", "対処: action"])
+        for line in out + self.lines(res.stderr):
+            self.assertIsNone(STAMPED.match(line), line)
+
+    def test_ut_common_017(self):  # trace: UT-common-017
+        cases = (
+            ("sys.exit(0)", 0, b""),
+            ("sys.exit(3)", 3, b""),
+            ("sys.exit('msg')", 1, b"msg\n"),
+            ("sys.exit()", 0, b""),
+            ("pass", 0, b""),
+        )
+        for tail, code, err_ in cases:
+            with self.subTest(tail=tail):
+                res, config, logs, data = self.run_logged(tail + "\n", "ut017")
+                self.assertEqual(res.returncode, code, res.stderr)
+                self.assertEqual(res.stderr, err_)
+                log = self.log_lines(logs)
+                m = self.l3(log[-1], code)
+                self.assertEqual(self.lines(res.stdout)[-1], log[-1])
+                self.assertGreaterEqual(float(m.group(3)), 0.0)
+                self.assertRegex(m.group(3), r"^\d+\.\d{3}$")
+
+    def test_ut_common_018(self):  # trace: UT-common-018
+        res, config, logs, data = self.run_logged("raise RuntimeError('x')\n", "ut018")
+        self.assertEqual(res.returncode, 1)
+        err_lines = self.lines(res.stderr)
+        self.assertEqual(
+            err_lines[:2],
+            [
+                "ERROR: 予期しない例外で止まった: RuntimeError: x",
+                "対処: このメッセージと続く Traceback をログファイルから"
+                "（ログに書けなかったときは画面から）写して開発者に知らせる",
+            ],
+        )
+        self.assertEqual(err_lines[2], "Traceback (most recent call last):")
+        self.assertEqual(err_lines[-1], "RuntimeError: x")
+        log = self.log_lines(logs)
+        # 開始と設定の 4 行の後、標準エラー出力と同じ行が時刻付きで続き、最後が終了コード 1 の L3
+        self.assertEqual(log[4:-1], err_lines)
+        self.l3(log[-1], 1)
+
+    def test_ut_common_020(self):  # trace: UT-common-020
+        tmp, data, logs, config = self.setup_dirs()
+        marker = os.path.join(tmp, "name.txt")
+        prog = (
+            self.child_prelude(config)
+            + "import os\n"
+            + "log_dir = config.values['log_dir'].value\n"
+            + "name = os.path.join(log_dir, f'ut020_{start.wall:%Y%m%dT%H%M%S}_{os.getpid()}.log')\n"
+            + "os.makedirs(log_dir, exist_ok=True)\n"
+            + "open(name, 'w').write('keep')\n"
+            + f"open({marker!r}, 'w').write(name)\n"
+            + "common.start_log(log_dir, config, 'ut020', sys.argv[1:], start)\n"
+        )
+        res = self.run_child(prog)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        with open(marker) as f:
+            name = f.read()
+        self.assertEqual(res.stdout, b"")
+        self.assertEqual(
+            res.stderr.decode("utf-8"),
+            err(f"同じ名前のログファイルが既にある: {name}", "1 秒以上おいて起動し直す"),
+        )
+        with open(name) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_ut_common_021(self):  # trace: UT-common-021
+        def action(config):
+            return f"設定ファイル {config} の log_dir と、ディレクトリの権限を確かめてから起動し直す"
+
+        with self.subTest(case="a"):
+            tmp, data, logs, config = self.setup_dirs()
+            with open(logs, "w") as f:
+                f.write("plain file")
+            prog = (
+                self.child_prelude(config)
+                + "common.start_log(config.values['log_dir'].value, config, 'ut021', sys.argv[1:], start)\n"
+            )
+            res = self.run_child(prog)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertEqual(res.stdout, b"")
+            self.assertEqual(
+                res.stderr.decode("utf-8"),
+                err(f"ログの出力先を用意できない: {logs}: File exists", action(config)),
+            )
+        with self.subTest(case="b"):
+            tmp, data, logs, config = self.setup_dirs()
+            program = "p" * 300
+            prog = (
+                self.child_prelude(config)
+                + f"common.start_log(config.values['log_dir'].value, config, {program!r}, sys.argv[1:], start)\n"
+            )
+            res = self.run_child(prog)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertEqual(res.stdout, b"")
+            lines = res.stderr.decode("utf-8").split("\n")
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[2], "")
+            m = re.fullmatch(r"ERROR: ログの出力先を用意できない: (.*): File name too long", lines[0])
+            self.assertIsNotNone(m, lines[0])
+            self.assertRegex(m.group(1), rf"^{re.escape(logs)}/p{{300}}_\d{{8}}T\d{{6}}_\d+\.log$")
+            self.assertEqual(lines[1], f"対処: {action(config)}")
+            self.assertTrue(os.path.isdir(logs))
+            self.assertEqual(os.listdir(logs), [])
+
+    def test_ut_common_032(self):  # trace: UT-common-032
+        args = ("--config", "/a b", "it's", "")
+        res, config, logs, data = self.run_logged("pass\n", "ut032", args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        want = "開始: ut032 --config '/a b' 'it'\"'\"'s' ''"
+        self.assertEqual(self.log_lines(logs)[0], want)
+        self.assertEqual(self.lines(res.stdout)[0], want)
+
+    def test_ut_common_033(self):  # trace: UT-common-033
+        res, config, logs, data = self.run_logged("pass\n", "ut033", ("x\ny",))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        want = ["開始: ut033 'x", "y'"]
+        self.assertEqual(self.log_lines(logs)[:2], want)
+        self.assertEqual(self.lines(res.stdout)[:2], want)
+
+    def test_ut_common_045(self):  # trace: UT-common-045
+        tail = (
+            "try:\n"
+            "    common.start_log(config.values['log_dir'].value, config, 'ut045', sys.argv[1:], start)\n"
+            "except RuntimeError:\n"
+            "    print('RUNTIME')\n"
+            "    sys.exit(0)\n"
+        )
+        res, config, logs, data = self.run_logged(tail, "ut045")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("RUNTIME", self.lines(res.stdout))
+        log = self.log_lines(logs)  # ログファイルが 1 つだけであることも照らす
+        self.assertEqual(sum(1 for line in log if line.startswith("開始: ")), 1)
+        self.l3(log[-1], 0)
 
 
 if __name__ == "__main__":

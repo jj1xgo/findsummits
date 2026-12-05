@@ -2,17 +2,20 @@
 
 # trace: LLD-common
 
+import atexit
 import errno
 import math
 import os
 import re
+import shlex
 import stat
 import sys
 import time
-from collections.abc import Collection
+import traceback
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import IO, NamedTuple, TextIO
+from typing import IO, NamedTuple, NoReturn, TextIO
 
 # 終了コード（HLD 2.5.1）
 EXIT_OK = 0
@@ -160,16 +163,22 @@ class _State:
 
 
 _state = _State()
+_real_exit = sys.exit  # start_log が sys.exit を差し替える前の関数
 
 
 def _emit(lines: list[str], stream: TextIO, ignore_screen_errors: bool = False) -> None:
-    """渡された全行を、改行で分けてから画面（stream）へ時刻なしで出して flush する。
+    """渡された全行を、改行で分けてから画面（stream）へ時刻なしで出して flush し、続けてログファイルへ時刻付きで書く。
 
-    ログファイルへの書き込みは、ログを始めた後（start_log）の道で足す。
+    ログファイルに書けなくなったとき（G5）と ignore_screen_errors の扱いは、次の Task（シグナルとログの失敗）で足す。
     """
     split = [part for line in lines for part in line.split('\n')]
     stream.write(''.join(f'{line}\n' for line in split))
     stream.flush()
+    if _state.file is None or _state.broken:
+        return
+    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
+    _state.file.write(''.join(f'{stamp} {line}\n' for line in split))
+    _state.file.flush()
 
 
 def log_info(message: str) -> None:
@@ -377,3 +386,96 @@ def load_config(config_path: str, keys: Collection[str], required: Collection[st
         else:
             values[spec.key] = ConfigValue(spec.default, False)
     return Config(path, values)
+
+
+def _quote_args(argv: Sequence[str]) -> str:
+    """起動の引数を、切れ目と中身が読み取れる形で 1 行にする（LLD 2.2 の引用の決まり。shlex.join と同じ）。"""
+    return shlex.join(argv)
+
+
+def _config_lines(config: Config) -> list[str]:
+    """L2 の行（設定ファイルと、設定値を _CONFIG_KEYS の順に）。"""
+    lines = [f'設定ファイル: {config.path}']
+    for spec in _CONFIG_KEYS:
+        if spec.key not in config.values:
+            continue
+        item = config.values[spec.key]
+        shown = '未設定' if item.value is None else str(item.value)
+        source = 'ファイル' if item.from_file and item.value is not None else 'デフォルト'
+        lines.append(f'設定: [{spec.section}] {spec.key} = {shown}（{source}）')
+    return lines
+
+
+def start_log(log_dir: str, config: Config, program: str, argv: Sequence[str], start: StartTime) -> None:
+    """ログファイルを作り、始まりの行を出し、終わりの行と例外の扱いを取り付ける（LLD 2.1.3）。"""
+    global _real_exit
+    if _state.file is not None:
+        raise RuntimeError('start_log は 1 回しか呼べない')
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+    except OSError as e:
+        _log_output_error(log_dir, e, config)
+    path = os.path.join(log_dir, f'{program}_{start.wall:%Y%m%dT%H%M%S}_{os.getpid()}.log')
+    try:
+        file = open(path, 'x', encoding='utf-8', newline='\n')
+    except FileExistsError:
+        log_error(f'同じ名前のログファイルが既にある: {path}', '1 秒以上おいて起動し直す')
+        sys.exit(EXIT_ERROR)
+    except OSError as e:
+        _log_output_error(path, e, config)
+    _state.file = file
+    _state.path = path
+    _state.program = program
+    _state.start = start
+    atexit.register(_finish_log)
+    _real_exit = sys.exit
+    sys.exit = _exit
+    sys.excepthook = _excepthook
+    head = f'開始: {program}' + (f' {_quote_args(argv)}' if argv else '')
+    _emit([head, *_config_lines(config)], sys.stdout)
+
+
+def _log_output_error(path: str, error: OSError, config: Config) -> NoReturn:
+    """G3（ログの出力先を用意できない）を出して EXIT_ERROR で止まる。"""
+    log_error(
+        f'ログの出力先を用意できない: {path}: {error.strerror or error}',
+        f'設定ファイル {config.path} の log_dir と、ディレクトリの権限を確かめてから起動し直す',
+    )
+    sys.exit(EXIT_ERROR)
+
+
+def _exit(code=None) -> NoReturn:
+    """sys.exit の差し替え。終了コードを記録してから、差し替える前の sys.exit を呼ぶ。"""
+    if code is None:
+        _state.exit_code = 0
+    elif isinstance(code, int):
+        _state.exit_code = code
+    else:
+        _state.exit_code = 1
+    _real_exit(code)
+
+
+def _finish_log() -> None:
+    """終わりの行（L3）をログファイルと標準出力に出して閉じる（atexit から呼ばれる）。"""
+    code = _state.exit_code if _state.exit_code is not None else 0
+    end = datetime.now().astimezone().isoformat(timespec='seconds')
+    assert _state.start is not None and _state.file is not None
+    seconds = time.monotonic() - _state.start.mono
+    text = f'終了: 終了コード {code}、終了時刻 {end}、所要時間 {seconds:.3f} 秒'
+    _state.file.write(f'{end} {text}\n')
+    _state.file.flush()
+    _state.file.close()
+    sys.stdout.write(f'{text}\n')
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+
+def _excepthook(exc_type, exc, tb) -> None:
+    """捕まらなかった例外で止まるとき、G7 と Traceback を標準エラー出力とログファイルに出す。"""
+    _state.exit_code = EXIT_ERROR
+    log_error(
+        f'予期しない例外で止まった: {exc_type.__name__}: {exc}',
+        'このメッセージと続く Traceback をログファイルから（ログに書けなかったときは画面から）写して開発者に知らせる',
+    )
+    trace = ''.join(traceback.format_exception(exc_type, exc, tb)).removesuffix('\n')
+    _emit(trace.split('\n'), sys.stderr)
