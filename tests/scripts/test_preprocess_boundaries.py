@@ -23,6 +23,10 @@ from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
 
+import shapely
+import shapely.errors
+import shapely.geometry
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 common = importlib.import_module("common")
@@ -962,6 +966,127 @@ class ValidateTest(BoundariesCase):
                 code, out, stderr = self.validate_stop(change)
                 expected = err(template.format(names, self.source()), action)
                 self.assertEqual((code, out, stderr), (1, "", expected))
+
+
+
+NT_CODES = ("01695", "01696", "01697", "01698", "01699", "01700")
+
+
+class BuildTest(BoundariesCase):
+    """build_regions・build_municipalities・split_nt_polygons のケース。"""
+
+    def feature_index(self, name):
+        return [row[0] for row in HLD_REGIONS].index(name)
+
+    def load(self, doc):
+        feats, _, _ = self.call_capturing(self.load_small, doc)
+        return feats
+
+    def source(self):
+        return os.path.join(self.tmp, "data", "ref", "N03-20250101_GML.zip") + " の N03-20250101.geojson"
+
+    def test_ut_preprocess_boundaries_016(self):  # trace: UT-preprocess_boundaries-016
+        doc = small_n03()
+        aichi = doc["features"][self.feature_index("愛知県")]
+        extra = json.loads(json.dumps(aichi))
+        extra["properties"].update({"N03_001": "愛知県", "N03_004": "市60", "N03_007": "90060"})
+        w, s, e, n = 120.1, 25.0, 120.15, 25.1
+        extra["geometry"]["coordinates"] = [[[[w, s], [e, s], [e, n], [w, n], [w, s]]]]
+        doc["features"].append(extra)
+        miyagi = doc["features"][self.feature_index("宮城県")]
+        ring = miyagi["geometry"]["coordinates"][0][0]
+        (mw, ms), (me, mn) = ring[0], ring[2]
+        cx, cy = (mw + me) / 2, (ms + mn) / 2
+        outer = [[mw, ms], [mw, mn], [me, mn], [me, ms], [mw, ms]]  # 時計回り
+        d = 0.01
+        hole = [[cx - d, cy - d], [cx + d, cy - d], [cx + d, cy + d], [cx - d, cy + d], [cx - d, cy - d]]  # 反時計回り
+        miyagi["geometry"]["coordinates"] = [[outer, hole]]
+        feats = self.load(doc)
+        result = pb.build_regions(feats)
+        self.assertEqual(len(result), 60)
+        got = [tuple(f["properties"].values()) for f in result]
+        want = [(a, c, name) for name, a, c in sorted(HLD_REGIONS, key=lambda r: (r[1], r[2]))]
+        self.assertEqual(got, want)
+        self.assertEqual(got[0][:2], ("JA", "AC"))
+        self.assertEqual(got[-1][:2], ("JA8", "TC"))
+        for f in result:
+            self.assertEqual(list(f), ["type", "properties", "geometry"])
+            self.assertEqual(f["type"], "Feature")
+            self.assertEqual(list(f["properties"]), ["assoc", "area_code", "region_name"])
+        by_name = {f["properties"]["region_name"]: f for f in result}
+        nemuro = by_name["根室振興局"]["geometry"]
+        self.assertEqual(nemuro["type"], "MultiPolygon")
+        self.assertEqual(len(nemuro["coordinates"]), 8)
+        aichi_geom = by_name["愛知県"]["geometry"]
+        self.assertEqual(aichi_geom["type"], "Polygon")
+        expected = shapely.union_all([shapely.box(120.0, 25.0, 120.1, 25.1), shapely.box(w, s, e, n)])
+        self.assertTrue(shapely.geometry.shape(aichi_geom).equals(expected))
+        self.assertTrue(shapely.LinearRing(aichi_geom["coordinates"][0]).is_ccw)
+        miyagi_geom = by_name["宮城県"]["geometry"]
+        self.assertEqual(miyagi_geom["type"], "Polygon")
+        self.assertEqual(len(miyagi_geom["coordinates"]), 2)
+        self.assertTrue(shapely.LinearRing(miyagi_geom["coordinates"][0]).is_ccw)
+        self.assertFalse(shapely.LinearRing(miyagi_geom["coordinates"][1]).is_ccw)
+
+    def municipality_codes(self, skip=()):
+        return [c for c in (*NT_CODES, *(f"9{i:04d}" for i in range(60))) if c not in skip]
+
+    def test_ut_preprocess_boundaries_017(self):  # trace: UT-preprocess_boundaries-017
+        doc = small_n03()
+        doc["features"][0]["properties"].update({"N03_004": "札幌市", "N03_005": "中央区"})
+        doc["features"][1]["properties"]["N03_005"] = ""
+        ring = doc["features"][2]["geometry"]["coordinates"][0][0]
+        (w, s), (e, n) = ring[0], ring[2]
+        cw = [[w, s], [w, n], [e, n], [e, s], [w, s]]
+        doc["features"][2]["geometry"]["coordinates"] = [[cw]]
+        result = pb.build_municipalities(self.load(doc))
+        codes = [f["properties"]["code"] for f in result]
+        self.assertEqual(len(result), 66)
+        self.assertEqual(codes, self.municipality_codes())
+        self.assertEqual((codes[0], codes[-1]), ("01695", "90059"))
+        by_code = {f["properties"]["code"]: f for f in result}
+        self.assertEqual(len(by_code["01695"]["geometry"]["coordinates"]), 2)
+        for f in result:
+            self.assertEqual(f["geometry"]["type"], "MultiPolygon")
+            self.assertEqual(list(f), ["type", "properties", "geometry"])
+            self.assertEqual(list(f["properties"]), ["prefecture", "municipality", "code"])
+        self.assertEqual(by_code["90000"]["properties"]["municipality"], "札幌市中央区")
+        self.assertEqual(by_code["90001"]["properties"]["municipality"], "市01")
+        coords = json.loads(json.dumps(by_code["90002"]["geometry"]["coordinates"]))
+        self.assertEqual(coords, [[cw]])
+
+    def test_ut_preprocess_boundaries_019(self):  # trace: UT-preprocess_boundaries-019
+        nt, other = pb.split_nt_polygons(self.load(small_n03()))
+        self.assertEqual((len(nt), len(other)), (7, 60))
+
+    def test_ut_preprocess_boundaries_033(self):  # trace: UT-preprocess_boundaries-033
+        doc = small_n03()
+        doc["features"][5]["geometry"] = {"type": "Polygon", "coordinates": []}
+        result = pb.build_municipalities(self.load(doc))
+        codes = [f["properties"]["code"] for f in result]
+        self.assertEqual(len(result), 65)
+        self.assertNotIn("90005", codes)
+        self.assertEqual(codes, self.municipality_codes(skip=("90005",)))
+
+    def test_ut_preprocess_boundaries_036(self):  # trace: UT-preprocess_boundaries-036
+        feats = self.load(small_n03())
+        action = f"このメッセージを写して開発者に知らせる（N03 のポリゴンが不正な形かもしれない）。{RERUN}"
+        cases = [
+            ("a", mock.Mock(side_effect=shapely.errors.GEOSException("x")), "地域 愛知県 を合わせる（dissolve）: x"),
+            (
+                "b",
+                mock.Mock(return_value=shapely.GeometryCollection()),
+                "地域 愛知県 を合わせる（dissolve）: 合わせた結果が面でない: GeometryCollection",
+            ),
+        ]
+        for label, fake, middle in cases:
+            with self.subTest(label), mock.patch.object(pb.shapely, "union_all", fake):
+                code, out, stderr = self.call_stopping(pb.build_regions, feats)
+                self.assertEqual((code, out), (1, ""))
+                lines = stderr.split("\n")
+                self.assertTrue(lines[0].startswith(f"ERROR: ポリゴンの計算ができない: {middle}（"), lines[0])
+                self.assertTrue(lines[0].endswith(f"（{self.source()}）"), lines[0])
+                self.assertEqual(lines[1], f"対処: {action}")
 
 
 if __name__ == "__main__":

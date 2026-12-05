@@ -22,6 +22,7 @@ import common
 import shapely
 import shapely.errors
 import shapely.geometry
+from shapely.geometry.polygon import orient
 
 # 定数（LLD 3.1.2。どれも内部）
 _SOURCE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -521,6 +522,80 @@ def validate_n03(features: Sequence[N03Feature]) -> None:
             'N03 行政区域 ZIP が正しいかを確かめる。正しければ、行政区域コードの変更なので、'
             f'preprocess_boundaries の北方領土 6 村のコードを直す（開発者に知らせる）。{_rerun()}',
         )
+
+
+def _stop_geometry(step: str, reason: str) -> NoReturn:
+    """BF2。"""
+    _stop(
+        f'ポリゴンの計算ができない: {step}: {reason}（{_n03_source}）',
+        f'このメッセージを写して開発者に知らせる（N03 のポリゴンが不正な形かもしれない）。{_rerun()}',
+    )
+
+
+def _by_wkb(polygons) -> list:
+    """ポリゴンを WKB（リトルエンディアン）のバイト列の昇順に並べる（結果を入力の並びによらなくするため）。"""
+    return sorted(polygons, key=lambda p: shapely.to_wkb(p, byte_order=1))
+
+
+def build_regions(features: Sequence[N03Feature]) -> list[dict]:
+    """市区町村のポリゴンを地域ごとに合わせ（dissolve）、地域のフィーチャを作る（LLD 3.1.3）。"""
+    per_region: list[list] = [[] for _ in _REGIONS]
+    for f in features:
+        per_region[_region_of(f)].extend(f.polygons)
+    result = []
+    for (name, assoc, area_code), polygons in zip(_REGIONS, per_region, strict=True):
+        step = f'地域 {name} を合わせる（dissolve）'
+        try:
+            merged = shapely.union_all(_by_wkb(polygons))
+        except shapely.errors.GEOSException as e:
+            _stop_geometry(step, _reason(e))
+        if merged.is_empty or merged.geom_type not in ('Polygon', 'MultiPolygon'):
+            _stop_geometry(step, f'合わせた結果が面でない: {merged.geom_type}')
+        if merged.geom_type == 'Polygon':
+            geometry = orient(merged, sign=1.0)
+        else:
+            geometry = shapely.geometry.MultiPolygon([orient(p, sign=1.0) for p in merged.geoms])
+        result.append(
+            {
+                'type': 'Feature',
+                'properties': {'assoc': assoc, 'area_code': area_code, 'region_name': name},
+                'geometry': shapely.geometry.mapping(geometry),
+            }
+        )
+    result.sort(key=lambda feature: (feature['properties']['assoc'], feature['properties']['area_code']))
+    return result
+
+
+def build_municipalities(features: Sequence[N03Feature]) -> list[dict]:
+    """市区町村のフィーチャを作る。同じ行政区域コードのポリゴンは 1 つの MultiPolygon にまとめるだけで、合わせない。"""
+    by_code: dict[str, list[N03Feature]] = {}
+    for f in features:
+        by_code.setdefault(f.n03_007, []).append(f)
+    result = []
+    for code in sorted(by_code):
+        group = by_code[code]
+        polygons = [p for f in group for p in f.polygons]
+        if not polygons:
+            continue
+        first = group[0]
+        municipality = first.n03_004 + (first.n03_005 or '')
+        result.append(
+            {
+                'type': 'Feature',
+                'properties': {'prefecture': first.n03_001, 'municipality': municipality, 'code': code},
+                'geometry': shapely.geometry.mapping(shapely.geometry.MultiPolygon(_by_wkb(polygons))),
+            }
+        )
+    return result
+
+
+def split_nt_polygons(features: Sequence[N03Feature]) -> tuple[list, list]:
+    """北方領土 6 村のポリゴンと、それ以外のポリゴンに分ける（フィーチャの順、フィーチャの中の順）。"""
+    nt: list = []
+    other: list = []
+    for f in features:
+        (nt if f.n03_007 in _NT_CODES else other).extend(f.polygons)
+    return nt, other
 
 
 def main() -> None:
