@@ -161,6 +161,34 @@ class BoundariesCase(unittest.TestCase):
         self.addCleanup(self._reap, proc)
         return self.collect_child(proc, deadline)
 
+    def write_zip(self, data_dir, n03, *, zip_date="20250101", member=None):
+        """UT 3.1 の「一時の ZIP」。member が "" なら N03 の項目を置かない。ZIP のパスを返す。"""
+        ref = os.path.join(data_dir, "ref")
+        os.makedirs(ref, exist_ok=True)
+        path = os.path.join(ref, f"N03-{zip_date}_GML.zip")
+        body = n03 if isinstance(n03, bytes) else json.dumps(n03, ensure_ascii=False).encode("utf-8")
+        name = f"N03-{zip_date}.geojson" if member is None else member
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            if name:
+                zf.writestr(name, body)
+            zf.writestr(f"N03-{zip_date}_prefecture.geojson", b"{}")
+        return path
+
+    def load_small(self, n03):
+        data = os.path.join(self.tmp, "data")
+        zip_path = self.write_zip(data, n03)
+        return pb.load_n03_features(zip_path, "20250101")
+
+    def fresh_data(self):
+        data = os.path.join(self.tmp, "data")
+        if os.path.lexists(data):
+            shutil.rmtree(data)
+        os.makedirs(data)
+        return data
+
+    def assert_tmp_empty(self):
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
+
 
 class ArgsTileTest(BoundariesCase):
     def test_ut_preprocess_boundaries_001(self):  # trace: UT-preprocess_boundaries-001
@@ -600,34 +628,6 @@ def bv(first_line):
 
 
 class LoadN03Test(BoundariesCase):
-    def write_zip(self, data_dir, n03, *, zip_date="20250101", member=None):
-        """UT 3.1 の「一時の ZIP」。member が "" なら N03 の項目を置かない。ZIP のパスを返す。"""
-        ref = os.path.join(data_dir, "ref")
-        os.makedirs(ref, exist_ok=True)
-        path = os.path.join(ref, f"N03-{zip_date}_GML.zip")
-        body = n03 if isinstance(n03, bytes) else json.dumps(n03, ensure_ascii=False).encode("utf-8")
-        name = f"N03-{zip_date}.geojson" if member is None else member
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-            if name:
-                zf.writestr(name, body)
-            zf.writestr(f"N03-{zip_date}_prefecture.geojson", b"{}")
-        return path
-
-    def load_small(self, n03):
-        data = os.path.join(self.tmp, "data")
-        zip_path = self.write_zip(data, n03)
-        return pb.load_n03_features(zip_path, "20250101")
-
-    def fresh_data(self):
-        data = os.path.join(self.tmp, "data")
-        if os.path.lexists(data):
-            shutil.rmtree(data)
-        os.makedirs(data)
-        return data
-
-    def assert_tmp_empty(self):
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
-
     def test_ut_preprocess_boundaries_009(self):  # trace: UT-preprocess_boundaries-009
         n03 = small_n03()
         zip_path = self.write_zip(os.path.join(self.tmp, "data"), n03)
@@ -784,6 +784,184 @@ class LoadN03Test(BoundariesCase):
             self.assertTrue(lines[0].endswith(": No space left on device"), lines[0])
             self.assertEqual(lines[1], f"対処: {action}")
             self.assert_tmp_empty()
+
+
+
+ACTION_ZIP_OK = f"N03 行政区域 ZIP が正しいかを確かめる（入手し直して置き換える）。{RERUN}"
+ACTION_TABLE = (
+    "N03 行政区域 ZIP が正しいかを確かめる。正しければ、都道府県か振興局の再編か改称なので、"
+    f"preprocess_boundaries の地域の対応表を直す（開発者に知らせる）。{RERUN}"
+)
+ACTION_NT = (
+    "N03 行政区域 ZIP が正しいかを確かめる。正しければ、行政区域コードの変更なので、"
+    f"preprocess_boundaries の北方領土 6 村のコードを直す（開発者に知らせる）。{RERUN}"
+)
+MORE = "ほか 1 件"
+
+
+class ValidateTest(BoundariesCase):
+    """validate_n03 のケース。"""
+
+    def source(self):
+        return os.path.join(self.tmp, "data", "ref", "N03-20250101_GML.zip") + " の N03-20250101.geojson"
+
+    def validate_stop(self, change):
+        """小さな N03 に change を当てて読み（止まらないこと）、validate_n03 が止まる結果を返す。"""
+        doc = small_n03()
+        change(doc["features"])
+        feats, _, _ = self.call_capturing(self.load_small, doc)
+        return self.call_stopping(pb.validate_n03, feats)
+
+    def region_index(self, name):
+        return [row[0] for row in HLD_REGIONS].index(name)
+
+    def test_ut_preprocess_boundaries_012(self):  # trace: UT-preprocess_boundaries-012
+        def prop(key, value):
+            def go(f):
+                f[2]["properties"][key] = value
+
+            return go
+
+        def drop_key(f):
+            del f[2]["properties"]["N03_007"]
+
+        def geometry(value):
+            def go(f):
+                f[2]["geometry"] = value
+
+            return go
+
+        def two(f):
+            f[1]["properties"]["N03_007"] = None
+            f[2]["geometry"] = None
+
+        def no_type(f):
+            del f[2]["geometry"]["type"]
+
+        cases = [
+            ("a", prop("N03_001", None), 3, "N03_001 が空でない文字列でない"),
+            ("b", prop("N03_004", ""), 3, "N03_004 が空でない文字列でない"),
+            ("c", drop_key, 3, "N03_007 が空でない文字列でない"),
+            ("d", prop("N03_002", 1), 3, "N03_002 が文字列でも null でもない"),
+            ("e", prop("N03_005", []), 3, "N03_005 が文字列でも null でもない"),
+            ("f", geometry(None), 3, "幾何が無い"),
+            ("g", geometry({"type": "Point", "coordinates": [0, 0]}), 3, '幾何の種類が "Point"'),
+            ("h", two, 2, "N03_007 が空でない文字列でない"),
+            ("i", no_type, 3, "幾何が無い"),
+        ]
+        for label, change, index, detail in cases:
+            with self.subTest(label):
+                self.fresh_data()
+                code, out, stderr = self.validate_stop(change)
+                expected = err(
+                    "N03 の GeoJSON に属性か幾何の欠けたフィーチャがある: "
+                    f"{self.source()} の {index} 番目のフィーチャ（{detail}）",
+                    ACTION_ZIP_OK,
+                )
+                self.assertEqual((code, out, stderr), (1, "", expected))
+
+    def test_ut_preprocess_boundaries_013(self):  # trace: UT-preprocess_boundaries-013
+        aichi = self.region_index("愛知県")
+        ishikari = self.region_index("石狩振興局")
+
+        def rename(index, key, value):
+            def go(f):
+                f[index]["properties"][key] = value
+
+            return go
+
+        def eleven(f):
+            for i in range(11):
+                f[i]["properties"]["N03_001"] = "県" + "ABCDEFGHIJK"[i]
+
+        def dup(f):
+            for i, name in enumerate(("県B", "県A", "県B")):
+                f[i]["properties"]["N03_001"] = name
+
+        cases = [
+            ("a", rename(aichi, "N03_001", "テスト県"), "テスト県"),
+            ("b", rename(ishikari, "N03_002", "石狩支庁"), "北海道/石狩支庁"),
+            ("c", rename(ishikari, "N03_002", "東京都"), "北海道/東京都"),
+            ("d", rename(aichi, "N03_001", "石狩振興局"), "石狩振興局"),
+            ("e", eleven, "・".join("県" + c for c in "ABCDEFGHIJ") + " " + MORE),
+            ("f", dup, "県A・県B"),
+        ]
+        for label, change, names in cases:
+            with self.subTest(label):
+                self.fresh_data()
+                code, out, stderr = self.validate_stop(change)
+                expected = err(
+                    f"N03 の都道府県名か振興局名が地域の対応表に無い: {names}（{self.source()}）", ACTION_TABLE
+                )
+                self.assertEqual((code, out, stderr), (1, "", expected))
+
+    def test_ut_preprocess_boundaries_014(self):  # trace: UT-preprocess_boundaries-014
+        def add_nt(key, value):
+            def go(f):
+                copy = json.loads(json.dumps(f[61]))  # 01696 のフィーチャ
+                copy["properties"][key] = value
+                f.append(copy)
+
+            return go
+
+        def eleven_copies(f):
+            originals = [json.loads(json.dumps(f[i])) for i in range(11)]
+            for orig in reversed(originals):
+                orig["properties"]["N03_004"] = "村9"
+                f.append(orig)
+
+        cases = [
+            ("a", add_nt("N03_004", "村9"), "01696"),
+            ("b", add_nt("N03_005", ""), "01696"),
+            ("c", add_nt("N03_001", "青森県"), "01696"),
+            ("d", eleven_copies, "・".join(f"9{i:04d}" for i in range(10)) + " " + MORE),
+        ]
+        for label, change, codes in cases:
+            with self.subTest(label):
+                self.fresh_data()
+                code, out, stderr = self.validate_stop(change)
+                expected = err(
+                    f"同じ行政区域コードで都道府県名か市区町村名が食い違う: {codes}（{self.source()}）", ACTION_ZIP_OK
+                )
+                self.assertEqual((code, out, stderr), (1, "", expected))
+
+    def test_ut_preprocess_boundaries_015(self):  # trace: UT-preprocess_boundaries-015
+        aichi = self.region_index("愛知県")
+        tokachi = self.region_index("十勝総合振興局")
+        nt_1698 = 60 + 3
+
+        def remove(*indexes):
+            def go(f):
+                for i in sorted(indexes, reverse=True):
+                    del f[i]
+
+            return go
+
+        def geometry(index, value):
+            def go(f):
+                f[index]["geometry"] = value
+
+            return go
+
+        empty_multi = {"type": "MultiPolygon", "coordinates": []}
+        empty_poly = {"type": "Polygon", "coordinates": []}
+        bv7 = "ポリゴンが 1 つも無い地域がある: {}（{}）"
+        bv8 = "北方領土 6 村のポリゴンが N03 に無い: {}（{}）"
+        cases = [
+            ("a", remove(aichi), bv7, "愛知県", ACTION_TABLE),
+            ("b", remove(aichi, tokachi), bv7, "愛知県・十勝総合振興局", ACTION_TABLE),
+            ("c", geometry(aichi, empty_multi), bv7, "愛知県", ACTION_TABLE),
+            ("d", remove(nt_1698), bv8, "01698", ACTION_NT),
+            ("e", remove(nt_1698, aichi), bv7, "愛知県", ACTION_TABLE),
+            ("f", geometry(aichi, empty_poly), bv7, "愛知県", ACTION_TABLE),
+            ("g", geometry(nt_1698, empty_poly), bv8, "01698", ACTION_NT),
+        ]
+        for label, change, template, names, action in cases:
+            with self.subTest(label):
+                self.fresh_data()
+                code, out, stderr = self.validate_stop(change)
+                expected = err(template.format(names, self.source()), action)
+                self.assertEqual((code, out, stderr), (1, "", expected))
 
 
 if __name__ == "__main__":

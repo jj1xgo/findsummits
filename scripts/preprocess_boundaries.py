@@ -424,6 +424,105 @@ def load_n03_features(zip_path: str, zip_date: str) -> list[N03Feature]:
     return result
 
 
+_HOKKAIDO = '北海道'
+_REGION_INDEX_HOKKAIDO = {row[0]: i for i, row in enumerate(_REGIONS) if row[1] == 'JA8'}
+_REGION_INDEX_OTHER = {row[0]: i for i, row in enumerate(_REGIONS) if row[1] != 'JA8'}
+
+
+def _region_of(feature: N03Feature) -> int | None:
+    """フィーチャが入る地域の _REGIONS の添字。表に無い名前なら None（LLD 3.1.3 の validate_n03 の 2）。
+
+    北海道は n03_002 を振興局の名前で引き、ほかは n03_001 を都府県の名前で引く。
+    """
+    if feature.n03_001 == _HOKKAIDO:
+        name, table = feature.n03_002, _REGION_INDEX_HOKKAIDO
+    else:
+        name, table = feature.n03_001, _REGION_INDEX_OTHER
+    return table.get(name) if isinstance(name, str) else None
+
+
+def _limited(items: Sequence[str]) -> str:
+    """BV5・BV6 の並べ方。先頭から _LIST_LIMIT 件までを `・` でつなぎ、超えれば ` ほか {k} 件` を付ける。"""
+    text = '・'.join(items[:_LIST_LIMIT])
+    if len(items) > _LIST_LIMIT:
+        text += f' ほか {len(items) - _LIST_LIMIT} 件'
+    return text
+
+
+def validate_n03(features: Sequence[N03Feature]) -> None:
+    """読んだ N03 を検証し、最初に当たった誤りのメッセージで止まる（LLD 3.1.3）。BV4〜BV8 の順。"""
+    check_zip = f'N03 行政区域 ZIP が正しいかを確かめる（入手し直して置き換える）。{_rerun()}'
+    # 1. 属性と幾何の欠け（BV4）
+    for f in features:
+        detail = None
+        for key, value in (('N03_001', f.n03_001), ('N03_004', f.n03_004), ('N03_007', f.n03_007)):
+            if not isinstance(value, str) or value == '':
+                detail = f'{key} が空でない文字列でない'
+                break
+        if detail is None:
+            for key, value in (('N03_002', f.n03_002), ('N03_005', f.n03_005)):
+                if value is not None and not isinstance(value, str):
+                    detail = f'{key} が文字列でも null でもない'
+                    break
+        if detail is None:
+            if f.geom_type is None:
+                detail = '幾何が無い'
+            elif f.geom_type not in ('Polygon', 'MultiPolygon'):
+                detail = f'幾何の種類が {json.dumps(f.geom_type, ensure_ascii=False)}'
+        if detail is not None:
+            _stop(
+                'N03 の GeoJSON に属性か幾何の欠けたフィーチャがある: '
+                f'{_n03_source} の {f.index} 番目のフィーチャ（{detail}）',
+                check_zip,
+            )
+    table_hint = (
+        'N03 行政区域 ZIP が正しいかを確かめる。正しければ、都道府県か振興局の再編か改称なので、'
+        f'preprocess_boundaries の地域の対応表を直す（開発者に知らせる）。{_rerun()}'
+    )
+    # 2. 表に無い名前（BV5）
+    unknown: set[str] = set()
+    for f in features:
+        if _region_of(f) is None:
+            if f.n03_001 == _HOKKAIDO:
+                unknown.add(f'{_HOKKAIDO}/{"null" if f.n03_002 is None else f.n03_002}')
+            else:
+                unknown.add(f.n03_001)
+    if unknown:
+        _stop(
+            f'N03 の都道府県名か振興局名が地域の対応表に無い: {_limited(sorted(unknown))}（{_n03_source}）',
+            table_hint,
+        )
+    # 3. 同じコードでの食い違い（BV6）
+    seen: dict[str, set[tuple]] = {}
+    for f in features:
+        seen.setdefault(f.n03_007, set()).add((f.n03_001, f.n03_004, f.n03_005))
+    clashing = sorted(code for code, combos in seen.items() if len(combos) > 1)
+    if clashing:
+        _stop(
+            f'同じ行政区域コードで都道府県名か市区町村名が食い違う: {_limited(clashing)}（{_n03_source}）',
+            check_zip,
+        )
+    # 4. ポリゴンの無い地域（BV7）
+    counts = [0] * len(_REGIONS)
+    for f in features:
+        counts[_region_of(f)] += len(f.polygons)
+    empty = [_REGIONS[i][0] for i, n in enumerate(counts) if n == 0]
+    if empty:
+        _stop(f'ポリゴンが 1 つも無い地域がある: {"・".join(empty)}（{_n03_source}）', table_hint)
+    # 5. 北方領土 6 村の欠け（BV8）
+    nt_counts = dict.fromkeys(_NT_CODES, 0)
+    for f in features:
+        if f.n03_007 in nt_counts:
+            nt_counts[f.n03_007] += len(f.polygons)
+    missing = sorted(code for code, n in nt_counts.items() if n == 0)
+    if missing:
+        _stop(
+            f'北方領土 6 村のポリゴンが N03 に無い: {"・".join(missing)}（{_n03_source}）',
+            'N03 行政区域 ZIP が正しいかを確かめる。正しければ、行政区域コードの変更なので、'
+            f'preprocess_boundaries の北方領土 6 村のコードを直す（開発者に知らせる）。{_rerun()}',
+        )
+
+
 def main() -> None:
     pass
 
