@@ -44,7 +44,7 @@ IMPLEMENTED_STAGES = frozenset()
 # 閉じた単位（LLD の ID）。製造（COD）で単位を閉じる変更で足し、その単位の T2・T5 を段より先に常に効かせる。
 # 外すのは、再審査の No-Go で LLD か UT を CONFIRMED_STAGES から外すとき（空にする）と、取りまとめのときだけ
 # （docs/03_development.md §4・6.2・7.4、ADR-OPS-017）。重複を T1 で見るので tuple にする
-CLOSED_UNITS = ('LLD-common',)
+CLOSED_UNITS = ('LLD-common', 'LLD-preprocess_boundaries')
 
 # 単体テスト仕様書（50_UT.md）にカバレッジ項目の表を必ず置くモジュール（LLD の ID。ADR-OPS-013）。
 # ここにあるモジュールの節は、正しい表がちょうど 1 つ無ければ止める。ほかの節は、表を置いたときだけ照らす
