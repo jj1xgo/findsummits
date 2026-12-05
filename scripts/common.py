@@ -572,3 +572,80 @@ def _excepthook(exc_type, exc, tb) -> None:
         _emit(trace.split('\n'), sys.stderr, ignore_screen_errors=True)
     except LogWriteError:
         pass
+
+
+_MESH_ACTION = '--mesh に、4 桁のメッシュコードか、メッシュコードを 1 行 1 件で書いたファイルのパスを渡す'
+_MESH_LINE_ACTION = '1 行に 4 桁のメッシュコードを 1 つずつ書く。空行と # で始まる行は読まない'
+
+
+def _parse_mesh_lines(text: str) -> tuple[set[str], int | None, str | None]:
+    """メッシュコードの行を読む（LLD 2.1.3）。
+
+    (有効な行の集合, 最初の誤りの行番号, その行の中身)を返す。誤りが無ければ後ろの 2 つは None。
+    """
+    meshes: set[str] = set()
+    for line_no, raw in enumerate(text.split('\n'), start=1):
+        line = raw.strip(' \t\r')
+        if line == '' or line.startswith('#'):
+            continue
+        if not re.fullmatch(r'[0-9]{4}', line):
+            return meshes, line_no, line
+        meshes.add(line)
+    return meshes, None, None
+
+
+def _read_mesh_text(path: str) -> str:
+    """メッシュコードのファイルを UTF-8（先頭の BOM は 1 つだけ除く）で読む。"""
+    with _open_input(path, 'r', encoding='utf-8-sig', newline='') as f:
+        return f.read()
+
+
+def read_mesh_arg(value: str) -> set[str]:
+    """`--mesh` の値（4 桁のメッシュコードか、リストのファイルのパス）を読み、メッシュコードの集合を返す。"""
+    if value == '':
+        log_error('--mesh の値が空', _MESH_ACTION)
+        sys.exit(EXIT_USAGE)
+    if re.fullmatch(r'[0-9]{4}', value):
+        return {value}
+    path = os.path.abspath(value)
+    try:
+        text = _read_mesh_text(path)
+    except (FileNotFoundError, NotADirectoryError):
+        log_error(f'--mesh のファイルが無い: {path}', _MESH_ACTION)
+        sys.exit(EXIT_USAGE)
+    except UnicodeDecodeError:
+        log_error(f'--mesh のファイルを読めない: {path}: UTF-8 として読めない', _CF2_ACTION)
+        sys.exit(EXIT_USAGE)
+    except OSError as e:
+        log_error(f'--mesh のファイルを読めない: {path}: {e.strerror or e}', _CF2_ACTION)
+        sys.exit(EXIT_USAGE)
+    meshes, line_no, line = _parse_mesh_lines(text)
+    if line_no is not None:
+        log_error(f'--mesh のファイルの {line_no} 行目が 4 桁の数字でない: {path}: {line}', _MESH_LINE_ACTION)
+        sys.exit(EXIT_USAGE)
+    if not meshes:
+        log_error(f'--mesh のファイルにメッシュコードが 1 つも無い: {path}', _MESH_LINE_ACTION)
+        sys.exit(EXIT_USAGE)
+    return meshes
+
+
+def read_mesh_list_file(path: str, guidance: str | None) -> set[str]:
+    """メッシュコードのリストのファイルを読み、集合を返す。有効な行が無ければ空の集合。誤りは EXIT_ERROR で止まる。"""
+    path = os.path.abspath(path)
+    action = guidance if guidance is not None else f'ファイル {path} があり、読み取れることを確かめる'
+    try:
+        text = _read_mesh_text(path)
+    except (FileNotFoundError, NotADirectoryError):
+        log_error(f'メッシュコードのリストが無い: {path}', action)
+        sys.exit(EXIT_ERROR)
+    except UnicodeDecodeError:
+        log_error(f'メッシュコードのリストを読めない: {path}: UTF-8 として読めない', action)
+        sys.exit(EXIT_ERROR)
+    except OSError as e:
+        log_error(f'メッシュコードのリストを読めない: {path}: {e.strerror or e}', action)
+        sys.exit(EXIT_ERROR)
+    meshes, line_no, line = _parse_mesh_lines(text)
+    if line_no is not None:
+        log_error(f'メッシュコードのリストの {line_no} 行目が 4 桁の数字でない: {path}: {line}', action)
+        sys.exit(EXIT_ERROR)
+    return meshes

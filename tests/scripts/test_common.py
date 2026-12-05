@@ -1195,5 +1195,280 @@ class ExitPathTest(CommonCase):
         self.l3(log[-1], 1)
 
 
+MESH_ACTION_A = "--mesh に、4 桁のメッシュコードか、メッシュコードを 1 行 1 件で書いたファイルのパスを渡す"
+MESH_ACTION_LINES = "1 行に 4 桁のメッシュコードを 1 つずつ書く。空行と # で始まる行は読まない"
+READ_ACTION = "ファイルの読み取りの権限と、UTF-8 で保存されていることを確かめる"
+
+
+def a2(path):
+    return err(f"--mesh のファイルが無い: {path}", MESH_ACTION_A)
+
+
+def a3(path, reason):
+    return err(f"--mesh のファイルを読めない: {path}: {reason}", READ_ACTION)
+
+
+def a4(path, line_no, line):
+    return err(f"--mesh のファイルの {line_no} 行目が 4 桁の数字でない: {path}: {line}", MESH_ACTION_LINES)
+
+
+def a5(path):
+    return err(f"--mesh のファイルにメッシュコードが 1 つも無い: {path}", MESH_ACTION_LINES)
+
+
+def r_action(path, guidance):
+    return guidance if guidance is not None else f"ファイル {path} があり、読み取れることを確かめる"
+
+
+def r1(path, guidance=None):
+    return err(f"メッシュコードのリストが無い: {path}", r_action(path, guidance))
+
+
+def r2(path, reason, guidance=None):
+    return err(f"メッシュコードのリストを読めない: {path}: {reason}", r_action(path, guidance))
+
+
+def r3(path, line_no, line, guidance=None):
+    return err(f"メッシュコードのリストの {line_no} 行目が 4 桁の数字でない: {path}: {line}", r_action(path, guidance))
+
+
+# LLD 2.1.3 のメッシュの読み方のテストベクトル MV-01〜MV-21。結果は ('ok', 集合)・('err', 行番号, 行)・('utf8',)。
+FULLWIDTH_5339 = "\uff15\uff13\uff13\uff19"  # 全角の数字の 5339
+MESH_VECTORS = (
+    ("MV-01", b"5339\n", ("ok", {"5339"})),
+    ("MV-02", b" 5339 \r\n\t5340\n", ("ok", {"5339", "5340"})),
+    ("MV-03", b"\xef\xbb\xbf5339\n", ("ok", {"5339"})),
+    ("MV-04", b"# c\n\n5339\n5339\n", ("ok", {"5339"})),
+    ("MV-05", b"5339", ("ok", {"5339"})),
+    ("MV-06", b"#only\n  \n", ("ok", set())),
+    ("MV-07", b"", ("ok", set())),
+    ("MV-08", b"#a\x00b\n5339\n", ("ok", {"5339"})),
+    ("MV-09", b"5339\n53a9\n5340\n12\n", ("err", 2, "53a9")),
+    ("MV-10", b"5339\n\xef\xbb\xbf5340\n", ("err", 2, "﻿5340")),
+    ("MV-11", b"\xef\xbb\xbf\xef\xbb\xbf5339\n", ("err", 1, "﻿5339")),
+    ("MV-12", b"53\x0039\n", ("err", 1, "53\x0039")),
+    ("MV-13", (FULLWIDTH_5339 + "\n").encode("utf-8"), ("err", 1, FULLWIDTH_5339)),
+    ("MV-14", b"5339\r5340\n", ("err", 1, "5339\r5340")),
+    ("MV-15", b"\x0b5339\n", ("err", 1, "\x0b5339")),
+    ("MV-16", b"\xff\xfe", ("utf8",)),
+    ("MV-17", b"\xed\xa0\x80\n", ("utf8",)),
+    ("MV-18", b"#\xf4\x90\x80\x80\n5339\n", ("utf8",)),
+    ("MV-19", b"#\xf8\x88\x80\x80\x80\n5339\n", ("utf8",)),
+    ("MV-20", b"#\xc0\x80\n5339\n", ("utf8",)),
+    ("MV-21", b" # c\n5339\n", ("ok", {"5339"})),
+)
+
+
+class MeshInputTest(CommonCase):
+    """メッシュの読み込みと入力ファイルの開き方（UT-common-012・013・014・038・039・043・046）。"""
+
+    def mesh_file(self, tmp, content, name="m.txt"):
+        return self.write_config(tmp, content, name)
+
+    def stops(self, fn, *args):
+        """sys.exit で止まることを確かめ、(終了コード, 標準出力, 標準エラー出力) を返す。"""
+        return self.call_stopping(fn, *args)
+
+    def chdir(self, path):
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(path)
+
+    def test_ut_common_012(self):  # trace: UT-common-012
+        tmp = self.tmpdir()
+        self.assertEqual(common.read_mesh_arg("5339"), {"5339"})
+        self.assertEqual(common.read_mesh_arg("0123"), {"0123"})
+        path = self.mesh_file(tmp, " 5339 \r\n\t5340\n\n# c\n5339\n\n")
+        self.assertEqual(common.read_mesh_arg(path), {"5339", "5340"})
+        near, far = self.tmpdir(), self.tmpdir()
+        self.mesh_file(near, "5339\n", "rel.txt")
+        self.mesh_file(far, "5340\n", "rel.txt")
+        self.chdir(near)
+        self.assertEqual(common.read_mesh_arg("rel.txt"), {"5339"})
+
+    def test_ut_common_013(self):  # trace: UT-common-013
+        tmp = self.tmpdir()
+        action_a = MESH_ACTION_A
+        missing = os.path.join(tmp, "no-such.txt")
+        folder = os.path.join(tmp, "folder")
+        os.mkdir(folder)
+        bad = self.mesh_file(tmp, "5339\nxx\n5340\nyy\n", "bad.txt")
+        wide = self.mesh_file(tmp, "5340\n" + FULLWIDTH_5339 + "\n", "wide.txt")
+        empty = self.mesh_file(tmp, "# c\n\n  \n", "empty.txt")
+        cases = (
+            ("a", "", err("--mesh の値が空", action_a)),
+            ("b", missing, a2(missing)),
+            ("c", folder, a3(folder, "Is a directory")),
+            ("d", bad, a4(bad, 2, "xx")),
+            ("e", wide, a4(wide, 2, FULLWIDTH_5339)),
+            ("f", empty, a5(empty)),
+        )
+        for name, value, want in cases:
+            with self.subTest(case=name):
+                code, out, err_ = self.stops(common.read_mesh_arg, value)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(err_, want)
+        work = self.tmpdir()
+        self.chdir(work)
+        with self.subTest(case="g-i"):
+            code, out, err_ = self.stops(common.read_mesh_arg, "533")
+            self.assertEqual((code, out), (2, ""))
+            self.assertEqual(err_, a2(os.path.join(work, "533")))
+        with self.subTest(case="g-ii"):
+            self.mesh_file(work, "5339\n", "533")
+            self.assertEqual(common.read_mesh_arg("533"), {"5339"})
+
+    def test_ut_common_014(self):  # trace: UT-common-014
+        tmp = self.tmpdir()
+        good = self.mesh_file(tmp, "5339\n5340\n", "good.txt")
+        empty = self.mesh_file(tmp, "", "empty.txt")
+        bad = self.mesh_file(tmp, "5339\nzz\n", "bad.txt")
+        missing = os.path.join(tmp, "none.txt")
+        folder = os.path.join(tmp, "folder")
+        os.mkdir(folder)
+        self.assertEqual(common.read_mesh_list_file(good, "G"), {"5339", "5340"})
+        self.assertEqual(common.read_mesh_list_file(empty, None), set())
+        cases = (
+            ("c", missing, "案内", r1(missing, "案内")),
+            ("d", missing, None, r1(missing)),
+            ("e", bad, None, r3(bad, 2, "zz")),
+            ("f", folder, None, r2(folder, "Is a directory")),
+        )
+        for name, path, guidance, want in cases:
+            with self.subTest(case=name):
+                code, out, err_ = self.stops(common.read_mesh_list_file, path, guidance)
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err_, want)
+
+    def test_ut_common_038(self):  # trace: UT-common-038
+        tmp = self.tmpdir()
+        bom = b"\xef\xbb\xbf"
+        d = os.path.join(tmp, "data")
+        config = self.write_config(tmp, bom + f"[paths]\ndata_dir = {d}\n".encode())
+        self.assertEqual(self.load_ok(config).values["data_dir"].value, d)
+        mesh = self.mesh_file(tmp, bom + b"5339\n", "arg.txt")
+        self.assertEqual(common.read_mesh_arg(mesh), {"5339"})
+        lst = self.mesh_file(tmp, bom + b"5339\n", "list.txt")
+        self.assertEqual(common.read_mesh_list_file(lst, None), {"5339"})
+
+    def test_ut_common_039(self):  # trace: UT-common-039
+        tmp = self.tmpdir()
+        path = self.mesh_file(tmp, b"\xff\xfe")
+        code, out, err_ = self.stops(common.read_mesh_arg, path)
+        self.assertEqual((code, out), (2, ""))
+        self.assertEqual(err_, a3(path, "UTF-8 として読めない"))
+        code, out, err_ = self.stops(common.read_mesh_list_file, path, None)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err_, r2(path, "UTF-8 として読めない"))
+
+    def test_ut_common_043(self):  # trace: UT-common-043
+        tmp = self.tmpdir()
+        for mv, content, want in MESH_VECTORS:
+            path = self.mesh_file(tmp, content, f"{mv}.txt")
+            with self.subTest(mv=mv, fn="read_mesh_arg"):
+                if want[0] == "ok" and want[1]:
+                    self.assertEqual(common.read_mesh_arg(path), want[1])
+                    continue
+                code, out, err_ = self.stops(common.read_mesh_arg, path)
+                self.assertEqual((code, out), (2, ""))
+                if want[0] == "ok":
+                    self.assertEqual(err_, a5(path))
+                elif want[0] == "err":
+                    self.assertEqual(err_, a4(path, want[1], want[2]))
+                else:
+                    self.assertEqual(err_, a3(path, "UTF-8 として読めない"))
+            with self.subTest(mv=mv, fn="read_mesh_list_file"):
+                if want[0] == "ok":
+                    self.assertEqual(common.read_mesh_list_file(path, None), want[1])
+                    continue
+                code, out, err_ = self.stops(common.read_mesh_list_file, path, None)
+                self.assertEqual((code, out), (1, ""))
+                if want[0] == "err":
+                    self.assertEqual(err_, r3(path, want[1], want[2]))
+                else:
+                    self.assertEqual(err_, r2(path, "UTF-8 として読めない"))
+
+    # --- UT-common-046: 入力ファイルの開き方（子で関数を 1 つ呼ぶ。start_log は呼ばない） ---
+
+    FUNCS = ("load_config", "read_mesh_arg", "read_mesh_list_file")
+
+    def place(self, kind, func):
+        """入力の置き方（UT 1.2）で <名前> を置き、(渡すパス, 一時のディレクトリ) を返す。入力ごとに作り直す。"""
+        tmp = self.tmpdir()
+        content = f"[paths]\ndata_dir = {tmp}/data\n" if func == "load_config" else "5339\n"
+        if kind == "permission":
+            os.mkdir(os.path.join(tmp, "locked"))
+            path = self.write_config(os.path.join(tmp, "locked"), content, "c.ini")
+            os.chmod(os.path.join(tmp, "locked"), 0o000)
+            self.addCleanup(os.chmod, os.path.join(tmp, "locked"), 0o755)
+        elif kind == "pipe":
+            path = os.path.join(tmp, "c.ini")
+            os.mkfifo(path)
+        elif kind == "enotdir":
+            self.write_config(tmp, "plain", "plain")
+            path = os.path.join(tmp, "plain", "c.ini")
+        else:
+            os.mkdir(os.path.join(tmp, "real"))
+            self.write_config(os.path.join(tmp, "real"), content, "c.ini")
+            path = os.path.join(tmp, "c.ini")
+            os.symlink(os.path.join(tmp, "real", "c.ini"), path)
+        return path, tmp
+
+    def call_in_child(self, func, path, default_path=None):
+        call = {
+            "load_config": f"common.load_config({path!r}, ('data_dir', 'log_dir'), ('data_dir',))",
+            "read_mesh_arg": f"common.read_mesh_arg({path!r})",
+            "read_mesh_list_file": f"common.read_mesh_list_file({path!r}, None)",
+        }[func]
+        patch = f"common.DEFAULT_CONFIG_PATH = {default_path!r}\n" if default_path else ""
+        out = "r.values['data_dir'].value" if func == "load_config" else "sorted(r)"
+        prog = f"import common, sys\n{patch}r = {call}\nprint({out})\n"
+        return self.run_child(prog)
+
+    def expect_stop(self, func, path, code, text):
+        res = self.call_in_child(func, path)
+        self.assertEqual(res.returncode, code, res.stderr)
+        self.assertEqual(res.stdout, b"")
+        self.assertEqual(res.stderr.decode("utf-8"), text)
+
+    def test_ut_common_046(self):  # trace: UT-common-046
+        stop_codes = {"load_config": 2, "read_mesh_arg": 2, "read_mesh_list_file": 1}
+        for kind in ("permission", "pipe", "enotdir"):
+            for func in self.FUNCS:
+                with self.subTest(kind=kind, func=func):
+                    if kind == "permission" and os.geteuid() == 0:
+                        self.skipTest("root は権限の拒否を受けない")
+                    path, tmp = self.place(kind, func)
+                    reason = {"permission": "Permission denied", "pipe": "通常のファイルでない"}.get(kind)
+                    if kind == "enotdir":
+                        text = {
+                            "load_config": cf1(path, False),
+                            "read_mesh_arg": a2(path),
+                            "read_mesh_list_file": r1(path),
+                        }[func]
+                    else:
+                        text = {
+                            "load_config": cf2(path, reason),
+                            "read_mesh_arg": a3(path, reason),
+                            "read_mesh_list_file": r2(path, reason),
+                        }[func]
+                    self.expect_stop(func, path, stop_codes[func], text)
+        with self.subTest(kind="permission", func="load_config", default=True):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限の拒否を受けない")
+            path, tmp = self.place("permission", "load_config")
+            res = self.call_in_child("load_config", path, default_path=path)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertEqual(res.stdout, b"")
+            self.assertEqual(res.stderr.decode("utf-8"), cf2(path, "Permission denied"))
+        for func in self.FUNCS:
+            with self.subTest(kind="link", func=func):
+                path, tmp = self.place("link", func)
+                res = self.call_in_child(func, path)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                want = f"{tmp}/data\n" if func == "load_config" else "['5339']\n"
+                self.assertEqual(res.stdout.decode("utf-8"), want)
+
+
 if __name__ == "__main__":
     unittest.main()
