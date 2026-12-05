@@ -1070,23 +1070,95 @@ class BuildTest(BoundariesCase):
 
     def test_ut_preprocess_boundaries_036(self):  # trace: UT-preprocess_boundaries-036
         feats = self.load(small_n03())
+        nt, other = pb.split_nt_polygons(feats)
         action = f"このメッセージを写して開発者に知らせる（N03 のポリゴンが不正な形かもしれない）。{RERUN}"
+        geos = shapely.errors.GEOSException("x")
         cases = [
-            ("a", mock.Mock(side_effect=shapely.errors.GEOSException("x")), "地域 愛知県 を合わせる（dissolve）: x"),
+            (
+                "a",
+                "union_all",
+                mock.Mock(side_effect=geos),
+                pb.build_regions,
+                (feats,),
+                "地域 愛知県 を合わせる（dissolve）: x",
+            ),
             (
                 "b",
+                "union_all",
                 mock.Mock(return_value=shapely.GeometryCollection()),
+                pb.build_regions,
+                (feats,),
                 "地域 愛知県 を合わせる（dissolve）: 合わせた結果が面でない: GeometryCollection",
             ),
+            (
+                "c",
+                "relate_pattern",
+                mock.Mock(side_effect=geos),
+                pb.list_excluded_tiles,
+                (nt,),
+                "除外タイルを求める: x",
+            ),
+            (
+                "d",
+                "relate_pattern",
+                mock.Mock(side_effect=geos),
+                pb.list_excluded_meshes,
+                ({"6848"}, nt, other),
+                "除外メッシュを求める: x",
+            ),
         ]
-        for label, fake, middle in cases:
-            with self.subTest(label), mock.patch.object(pb.shapely, "union_all", fake):
-                code, out, stderr = self.call_stopping(pb.build_regions, feats)
+        for label, target, fake, fn, args, middle in cases:
+            with self.subTest(label), mock.patch.object(pb.shapely, target, fake):
+                code, out, stderr = self.call_stopping(fn, *args)
                 self.assertEqual((code, out), (1, ""))
                 lines = stderr.split("\n")
                 self.assertTrue(lines[0].startswith(f"ERROR: ポリゴンの計算ができない: {middle}（"), lines[0])
                 self.assertTrue(lines[0].endswith(f"（{self.source()}）"), lines[0])
                 self.assertEqual(lines[1], f"対処: {action}")
+
+
+
+class ExcludedTest(BoundariesCase):
+    """list_excluded_tiles・list_excluded_meshes のケース。"""
+
+    def test_ut_preprocess_boundaries_021(self):  # trace: UT-preprocess_boundaries-021
+        n0, w0 = pb.tile_to_latlon(29127, 12867, 15)
+        s0, e0 = pb.tile_to_latlon(29128, 12868, 15)
+        dw, dn = e0 - w0, n0 - s0
+        whole = shapely.box(w0, s0, e0, n0)
+        small = shapely.box(w0 + dw * 0.25, s0 + dn * 0.25, w0 + dw * 0.75, s0 + dn * 0.75)
+        wide = shapely.box(w0 + dw * 0.5, s0 + dn * 0.25, e0 + dw * 0.5, s0 + dn * 0.75)
+        one = [(29127, 12867)]
+        orig = pb.common.latlon_to_tile
+
+        def shifted(lat, lon, z):
+            x, y = orig(lat, lon, z)
+            return x + 1, y + 1
+
+        cases = [
+            ("a", [whole], one, None),
+            ("b", [small], one, None),
+            ("c", [wide], [(29127, 12867), (29128, 12867)], None),
+            ("d", [whole, small], one, None),
+            ("e", [whole], one, shifted),
+        ]
+        for label, polygons, expected, patch in cases:
+            with self.subTest(label):
+                ctx = mock.patch.object(pb.common, "latlon_to_tile", patch) if patch else contextlib.nullcontext()
+                with ctx:
+                    self.assertEqual(pb.list_excluded_tiles(polygons), expected)
+
+    def test_ut_preprocess_boundaries_022(self):  # trace: UT-preprocess_boundaries-022
+        nt = shapely.box(148.1, 45.5, 148.15, 45.55)
+        cases = [
+            ("a", {"6848", "6747", "3720"}, [nt], [shapely.box(147.5, 44.8, 147.6, 44.9)], ["6848"]),
+            ("b", {"6848"}, [nt], [shapely.box(148.5, 45.5, 148.6, 45.6)], []),
+            ("c", {"6848", "6849"}, [shapely.box(148.9, 45.5, 149.0, 45.6)], [], ["6848"]),
+            ("d", {"6848"}, [nt], [shapely.box(147.9, 45.5, 148.0, 45.6)], ["6848"]),
+        ]
+        for label, japan, nt_polygons, others, expected in cases:
+            with self.subTest(label):
+                self.assertEqual(pb.list_excluded_meshes(japan, nt_polygons, others), expected)
 
 
 if __name__ == "__main__":

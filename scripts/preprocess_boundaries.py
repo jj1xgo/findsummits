@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import IO, NoReturn
 
@@ -596,6 +596,51 @@ def split_nt_polygons(features: Sequence[N03Feature]) -> tuple[list, list]:
     for f in features:
         (nt if f.n03_007 in _NT_CODES else other).extend(f.polygons)
     return nt, other
+
+
+def _intersects(a, b) -> bool:
+    """「交差する」の判定（LLD 3.1.3 の前置き）。内部どうしが交わる（接するだけは含まない）。"""
+    return bool(shapely.relate_pattern(a, b, 'T********'))
+
+
+def list_excluded_tiles(nt_polygons: Sequence) -> list[tuple[int, int]]:
+    """北方領土のポリゴンと交差するズーム 15 のタイル（x, y）を昇順に返す（LLD 3.1.3）。"""
+    tiles: set[tuple[int, int]] = set()
+    try:
+        for polygon in nt_polygons:
+            shapely.prepare(polygon)
+            w, s, e, n = polygon.bounds
+            x0, y0 = common.latlon_to_tile(n, w, _TILE_ZOOM)
+            x1, y1 = common.latlon_to_tile(s, e, _TILE_ZOOM)
+            # 丸めの違いで端を取り逃がさないよう、両側に 1 つずつ広げる
+            for x in range(x0 - 1, x1 + 2):
+                for y in range(y0 - 1, y1 + 2):
+                    n_t, w_t = tile_to_latlon(x, y, _TILE_ZOOM)
+                    s_t, e_t = tile_to_latlon(x + 1, y + 1, _TILE_ZOOM)
+                    if _intersects(polygon, shapely.box(w_t, s_t, e_t, n_t)):
+                        tiles.add((x, y))
+    except shapely.errors.GEOSException as e:
+        _stop_geometry('除外タイルを求める', _reason(e))
+    return sorted(tiles)
+
+
+def list_excluded_meshes(japan_codes: Collection[str], nt_polygons: Sequence, other_polygons: Sequence) -> list[str]:
+    """北方領土のポリゴンと交差し、ほかの陸地とは交差しない日本全土の 1 次メッシュを昇順に返す（LLD 3.1.3）。"""
+    excluded: list[str] = []
+    try:
+        tree = shapely.STRtree(other_polygons)
+        for code in sorted(japan_codes):
+            (s, w), (n, e) = common.mesh_to_latlon(code)
+            rect = shapely.box(w, s, e, n)
+            if not any(_intersects(p, rect) for p in nt_polygons):
+                continue
+            # STRtree は外接矩形や境界での接触でも候補を返すので、候補ごとに確かめ直す
+            if any(_intersects(other_polygons[i], rect) for i in tree.query(rect, predicate='intersects')):
+                continue
+            excluded.append(code)
+    except shapely.errors.GEOSException as e:
+        _stop_geometry('除外メッシュを求める', _reason(e))
+    return excluded
 
 
 def main() -> None:
