@@ -3,14 +3,16 @@
 
 # trace: LLD-preprocess_boundaries
 
+import errno
 import math
 import os
 import re
 import shlex
+import stat
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NoReturn
+from typing import IO, NoReturn
 
 import common
 
@@ -147,6 +149,127 @@ def tile_to_latlon(x: float, y: float, z: int) -> tuple[float, float]:
     lon = ((x / n) * 360) - 180
     lat = (math.atan(math.sinh(math.pi * (1 - (2 * y) / n))) * 180) / math.pi
     return lat, lon
+
+
+def _open_input(path: str, mode: str, **kwargs) -> IO:
+    """ローカルの入力ファイルを開く（LLD 2.3「入力ファイルの開き方」の 3・4。2.1 の同名の関数と同じ形）。
+
+    名前付きパイプでも待たないよう O_NONBLOCK で開き、fstat で種類を見る。ディレクトリと通常のファイルでない
+    ものは、記述子を閉じてから IsADirectoryError・OSError(EINVAL) を上げる。呼ぶ側は with で閉じる。
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    if stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, '通常のファイルでない', path)
+    try:
+        return os.fdopen(fd, mode, **kwargs)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _read_version(path: str) -> str | None:
+    """版の記録を読み、8 桁の数字（ASCII）を返す。無い・読めない・書式が違うときは None（LLD 3.1.3）。"""
+    try:
+        with _open_input(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    m = re.fullmatch(rb'([0-9]{8})\n?', data)
+    return m.group(1).decode('ascii') if m else None
+
+
+def _zip_error_unreadable(path: str, reason: str) -> NoReturn:
+    """BZ2。"""
+    common.log_error(
+        f'N03 行政区域 ZIP か、ZIP を探す場所を読めない: {path}: {reason}',
+        f'{path} の読み取りの権限を確かめてから、もう一度起動する',
+    )
+    sys.exit(common.EXIT_ERROR)
+
+
+def find_n03_zip(ref_dir: str) -> tuple[str, str]:
+    """ref_dir から、版（YYYYMMDD）が最大の N03 行政区域 ZIP を選び、（パス, YYYYMMDD）を返す（LLD 3.1.3）。
+
+    ref_dir は呼ぶ側が渡したまま使い、正規化しない（探す場所と読む場所を同じにするため）。
+    """
+    try:
+        names = os.listdir(ref_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        names = []
+    except OSError as e:
+        _zip_error_unreadable(ref_dir, e.strerror or str(e))
+    candidates: list[tuple[str, str]] = []
+    for name in names:
+        m = _ZIP_NAME.fullmatch(name)
+        if not m:
+            continue
+        try:
+            st = os.stat(os.path.join(ref_dir, name))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            candidates.append((m.group(1), name))  # 「ある」とし、getsize の BZ2 で理由を出す
+            continue
+        if stat.S_ISREG(st.st_mode):
+            candidates.append((m.group(1), name))
+    if not candidates:
+        common.log_error(
+            f'N03 行政区域 ZIP が無い: {ref_dir}/N03-YYYYMMDD_GML.zip（YYYYMMDD は半角の数字 8 桁）',
+            f'国土数値情報の行政区域データ（全国）の ZIP を入手し、名前を変えずに {ref_dir} の直下に置いてから、もう一度起動する',
+        )
+        sys.exit(common.EXIT_ERROR)
+    date, name = max(candidates)
+    path = os.path.join(ref_dir, name)
+    try:
+        size = os.path.getsize(path)
+    except OSError as e:
+        _zip_error_unreadable(path, e.strerror or str(e))
+    common.log_info(f'N03 行政区域 ZIP: {path}（版 {date}、{size} バイト）')
+    return path, date
+
+
+def needs_rebuild(boundaries_dir: str, rebuild: bool, zip_date: str) -> bool:
+    """出力を作り直すかを決める（LLD 3.1.3）。判定の理由は BL2 で出し、新しい版の ZIP があれば BW1 を出す。"""
+    if rebuild:
+        common.log_info('作り直す: --rebuild を付けた')
+        return True
+    for name in _OUTPUT_NAMES:
+        path = os.path.join(boundaries_dir, name)
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            common.log_info(f'作り直す: {path} が無い')
+            return True
+        except OSError:
+            continue  # 「ある」として進む（LLD 2.3 の 7）
+        if not stat.S_ISREG(st.st_mode):
+            common.log_info(f'作り直す: {path} が無い')
+            return True
+    version_path = os.path.join(boundaries_dir, _VERSION_NAME)
+    recorded = _read_version(version_path)
+    if recorded is None:
+        common.log_info(f'作り直す: 版の記録が読めないか、8 桁の数字の 1 行でない: {version_path}')
+        return True
+    common.log_info(f'作り直さない: 出力と版の記録がそろっている（版 {recorded}）')
+    if zip_date > recorded:
+        common.log_warning(
+            f'記録した版より新しい N03 行政区域 ZIP がある: 記録した版 {recorded}、置いてある最新の版 {zip_date}',
+            f'新しい版を使うなら venv/bin/python3 scripts/preprocess_boundaries.py{_config_opt} --rebuild を起動する'
+            '（作り直すと取得完了の記録が消えるので、タイル取得からやり直す）',
+        )
+    return False
 
 
 def main() -> None:
