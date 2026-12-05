@@ -4442,7 +4442,9 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
   - `_CONFIG_KEYS_USED = ('data_dir', 'log_dir')`（[HLD 2.3.2](30_HLD.md#232-設定ファイル)の表で CMP5 の [FR-022](20_SRS.md#fr-022-コル充足判定) が使うキー。`load_config` に渡す）。必須は `('data_dir',)`。
   - `_N_VALUES = ('3', '4', '5', '6')`（`--n` の値として受ける文字列。HLD 2.4.5 の `--n <3|4|5|6>`。`03`・`+3`・前後の空白は受けない）。
   - `_LIST_HEADER = 'peak_lat,peak_lon'`（[HLD 4.22.2](30_HLD.md#4222-処理の流れ)の 4「未確定のリストを書く」の見出しの行）。
-- 内部の状態（モジュールの最上位）: `_config_opt: str = ''`（`main` の 5 が入れる、[7.4.4](#744-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)・[7.3.2](#732-型とデータ)と同じ）。
+- 内部の状態（モジュールの最上位）:
+  - `_config_opt: str = ''`（`main` の 5 が入れる、[7.4.4](#744-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)・[7.3.2](#732-型とデータ)と同じ）。
+  - `_replacing: bool = False`（`write_unresolved_list` が `os.replace` を呼ぶ直前に真にし、置き換えの `OSError` では一時ファイルを消す前に偽に戻す。`main` の `finally` が KL3 の `{state}` を分ける。理由は [7.2.2](#722-型とデータ)の `_replacing` と同じ）。`main` を通らない同じプロセスの UT は、ケースの前に `False` に戻す。
 - `@dataclass(frozen=True) class _Args`（内部）: `config: str`（`--config` の値のまま）、`n: int`（`--n` の値を `int` にしたもの。3〜6）。
 - `@dataclass class _Counter`（内部。`frozen` にしない）: `peaks: int = 0`（`read_merged_peak` が渡した行の数）、`unresolved: int = 0`（そのうち `key_col_resolved` が `false` の行の数）。
 - 未確定の組の並び: `list[tuple[str, str]]`（`(peak_lat, peak_lon)` の文字列。`merged_peak.csv` の字句のまま、行の順）。
@@ -4475,7 +4477,7 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
    2. `try:` で `pairs = collect_unresolved(_count_rows(cmp5_common.read_merged_peak(merged_path, cmp5_common.MERGED_PEAK_UNRESOLVED_COLUMNS), counter))`、`except cmp5_common.InputError as e:` で `common.log_error(e.what, _redo(args.n, e.symbol))` と `sys.exit(common.EXIT_ERROR)`。
    3. `pairs` が空でなければ（`if` で分ける。`return` を使わない）、`write_unresolved_list(pairs, args.n, results_dir)`、`list_path = os.path.join(results_dir, <リストの名前>)`（`write_unresolved_list` が書いた場所と同じパス。正規化しない）、`code = common.EXIT_UNRESOLVED`。空なら何も書かない（前からあるリストを消さない。消すのは CMP3 の段の始まり。[HLD 4.22.1](30_HLD.md#4221-目的と範囲)の「決定済みで参照だけするもの」の段の始まりの削除）。
    4. `completed = True`。
-7. `finally` で結果の要約を `common.log_info` で出す（`completed` が偽なら KL3、真で `code` が `common.EXIT_OK` なら KL1、`common.EXIT_UNRESOLVED` なら KL2）。`WARNING:` のメッセージは出さない（HLD の [DEC105](30_HLD.md#4224-設計判断)「未確定の件数は CMP5 が、警告と案内は CMP3 が出す」）。
+7. `finally` で結果の要約を `common.log_info` で出す（`completed` が偽なら KL3（`{state}` は [7.4.4](#744-メッセージ文面)）、真で `code` が `common.EXIT_OK` なら KL1、`common.EXIT_UNRESOLVED` なら KL2）。`WARNING:` のメッセージは出さない（HLD の [DEC105](30_HLD.md#4224-設計判断)「未確定の件数は CMP5 が、警告と案内は CMP3 が出す」）。
 8. `sys.exit(code)`。
 
 `start_log` の前に止まる誤り（`_parse_args`・`load_config`）は、標準エラー出力だけに出て、ログファイルと `log_dir` を作らない（[HLD 3.5.3](30_HLD.md#353-関数)の「ここまでの誤りは、ログファイルを作らずに終了コード 2」）。`--n` の誤りを `merged_peak.csv` を読む前に止めるのは、[HLD 4.22.2](30_HLD.md#4222-処理の流れ)の「処理を始める前に終了コード 2 で止まる」のため。
@@ -4507,7 +4509,7 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
 
 1. `path = os.path.join(out_dir, f'key_col_unresolved_peaks-{n}.csv')`、`tmp = path + '.tmp'`（`out_dir` は `data_dir` から組み立てたパスのまま。[5.1](#51-run_pipeline)・[6.2](#62-analyze_terrain_target)が読むパスと同じにするため、正規化しない）。中身は、`_LIST_HEADER` と LF、続けて組ごとに `peak_lat`・`,`・`peak_lon`・LF（BOM・CR・引用符を書かない。値に `,`・`"`・改行は入らない〈`read_merged_peak` が `is_valid_coord` で確かめた字句〉ので引用しない）。中身は一時ファイルを開く前に組み立て終える。`pairs` が空なら見出しの行だけ（`main` は空のとき呼ばないが、関数としてはそう書く）。
 2. [2.3](#23-ファイルの名前と書き方)の一時ファイルの決まりで `tmp` に書く（`open(tmp, 'w', encoding='utf-8', newline='\n')`、書く、`flush`、`os.fsync`、閉じる）。どれかで `OSError` になったら、下の「止まり方」へ。
-3. `os.replace(tmp, path)`。`OSError` なら、下の「止まり方」へ。
+3. `_replacing = True` にしてから、`os.replace(tmp, path)`。`OSError` なら、`_replacing = False` に戻してから（`os.replace` が `OSError` を上げたときは置き換わっていない）、下の「止まり方」へ。
 4. ディレクトリ（`results/`）は作らない（`merged_peak.csv` と同じ置き場で、`merge_peaks` が先に書いている）。同じ名前のリストがあれば置き換える（[HLD 4.22.2](30_HLD.md#4222-処理の流れ)の 4「未確定のリストを書く」）。
 
 止まり方（2・3 の `OSError` を `e` とする）: `os.remove(tmp)` で一時ファイルを消す。消せたら KW1。`os.remove` が `OSError`（`r`）になったときは、`os.path.lexists(tmp)` が偽（一時ファイルが無い。開く前に失敗したときや、`results` がディレクトリでなく `NotADirectoryError` になったとき）なら KW1、真なら KW2（`{tmp}` は `tmp`、`{remove_reason}` は `r` の 2.1.4 の `{reason}`）。どちらも `{path}` は `path`、`{reason}` は `e` の `{reason}`、`{dir}` は `out_dir`、2 行目の案内は `_redo(n, 'KW1')`（KW2 も同じ文）。出してから `sys.exit(common.EXIT_ERROR)`。2.3 の「消せないときの `OSError` は無視する」と違い KW2 で知らせるのは、[HLD 4.22.3](30_HLD.md#4223-異常系)の 2 つ目の表の 2 行目が、消せなかった書きかけのリストのパスを必ず含めると決めているため。
@@ -4545,13 +4547,13 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
 |---|---|---|
 | KL1 | 結果の要約（未確定なし） | `結果の要約: N={n}、ピーク {peaks}、未確定のピーク 0。key_col_unresolved_peaks-{n}.csv は書いていない` |
 | KL2 | 結果の要約（未確定あり） | `結果の要約: N={n}、ピーク {peaks}、未確定のピーク {unresolved}、書いたリスト {list_path}` |
-| KL3 | 結果の要約（途中で止まった） | `結果の要約: 途中で止まった（N={n}、読んだピーク {peaks}、そのうち未確定 {unresolved}）。key_col_unresolved_peaks-{n}.csv は書いていない` |
+| KL3 | 結果の要約（途中で止まった） | `結果の要約: 途中で止まった（N={n}、読んだピーク {peaks}、そのうち未確定 {unresolved}）。{state}` |
 
-- `{peaks}`・`{unresolved}` は `_Counter` の値、`{list_path}` は `main` の 6 の 3 の値。KL3 の数は止まった時点までのもの（HLD 5.7.2 の 7「結果の要約」）。
+- `{peaks}`・`{unresolved}` は `_Counter` の値、`{list_path}` は `main` の 6 の 3 の値。KL3 の数は止まった時点までのもの（HLD 5.7.2 の 7「結果の要約」）。KL3 の `{state}`（[7.2.4](#724-メッセージ文面)の ML3 と同じ形。置き換えに入ったかで書き分ける）は、`_replacing` が偽なら `key_col_unresolved_peaks-{n}.csv は書いていない`、真なら `key_col_unresolved_peaks-{n}.csv の置き換えに入った後に止まった（書いたかは分からない）`。採らなかった案は 7.2.4 の ML3 と同じ。
 
 #### 7.4.5 UT 候補
 
-ケースは単体テスト仕様書の [7.4](50_UT.md#74-check_cols)（`UT-check_cols-001`〜`UT-check_cols-010`）にある。
+ケースは単体テスト仕様書の [7.4](50_UT.md#74-check_cols)（`UT-check_cols-001`〜`UT-check_cols-011`）にある。
 
 ### 7.5 `match_summits`
 
