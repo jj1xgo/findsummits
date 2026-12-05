@@ -196,19 +196,22 @@ def _open_input(path: str, mode: str, **kwargs) -> IO:
     ものは、記述子を閉じてから IsADirectoryError・OSError(EINVAL) を上げる。呼ぶ側は with で閉じる。
     """
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    owned = False  # ファイルオブジェクトに渡したら真。渡す前に止まったとき（シグナルを含む）だけ閉じる
     try:
         st = os.fstat(fd)
         if stat.S_ISDIR(st.st_mode):
             raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EINVAL, '通常のファイルでない', path)
-        return os.fdopen(fd, mode, **kwargs)
-    except BaseException:  # fstat 中のシグナル（SignalStop）でも、ファイルオブジェクトに渡す前の記述子を閉じる
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
+        f = os.fdopen(fd, mode, **kwargs)
+        owned = True
+        return f
+    finally:
+        if not owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _read_version(path: str) -> str | None:
