@@ -631,23 +631,27 @@ def read_mesh_arg(value: str) -> set[str]:
 
 
 def read_mesh_list_file(path: str, guidance: str | None) -> set[str]:
-    """メッシュコードのリストのファイルを読み、集合を返す。有効な行が無ければ空の集合。誤りは EXIT_ERROR で止まる。"""
-    path = os.path.abspath(path)
-    action = guidance if guidance is not None else f'ファイル {path} があり、読み取れることを確かめる'
+    """メッシュコードのリストのファイルを読み、集合を返す。有効な行が無ければ空の集合。誤りは EXIT_ERROR で止まる。
+
+    開くのは渡されたパスのまま（`..` を畳むと、シンボリックリンクの先では別のファイルになる）。
+    メッセージには絶対パスを出す。
+    """
+    shown = os.path.abspath(path)
+    action = guidance if guidance is not None else f'ファイル {shown} があり、読み取れることを確かめる'
     try:
         text = _read_mesh_text(path)
     except (FileNotFoundError, NotADirectoryError):
-        log_error(f'メッシュコードのリストが無い: {path}', action)
+        log_error(f'メッシュコードのリストが無い: {shown}', action)
         sys.exit(EXIT_ERROR)
     except UnicodeDecodeError:
-        log_error(f'メッシュコードのリストを読めない: {path}: UTF-8 として読めない', action)
+        log_error(f'メッシュコードのリストを読めない: {shown}: UTF-8 として読めない', action)
         sys.exit(EXIT_ERROR)
     except OSError as e:
-        log_error(f'メッシュコードのリストを読めない: {path}: {e.strerror or e}', action)
+        log_error(f'メッシュコードのリストを読めない: {shown}: {e.strerror or e}', action)
         sys.exit(EXIT_ERROR)
     meshes, line_no, line = _parse_mesh_lines(text)
     if line_no is not None:
-        log_error(f'メッシュコードのリストの {line_no} 行目が 4 桁の数字でない: {path}: {line}', action)
+        log_error(f'メッシュコードのリストの {line_no} 行目が 4 桁の数字でない: {shown}: {line}', action)
         sys.exit(EXIT_ERROR)
     return meshes
 

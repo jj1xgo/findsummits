@@ -178,12 +178,13 @@ class CommonCase(unittest.TestCase):
         return path
 
     def call_stopping(self, fn, *args):
-        """fn(*args) が sys.exit で止まることを確かめ、(終了コード, 標準出力, 標準エラー出力) を返す。"""
+        """fn(*args) が sys.exit を 1 回だけ呼んで止まることを確かめ、(終了コード, 標準出力, 標準エラー出力) を返す。"""
         out, err_ = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err_):
+        with mock.patch.object(sys, "exit", wraps=sys.exit) as spy, redirect_stdout(out), redirect_stderr(err_):
             try:
                 fn(*args)
             except SystemExit as e:
+                self.assertEqual(spy.call_count, 1)
                 return e.code, out.getvalue(), err_.getvalue()
         self.fail("SystemExit が上がらなかった")
 
@@ -1000,6 +1001,13 @@ class ExitPathTest(CommonCase):
             "ディスクの空きとログファイルの権限を確かめてから起動し直す",
         )
 
+    def g7(self, type_name, message):
+        return [
+            f"ERROR: 予期しない例外で止まった: {type_name}: {message}",
+            "対処: このメッセージと続く Traceback をログファイルから"
+            "（ログに書けなかったときは画面から）写して開発者に知らせる",
+        ]
+
     def no_l3(self, log):
         self.assertFalse([line for line in log if L3_RE.match(line)], log)
 
@@ -1036,7 +1044,7 @@ class ExitPathTest(CommonCase):
                     self.assertEqual(out[self.head_len() :], ["x"])
                 if name == "d":
                     lines = stderr.splitlines()
-                    self.assertEqual(lines[0], "ERROR: 予期しない例外で止まった: RuntimeError: x")
+                    self.assertEqual(lines[0:2], self.g7("RuntimeError", "x"))
                     self.assertEqual("\n".join(lines[2:4]) + "\n", self.g5(logs))
                     self.assertEqual(lines[4], "Traceback (most recent call last):")
                     self.assertEqual(lines[-1], "RuntimeError: x")
@@ -1162,7 +1170,7 @@ class ExitPathTest(CommonCase):
         res, config, logs, data = self.run_logged(tail, "ut037")
         self.assertEqual(res.returncode, 143, res.stderr)
         err_lines = self.lines(res.stderr)
-        self.assertEqual(err_lines[0], "ERROR: 予期しない例外で止まった: RuntimeError: cleanup")
+        self.assertEqual(err_lines[0:2], self.g7("RuntimeError", "cleanup"))
         self.assertEqual(err_lines[-1], "RuntimeError: cleanup")
         self.assertIn("Traceback (most recent call last):", err_lines)
         log = self.log_lines(logs)
@@ -1178,9 +1186,10 @@ class ExitPathTest(CommonCase):
                 log = self.log_lines(logs)
                 self.l3(log[-1], code)
                 if name == "b":
-                    self.assertTrue(
-                        any(line.startswith("ERROR: 予期しない例外で止まった: BrokenPipeError") for line in log), log
-                    )
+                    want = self.g7("BrokenPipeError", "[Errno 32] Broken pipe")
+                    self.assertIn(want[0], log)
+                    at = log.index(want[0])
+                    self.assertEqual(log[at : at + 2], want)
 
     def test_ut_common_041(self):  # trace: UT-common-041
         cut = "import os\nr, w = os.pipe()\nos.dup2(w, 2)\nos.close(r)\nos.close(w)\n"
@@ -1188,8 +1197,7 @@ class ExitPathTest(CommonCase):
         self.assertEqual(res.returncode, 1, res.stderr)
         log = self.log_lines(logs)
         body = log[self.head_len() : -1]
-        self.assertEqual(body[0], "ERROR: 予期しない例外で止まった: RuntimeError: x")
-        self.assertTrue(body[1].startswith("対処: このメッセージと続く Traceback"))
+        self.assertEqual(body[0:2], self.g7("RuntimeError", "x"))
         self.assertEqual(body[2], "Traceback (most recent call last):")
         self.assertEqual(body[-1], "RuntimeError: x")
         self.l3(log[-1], 1)
@@ -1339,6 +1347,15 @@ class MeshInputTest(CommonCase):
                 code, out, err_ = self.stops(common.read_mesh_list_file, path, guidance)
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err_, want)
+        with self.subTest(case="g"):
+            # LLD 2.1.3: path は渡したまま開く。リンクの先の親（..）は abspath で畳むと別のファイルになる
+            near, far = self.tmpdir(), self.tmpdir()
+            os.mkdir(os.path.join(far, "sub"))
+            os.symlink(os.path.join(far, "sub"), os.path.join(near, "link"))
+            self.mesh_file(near, "5339\n", "list.txt")
+            self.mesh_file(far, "5340\n", "list.txt")
+            via = os.path.join(near, "link", "..", "list.txt")
+            self.assertEqual(common.read_mesh_list_file(via, None), {"5340"})
 
     def test_ut_common_038(self):  # trace: UT-common-038
         tmp = self.tmpdir()
