@@ -95,7 +95,10 @@ RANGES = {
     "log_dir": "絶対パス",
     "max_parallel": "1 以上 16 以下の整数",
     "interval_ms": "0 以上 5000 以下の整数",
-    "user_agent_email": "空でなく、@ を含み、空白と ( ) を含まない連絡先のメールアドレス",
+    "user_agent_email": (
+        "空でなく、@ を含み、( ) を含まない、空白と制御文字を除く ASCII の字（U+0021〜U+007E）だけの"
+        "連絡先のメールアドレス"
+    ),
     "prominence_primary_m": "100 以上の整数（18 桁まで）",
     "activation_zone_drop_m": "25",
     "delete_zone_max_drop_m": "200 以上 300 以下の整数",
@@ -631,6 +634,13 @@ class LoadConfigTest(CommonCase):
             ("user_agent_email", "a b@c", False),
             ("user_agent_email", "a(b)@c", False),
             ("user_agent_email", "", False),
+            ("user_agent_email", "a@例.jp", False),
+            ("user_agent_email", "a@é.example", False),
+            ("user_agent_email", "a\x01@b.example", False),
+            ("user_agent_email", "a!@b~", True),
+            ("user_agent_email", "a\x7f@b.example", False),
+            ("user_agent_email", "a(b@c", False),
+            ("user_agent_email", "a)b@c", False),
         )
         for i, (key, value, ok) in enumerate(cases):
             with self.subTest(key=key, value=value):

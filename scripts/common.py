@@ -109,7 +109,8 @@ _CONFIG_KEYS: tuple[_KeySpec, ...] = (
         'user_agent_email',
         'email',
         None,
-        '空でなく、@ を含み、空白と ( ) を含まない連絡先のメールアドレス',
+        '空でなく、@ を含み、( ) を含まない、空白と制御文字を除く ASCII の字（U+0021〜U+007E）だけの'
+        '連絡先のメールアドレス',
     ),
     _KeySpec('analysis', 'prominence_primary_m', 'int', 130, '100 以上の整数（18 桁まで）', 100, None),
     _KeySpec('analysis', 'activation_zone_drop_m', 'int', 25, '25', 25, 25),
@@ -317,7 +318,7 @@ def _check_value(spec: _KeySpec, value: str) -> int | str | None:
             return None
         return number
     if spec.kind == 'email':
-        ok = value != '' and '@' in value and not any(c.isspace() or c in '()' for c in value)
+        ok = value != '' and '@' in value and all('!' <= c <= '~' and c not in '()' for c in value)
         return value if ok else None
     if spec.kind == 'alpha':
         return value if re.fullmatch(r'[A-Z]', value) else None
