@@ -301,6 +301,11 @@ def _parse_ini(data: bytes) -> tuple[list[tuple[str, list[tuple[str, str]]]], tu
     return sections, None
 
 
+def _show_value(value: str) -> str:
+    """CF6 の `{value}`。ファイルに書いたままだが、制御文字（U+0000〜U+001F と U+007F）は `\\xNN` にする。"""
+    return re.sub(r'[\x00-\x1f\x7f]', lambda m: f'\\x{ord(m.group()):02x}', value)
+
+
 def _check_value(spec: _KeySpec, value: str) -> int | str | None:
     """設定値を型と範囲の判定に掛ける（LLD 2.1.2）。合えば判定後の値、合わなければ None。"""
     if spec.kind == 'path':
@@ -390,7 +395,7 @@ def load_config(config_path: str, keys: Collection[str], required: Collection[st
         if value is None:
             errors.append(
                 (
-                    f'設定値が許容範囲の外にある: [{spec.section}] {spec.key} = {raw}（{path}）',
+                    f'設定値が許容範囲の外にある: [{spec.section}] {spec.key} = {_show_value(raw)}（{path}）',
                     f'次の範囲にする: {spec.range_text}',
                 )
             )

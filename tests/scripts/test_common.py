@@ -151,8 +151,9 @@ def cf5(section, key, path):
 
 
 def cf6(key, value, path):
+    shown = re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group()):02x}", value)  # 制御文字は \xNN で見せる
     return err(
-        f"設定値が許容範囲の外にある: [{SECTION_OF[key]}] {key} = {value}（{path}）", f"次の範囲にする: {RANGES[key]}"
+        f"設定値が許容範囲の外にある: [{SECTION_OF[key]}] {key} = {shown}（{path}）", f"次の範囲にする: {RANGES[key]}"
     )
 
 
