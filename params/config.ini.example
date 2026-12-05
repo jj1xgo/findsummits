@@ -13,7 +13,7 @@ data_dir = /path/to/your/data
 # max_parallel = 8
 # タイル取得のリクエスト間隔（ミリ秒）。0 以上 5000 以下の整数。
 # interval_ms = 0
-# User-Agent に入れる連絡先のメールアドレス。空でなく、@ を含み、空白と ( ) を含まないこと。書かないと止まる。
+# User-Agent に入れる連絡先のメールアドレス。空でなく、@ を含み、( ) を含まず、空白と制御文字を除く ASCII の字（U+0021〜U+007E）だけにすること。書かないと止まる。
 user_agent_email = you@example.com
 
 [analysis]
