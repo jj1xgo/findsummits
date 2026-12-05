@@ -1164,12 +1164,12 @@ N03 行政区域 ZIP から、地域と市区町村の GeoJSON、北方領土除
 4. `config_path` は `args.config` が `None` なら `common.DEFAULT_CONFIG_PATH`、それ以外は `args.config`。`config = common.load_config(config_path, ('data_dir', 'log_dir', 'max_parallel', 'interval_ms', 'user_agent_email'), ('data_dir', 'user_agent_email'))`（[HLD 2.3.2](30_HLD.md#232-設定ファイル) の表で CMP2 が使うキーと、[HLD 2.3.3](30_HLD.md#233-検証と記録) の必須のキー）。`data_dir`・`log_dir`・`max_parallel`・`interval_ms` は `config.values` のその値。`boundaries_dir = os.path.join(data_dir, 'boundaries')`、`tiles_dir = os.path.join(data_dir, 'tiles')`。
 5. `common.acquire_lock(data_dir)`。
 6. `common.start_log(log_dir, config, 'fetch_tiles', sys.argv[1:], start)`。モジュールの状態の `_config_opt`・`_rerun`・`_tally`・`_stage`（`'入力の読み込み'`）を入れる。
-7. `try` の前に、`completed = False`、`code = common.EXIT_OK`、要約のための状態（`outcome: str | None = None`〈`'fetched'` か `'empty'`〉、`targets: set[str] = set()`、`removed = False`〈取得完了の記録から対象を外したか〉、`sea_lines: list[tuple[str, int, int]] = []`、`sea_skipped = 0`）と、記録の書き込みに使う `record_path`・`kept: set[str]` を置く（[2.1.3](#213-関数の細部) の呼ぶ側の書き方の型）。`try` の中で次を呼ぶ（HLD 3.2.3 の呼ぶ順）:
+7. `try` の前に、`completed = False`、`code = common.EXIT_OK`、要約のための状態（`outcome: str | None = None`〈`'fetched'` か `'empty'`〉、`targets: set[str] = set()`、`removing = False`〈取得完了の記録から対象を外す段に入ったか〉、`removed = False`〈取得完了の記録から対象を外したか〉、`sea_lines: list[tuple[str, int, int]] = []`、`sea_skipped = 0`）と、記録の書き込みに使う `record_path`・`kept: set[str]` を置く（[2.1.3](#213-関数の細部) の呼ぶ側の書き方の型）。`try` の中で次を呼ぶ（HLD 3.2.3 の呼ぶ順）:
    1. `japan = common.read_mesh_list_file(_JAPAN_MESH_LIST_PATH, None)`。`nt_meshes = common.read_mesh_list_file(os.path.join(boundaries_dir, _NT_MESHES_NAME), _cmp1_action())`（`_cmp1_action()` は 4.1.4 の `{cmp1_list}` の文を返す内部の関数）。`nt_tiles = read_excluded_tiles(os.path.join(boundaries_dir, _NT_TILES_NAME))`。`check_c1_version_record(boundaries_dir)`。
    2. `record_path = common.fetch_record_path(data_dir)`。`record = read_fetch_record(record_path)`。
    3. `targets = select_fetch_meshes(mesh_arg, japan, nt_meshes)`。TL1 を `common.log_info` で出す。
    4. `targets` が空なら: `_stage = '古いキャッシュの削除'`、`delete_cached_tiles(list_stale_tiles(japan, nt_meshes, nt_tiles), tiles_dir)`、`outcome = 'empty'`、`completed = True`（5 から 9 を行わない。`if`/`else` で分け、`return` を使わない。`return` で抜けると `finally` の後の `sys.exit(code)` に届かない）。
-   5. そうでなければ: `_stage = '取得の準備'`、`dem10b, positions = list_fetch_tiles(targets, nt_tiles)`。`kept = remove_from_record(record_path, record, targets, mesh_arg is not None)`、`removed = True`。
+   5. そうでなければ: `_stage = '取得の準備'`、`dem10b, positions = list_fetch_tiles(targets, nt_tiles)`。`removing = True`、`kept = remove_from_record(record_path, record, targets, mesh_arg is not None)`、`removed = True`（この順。呼び出しの全体が「外す段」で、`remove_from_record` は記録を書くだけの関数なので、関数の中に印を入れない）。
    6. `_stage = '古いキャッシュの削除'`、`delete_cached_tiles(list_stale_tiles(japan, nt_meshes, nt_tiles), tiles_dir)`。
    7. `user_agent = build_user_agent(config.values['user_agent_email'].value)`。TL2 を出す。`_stage = 'DEM10b の取得'`、`_, notfound = download_tiles(dem10b, tiles_dir, max_parallel, interval_ms, user_agent)`。
    8. `_stage = 'DEM10b の検査'`、`check_dem10b_meshes(targets, dem10b, notfound, tiles_dir)`。`sea, sea_lines = find_sea_positions(positions, dem10b, notfound, targets, nt_tiles)`。
@@ -1438,7 +1438,7 @@ TF1 の「この書き換え」は、2 つの場面のどちらかを指す。�
 | TL3 | 途中経過 | 2.2 の「通常のログの共通の形」の途中経過の形（`{what}` は `_run_pool` の `what`〈`DEM10b のタイル` か `DEM5 の位置`〉。[HLD 5.7.2](30_HLD.md#572-処理の流れ) の 5「途中経過」） |
 | TL4 | 結果の要約（取得を終えた） | 1 行目 `結果の要約: タイルの取得を終えた（取得完了の記録はこの後に書く）。対象のメッシュ {n} 件`、続けて `_KIND_ORDER` の順に `{kind}: 取得 {a}、変更なし {b}、未整備 {c}、削除 {d}`（`_tally` の値）の 4 行、`海として DEM5 を要求しなかった位置: {sea}`、対象のメッシュごとに昇順に `海の位置: {mesh} 判定対象 {judged}、海 {sea_n}、割合 {ratio}`（`{ratio}` は `f'{sea_n * 100 / judged:.1f}%'`、`judged` が 0 なら `-`）。1 回の `log_info` に改行でつないで渡す |
 | TL5 | 結果の要約（対象が 0 件） | 1 行目 `結果の要約: 対象のメッシュが 0 件なので取得しなかった（取得完了の記録は変えていない）`、続けて TL4 と同じ種別ごとの 4 行（削除のほかは 0） |
-| TL6 | 結果の要約（途中で止まった） | 1 行目 `結果の要約: 途中で止まった（{stage}）。終えた分:`（`{stage}` は `_stage`）、続けて TL4 と同じ種別ごとの 4 行。`removed` が真なら最後に `今回の対象のメッシュは取得完了の記録から外したまま（起動し直して正常に終えると記録に戻る）` |
+| TL6 | 結果の要約（途中で止まった） | 1 行目 `結果の要約: 途中で止まった（{stage}）。終えた分:`（`{stage}` は `_stage`）、続けて TL4 と同じ種別ごとの 4 行。最後の行は `removed` が真なら `今回の対象のメッシュは取得完了の記録から外したまま（起動し直して正常に終えると記録に戻る）`、`removed` が偽で `removing` が真なら `今回の対象のメッシュを取得完了の記録から外す段に入った後に止まった（外れていても、起動し直して正常に終えると記録に戻る）`、どちらも偽なら出さない |
 
 使い方の文（`--help`。標準出力に、次の行をこのまま出す。最後の行の後にも LF を付ける）:
 
@@ -1454,10 +1454,12 @@ TF1 の「この書き換え」は、2 つの場面のどちらかを指す。�
 ```
 
 - TL4 の中身の正本は [HLD 4.1.2](30_HLD.md#412-処理の流れ) の 8「件数と海の位置を要約して出す」（HLD 5.7.2 の「結果の要約の中身」の `fetch_tiles` の行）。削除は 6 と HTTP 404 と 7 の 5 で消した数の和（`_tally` の `削除`）。
+- TL6 の最後の行の印 `removing` は `main` の局所の変数にする（`remove_from_record` は記録を書くだけの関数で、呼び出しの全体が「外す段」なので、関数の中に印を入れなくてよい）。
+- 記録の書き込みが TF1 で止まったとき（記録は書き換えの前のまま）も、`removing` を戻さずに TL6 の最後の行を出す。TF1 の 2 行目が「記録はこの書き換えの前の内容のまま」と直前に知らせることと、この行の案内（起動し直す）がどちらの場合も同じで害が無いことによる（7.2〜7.5・8.1 の `_replacing` が置き換えの `OSError` で戻すのとは違う）。
 
 #### 4.1.5 UT 候補
 
-ケースは単体テスト仕様書の [4.1](50_UT.md#41-fetch_tiles)（`UT-fetch_tiles-001`〜`UT-fetch_tiles-050`）にある。
+ケースは単体テスト仕様書の [4.1](50_UT.md#41-fetch_tiles)（`UT-fetch_tiles-001`〜`UT-fetch_tiles-051`）にある。
 
 ## 5. CMP3 パイプライン制御
 
