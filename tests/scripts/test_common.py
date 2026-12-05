@@ -28,7 +28,9 @@ CHILD_LIMIT = 60.0  # 子が終わるのを待つ上限（秒。UT 1.2「待ち�
 RECOVER_LIMIT = 5.0  # 止めた後の回収の上限（秒）
 STAMPED = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}) (.*)$")
 L3_RE = re.compile(
-    r"^終了: 終了コード (\d+)、終了時刻 (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})、所要時間 (\d+\.\d{3}) 秒$"
+    r"^終了: 終了コード (?P<code>\d+)(?:（(?P<sig>SIG[A-Z]+) を受けて止まった）)?"
+    r"、終了時刻 (?P<end>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})"
+    r"、所要時間 (?P<sec>\d+\.\d{3}) 秒$"
 )
 
 
@@ -37,6 +39,45 @@ class ChildResult(NamedTuple):
     stdout: bytes
     stderr: bytes
 
+
+# 子の試験用のプログラムの中で差し替える物（UT 2.1 の前置き）
+BAD_FILE = """
+import errno
+class BadFile:
+    def write(self, s):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+    def flush(self):
+        pass
+    def close(self):
+        pass
+"""
+BAD_STREAM = """
+class BadStream:
+    def __init__(self, exc):
+        self.exc = exc
+    def write(self, s):
+        raise self.exc
+    def flush(self):
+        raise self.exc
+"""
+FLAKY = """
+import atexit, errno
+class Flaky:
+    def __init__(self, real, which):
+        self.real, self.which = real, which
+    def _check(self, name):
+        if self.which == name:
+            raise OSError(errno.ENOSPC, 'No space left on device')
+    def write(self, s):
+        self._check('write')
+        return self.real.write(s)
+    def flush(self):
+        self._check('flush')
+        return self.real.flush()
+    def close(self):
+        self._check('close')
+        return self.real.close()
+"""
 
 EXAMPLE = str(ROOT / "params" / "config.ini.example")
 
@@ -262,6 +303,33 @@ class CommonCase(unittest.TestCase):
             self.assertIsNotNone(m, line)
             texts.append(m.group(2))
         return texts
+
+    def setup_dirs(self):
+        """一時のディレクトリと、data_dir・log_dir を書いた設定ファイルを用意する。"""
+        tmp = self.tmpdir()
+        data, logs = os.path.join(tmp, "data"), os.path.join(tmp, "logs")
+        config = self.write_config(tmp, f"[paths]\ndata_dir = {data}\nlog_dir = {logs}\n")
+        return tmp, data, logs, config
+
+    def run_logged(self, tail, program="ut", args=(), keys=("data_dir", "log_dir")):
+        """設定を読み、start_log を呼び、tail を実行する子を回す。(結果, 設定ファイル, log_dir, data_dir)。"""
+        tmp, data, logs, config = self.setup_dirs()
+        prog = (
+            self.child_prelude(config, keys)
+            + f"common.start_log(config.values['log_dir'].value, config, {program!r}, sys.argv[1:], start)\n"
+            + tail
+        )
+        return self.run_child(prog, args), config, logs, data
+
+    def lines(self, data):
+        return data.decode("utf-8").splitlines()
+
+    def l3(self, text, code, sig=None):
+        m = L3_RE.match(text)
+        self.assertIsNotNone(m, text)
+        self.assertEqual(int(m.group("code")), code)
+        self.assertEqual(m.group("sig"), sig)
+        return m
 
 
 class ConstantsConvertTest(CommonCase):
@@ -748,32 +816,6 @@ class LoadConfigTest(CommonCase):
 class StartLogTest(CommonCase):
     """start_log・_exit・_finish_log・_excepthook の通常の道（子のプロセス。UT-common-016〜021・032・033・045）。"""
 
-    def setup_dirs(self):
-        """一時のディレクトリと、data_dir・log_dir を書いた設定ファイルを用意する。"""
-        tmp = self.tmpdir()
-        data, logs = os.path.join(tmp, "data"), os.path.join(tmp, "logs")
-        config = self.write_config(tmp, f"[paths]\ndata_dir = {data}\nlog_dir = {logs}\n")
-        return tmp, data, logs, config
-
-    def run_logged(self, tail, program="ut", args=(), keys=("data_dir", "log_dir")):
-        """設定を読み、start_log を呼び、tail を実行する子を回す。(結果, 設定ファイル, log_dir, data_dir)。"""
-        tmp, data, logs, config = self.setup_dirs()
-        prog = (
-            self.child_prelude(config, keys)
-            + f"common.start_log(config.values['log_dir'].value, config, {program!r}, sys.argv[1:], start)\n"
-            + tail
-        )
-        return self.run_child(prog, args), config, logs, data
-
-    def lines(self, data):
-        return data.decode("utf-8").splitlines()
-
-    def l3(self, text, code):
-        m = L3_RE.match(text)
-        self.assertIsNotNone(m, text)
-        self.assertEqual(int(m.group(1)), code)
-        return m
-
     def test_ut_common_016(self):  # trace: UT-common-016
         tmp, data, logs, config = self.setup_dirs()
         prog = (
@@ -825,8 +867,8 @@ class StartLogTest(CommonCase):
                 log = self.log_lines(logs)
                 m = self.l3(log[-1], code)
                 self.assertEqual(self.lines(res.stdout)[-1], log[-1])
-                self.assertGreaterEqual(float(m.group(3)), 0.0)
-                self.assertRegex(m.group(3), r"^\d+\.\d{3}$")
+                self.assertGreaterEqual(float(m.group("sec")), 0.0)
+                self.assertRegex(m.group("sec"), r"^\d+\.\d{3}$")
 
     def test_ut_common_018(self):  # trace: UT-common-018
         res, config, logs, data = self.run_logged("raise RuntimeError('x')\n", "ut018")
@@ -940,6 +982,217 @@ class StartLogTest(CommonCase):
         log = self.log_lines(logs)  # ログファイルが 1 つだけであることも照らす
         self.assertEqual(sum(1 for line in log if line.startswith("開始: ")), 1)
         self.l3(log[-1], 0)
+
+
+class ExitPathTest(CommonCase):
+    """シグナルとログの失敗の道（子のプロセス。UT-common-019・022・023・031・034・035・036・037・040・041）。"""
+
+    def head_len(self):
+        return 4  # 開始の行、設定ファイルの行、data_dir と log_dir の 2 行
+
+    def log_path(self, logs):
+        (name,) = os.listdir(logs)
+        return os.path.join(logs, name)
+
+    def g5(self, logs):
+        return err(
+            f"ログファイルに書けなくなった: {self.log_path(logs)}: No space left on device",
+            "ディスクの空きとログファイルの権限を確かめてから起動し直す",
+        )
+
+    def no_l3(self, log):
+        self.assertFalse([line for line in log if L3_RE.match(line)], log)
+
+    def test_ut_common_019(self):  # trace: UT-common-019
+        body = "import os, signal\ntry:\n    os.kill(os.getpid(), signal.{sig})\nfinally:\n    print('CLEANUP')\n"
+        for sig, code in (("SIGTERM", 143), ("SIGINT", 130)):
+            with self.subTest(sig=sig):
+                res, config, logs, data = self.run_logged(body.format(sig=sig), "ut019")
+                self.assertEqual(res.returncode, code, res.stderr)
+                self.assertIn("CLEANUP", self.lines(res.stdout))
+                log = self.log_lines(logs)
+                self.l3(log[-1], code, sig)
+                self.assertEqual(self.lines(res.stdout)[-1], log[-1])
+
+    def test_ut_common_022(self):  # trace: UT-common-022
+        cases = {
+            "a": "common.log_info('x')\n",
+            "b": "try:\n    common.log_info('x')\nexcept Exception:\n    print('CAUGHT')\n    sys.exit(0)\n",
+            "c": "try:\n    common.log_info('x')\nfinally:\n    common.log_info('要約')\n",
+            "d": "raise RuntimeError('x')\n",
+        }
+        for name, tail in cases.items():
+            with self.subTest(case=name):
+                res, config, logs, data = self.run_logged(BAD_FILE + "common._state.file = BadFile()\n" + tail, "ut022")
+                self.assertEqual(res.returncode, 1, res.stderr)
+                stderr = res.stderr.decode("utf-8")
+                self.assertEqual(stderr.count("ログファイルに書けなくなった"), 1)
+                self.no_l3(self.log_lines(logs))
+                out = self.lines(res.stdout)
+                self.assertNotIn("CAUGHT", out)
+                if name == "a":
+                    self.assertEqual(stderr, self.g5(logs))
+                if name in ("b", "c"):
+                    self.assertEqual(out[self.head_len() :], ["x"])
+                if name == "d":
+                    lines = stderr.splitlines()
+                    self.assertEqual(lines[0], "ERROR: 予期しない例外で止まった: RuntimeError: x")
+                    self.assertEqual("\n".join(lines[2:4]) + "\n", self.g5(logs))
+                    self.assertEqual(lines[4], "Traceback (most recent call last):")
+                    self.assertEqual(lines[-1], "RuntimeError: x")
+
+    def test_ut_common_023(self):  # trace: UT-common-023
+        for name, which in (("a", "write"), ("b", "flush"), ("c", "close")):
+            with self.subTest(case=name):
+                tail = (
+                    FLAKY
+                    + "atexit.register(\n"
+                    + f"    lambda: setattr(common._state, 'file', Flaky(common._state.file, {which!r}))\n"
+                    + ")\n"
+                    + "sys.exit(0)\n"
+                )
+                res, config, logs, data = self.run_logged(tail, "ut023")
+                self.assertEqual(res.returncode, 1, res.stderr)
+                want = err(
+                    f"ログファイルに終わりの行を書けなかった: {self.log_path(logs)}: No space left on device",
+                    "ディスクの空きとログファイルの権限を確かめる。"
+                    "終了コード 1 はログが欠けたことを示し、書き終えた成果物は消していない",
+                )
+                self.assertEqual(res.stderr.decode("utf-8"), want)
+
+    def test_ut_common_031(self):  # trace: UT-common-031
+        tail = (
+            "import os, signal\n"
+            "try:\n    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "finally:\n    os.kill(os.getpid(), signal.SIGTERM)\n    print('MARK')\n"
+        )
+        res, config, logs, data = self.run_logged(tail, "ut031")
+        self.assertEqual(res.returncode, 143, res.stderr)
+        self.assertIn("MARK", self.lines(res.stdout))
+        log = self.log_lines(logs)
+        self.assertEqual(len([line for line in log if L3_RE.match(line)]), 1)
+        self.l3(log[-1], 143, "SIGTERM")
+
+    def test_ut_common_034(self):  # trace: UT-common-034
+        swap = (
+            BAD_STREAM
+            + "import atexit, errno\n"
+            + "def swap():\n"
+            + "    sys.stdout = BadStream({exc})\n"
+            + "    sys.stderr = BadStream({exc})\n"
+            + "{more}"
+            + "atexit.register(swap)\n"
+        )
+        epipe = "OSError(errno.EPIPE, 'Broken pipe')"
+        cases = (
+            ("a", swap.format(exc=epipe, more="") + "sys.exit(3)\n", 3, None),
+            (
+                "b",
+                swap.format(exc="ValueError('closed')", more="")
+                + "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n",
+                143,
+                "SIGTERM",
+            ),
+            (
+                "c",
+                FLAKY
+                + swap.format(exc=epipe, more="    common._state.file = Flaky(common._state.file, 'write')\n")
+                + "sys.exit(0)\n",
+                1,
+                False,
+            ),
+        )
+        for name, tail, code, sig in cases:
+            with self.subTest(case=name):
+                res, config, logs, data = self.run_logged(tail, "ut034")
+                self.assertEqual(res.returncode, code, res.stderr)
+                log = self.log_lines(logs)
+                if sig is False:
+                    self.no_l3(log)
+                else:
+                    self.l3(log[-1], code, sig)
+
+    def test_ut_common_035(self):  # trace: UT-common-035
+        tail = (
+            BAD_FILE
+            + BAD_STREAM
+            + "import errno\n"
+            + "common._state.file = BadFile()\n"
+            + "sys.stderr = BadStream(OSError(errno.EPIPE, 'Broken pipe'))\n"
+            + "try:\n"
+            + "    common.log_info('x')\n"
+            + "except common.LogWriteError:\n"
+            + "    print('LOGWRITEERROR', flush=True)\n"
+            + "    raise\n"
+            + "except Exception:\n"
+            + "    print('CAUGHT')\n"
+            + "    sys.exit(0)\n"
+        )
+        res, config, logs, data = self.run_logged(tail, "ut035")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        out = self.lines(res.stdout)
+        self.assertIn("LOGWRITEERROR", out)
+        self.assertNotIn("CAUGHT", out)
+
+    def test_ut_common_036(self):  # trace: UT-common-036
+        tail = (
+            BAD_FILE
+            + "common._state.file = BadFile()\n"
+            + "try:\n"
+            + "    common.log_info('x')\n"
+            + "except common.LogWriteError:\n"
+            + "    print('CAUGHT')\n"
+            + "    common.log_warning('w', 'a')\n"
+            + "    sys.exit(0)\n"
+        )
+        res, config, logs, data = self.run_logged(tail, "ut036")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("CAUGHT", self.lines(res.stdout))
+        self.assertEqual(res.stderr.decode("utf-8"), self.g5(logs) + "WARNING: w\n対処: a\n")
+        log = self.log_lines(logs)
+        self.no_l3(log)
+        self.assertNotIn("WARNING: w", log)
+
+    def test_ut_common_037(self):  # trace: UT-common-037
+        tail = (
+            "import os, signal\n"
+            "try:\n    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "finally:\n    raise RuntimeError('cleanup')\n"
+        )
+        res, config, logs, data = self.run_logged(tail, "ut037")
+        self.assertEqual(res.returncode, 143, res.stderr)
+        err_lines = self.lines(res.stderr)
+        self.assertEqual(err_lines[0], "ERROR: 予期しない例外で止まった: RuntimeError: cleanup")
+        self.assertEqual(err_lines[-1], "RuntimeError: cleanup")
+        self.assertIn("Traceback (most recent call last):", err_lines)
+        log = self.log_lines(logs)
+        self.assertEqual(log[self.head_len() : -1], err_lines)
+        self.l3(log[-1], 143, "SIGTERM")
+
+    def test_ut_common_040(self):  # trace: UT-common-040
+        cut = "import os\nr, w = os.pipe()\nos.dup2(w, 1)\nos.close(r)\nos.close(w)\n"
+        for name, tail, code in (("a", "sys.exit(3)\n", 3), ("b", "common.log_info('x')\n", 1)):
+            with self.subTest(case=name):
+                res, config, logs, data = self.run_logged(cut + tail, "ut040")
+                self.assertEqual(res.returncode, code, res.stderr)
+                log = self.log_lines(logs)
+                self.l3(log[-1], code)
+                if name == "b":
+                    self.assertTrue(
+                        any(line.startswith("ERROR: 予期しない例外で止まった: BrokenPipeError") for line in log), log
+                    )
+
+    def test_ut_common_041(self):  # trace: UT-common-041
+        cut = "import os\nr, w = os.pipe()\nos.dup2(w, 2)\nos.close(r)\nos.close(w)\n"
+        res, config, logs, data = self.run_logged(cut + "raise RuntimeError('x')\n", "ut041")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        log = self.log_lines(logs)
+        body = log[self.head_len() : -1]
+        self.assertEqual(body[0], "ERROR: 予期しない例外で止まった: RuntimeError: x")
+        self.assertTrue(body[1].startswith("対処: このメッセージと続く Traceback"))
+        self.assertEqual(body[2], "Traceback (most recent call last):")
+        self.assertEqual(body[-1], "RuntimeError: x")
+        self.l3(log[-1], 1)
 
 
 if __name__ == "__main__":

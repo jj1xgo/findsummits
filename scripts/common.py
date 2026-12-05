@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shlex
+import signal
 import stat
 import sys
 import time
@@ -166,23 +167,53 @@ _state = _State()
 _real_exit = sys.exit  # start_log が sys.exit を差し替える前の関数
 
 
+def _screen(stream: TextIO, text: str) -> None:
+    """画面へ書いて flush する。OSError・ValueError は呼ぶ側へ伝える。"""
+    stream.write(text)
+    stream.flush()
+
+
+def _screen_quiet(stream: TextIO, text: str) -> None:
+    """画面へ書いて flush する。出せなくても（OSError・ValueError）無視する。"""
+    try:
+        _screen(stream, text)
+    except (OSError, ValueError):
+        pass
+
+
 def _emit(lines: list[str], stream: TextIO, ignore_screen_errors: bool = False) -> None:
     """渡された全行を、改行で分けてから画面（stream）へ時刻なしで出して flush し、続けてログファイルへ時刻付きで書く。
 
-    ログファイルに書けなくなったとき（G5）と ignore_screen_errors の扱いは、次の Task（シグナルとログの失敗）で足す。
+    ログファイルに書けなければ broken にして G5 を標準エラー出力にだけ出し、LogWriteError を上げる。
+    ignore_screen_errors が真なら、画面の OSError・ValueError を無視してログファイルへ進む。
     """
     split = [part for line in lines for part in line.split('\n')]
-    stream.write(''.join(f'{line}\n' for line in split))
-    stream.flush()
+    try:
+        _screen(stream, ''.join(f'{line}\n' for line in split))
+    except (OSError, ValueError):
+        if not ignore_screen_errors:
+            raise
     if _state.file is None or _state.broken:
         return
     stamp = datetime.now().astimezone().isoformat(timespec='seconds')
-    _state.file.write(''.join(f'{stamp} {line}\n' for line in split))
-    _state.file.flush()
+    try:
+        _state.file.write(''.join(f'{stamp} {line}\n' for line in split))
+        _state.file.flush()
+    except OSError as e:
+        _state.broken = True
+        path = _state.path or ''
+        _screen_quiet(
+            sys.stderr,
+            f'ERROR: ログファイルに書けなくなった: {path}: {e.strerror or e}\n'
+            '対処: ディスクの空きとログファイルの権限を確かめてから起動し直す\n',
+        )
+        raise LogWriteError(path) from e
 
 
 def log_info(message: str) -> None:
-    """message を標準出力に出す（改行があれば、分けたそれぞれが 1 行）。"""
+    """message を標準出力に出す（改行があれば、分けたそれぞれが 1 行）。ログに書けなくなった後は何も出さない。"""
+    if _state.broken:
+        return
     _emit([message], sys.stdout)
 
 
@@ -431,6 +462,8 @@ def start_log(log_dir: str, config: Config, program: str, argv: Sequence[str], s
     _real_exit = sys.exit
     sys.exit = _exit
     sys.excepthook = _excepthook
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
     head = f'開始: {program}' + (f' {_quote_args(argv)}' if argv else '')
     _emit([head, *_config_lines(config)], sys.stdout)
 
@@ -455,27 +488,87 @@ def _exit(code=None) -> NoReturn:
     _real_exit(code)
 
 
+def _flush_quiet() -> None:
+    """標準出力と標準エラー出力をこの順に flush する。出せなくても無視する。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+
+
 def _finish_log() -> None:
-    """終わりの行（L3）をログファイルと標準出力に出して閉じる（atexit から呼ばれる）。"""
-    code = _state.exit_code if _state.exit_code is not None else 0
-    end = datetime.now().astimezone().isoformat(timespec='seconds')
+    """終わりの行（L3）をログファイルと標準出力に出して閉じる（atexit から呼ばれる。LLD 2.1.3）。"""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if _state.broken:
+        _flush_quiet()
+        os._exit(EXIT_ERROR)
     assert _state.start is not None and _state.file is not None
+    signum = _state.signum
+    if signum is not None:
+        code = 128 + signum
+    else:
+        code = _state.exit_code if _state.exit_code is not None else 0
+    end = datetime.now().astimezone().isoformat(timespec='seconds')
     seconds = time.monotonic() - _state.start.mono
-    text = f'終了: 終了コード {code}、終了時刻 {end}、所要時間 {seconds:.3f} 秒'
-    _state.file.write(f'{end} {text}\n')
-    _state.file.flush()
-    _state.file.close()
-    sys.stdout.write(f'{text}\n')
-    sys.stdout.flush()
-    sys.stderr.flush()
+    how = f'（{signal.Signals(signum).name} を受けて止まった）' if signum is not None else ''
+    text = f'終了: 終了コード {code}{how}、終了時刻 {end}、所要時間 {seconds:.3f} 秒'
+    try:
+        _state.file.write(f'{end} {text}\n')
+        _state.file.flush()
+        _state.file.close()
+    except OSError as e:
+        _screen_quiet(
+            sys.stderr,
+            f'ERROR: ログファイルに終わりの行を書けなかった: {_state.path}: {e.strerror or e}\n'
+            '対処: ディスクの空きとログファイルの権限を確かめる。'
+            '終了コード 1 はログが欠けたことを示し、書き終えた成果物は消していない\n',
+        )
+        _flush_quiet()
+        os._exit(EXIT_ERROR)
+    _screen_quiet(sys.stdout, f'{text}\n')
+    if signum is not None:
+        _flush_quiet()
+        os._exit(code)
+    # Python は atexit の後にもう一度 flush し、失敗すると終了コードを 120 にする。出せないものは捨てる先に替える。
+    for name in ('stdout', 'stderr'):
+        try:
+            getattr(sys, name).flush()
+        except (OSError, ValueError):
+            setattr(sys, name, open(os.devnull, 'w'))  # noqa: SIM115
+
+
+def _on_signal(signum: int, frame) -> None:
+    """SIGINT・SIGTERM のハンドラ。1 回目だけ SignalStop を上げ、2 回目からは何もしない。"""
+    if _state.signum is not None:
+        return
+    _state.signum = signum
+    raise SignalStop(signum)
 
 
 def _excepthook(exc_type, exc, tb) -> None:
-    """捕まらなかった例外で止まるとき、G7 と Traceback を標準エラー出力とログファイルに出す。"""
+    """捕まらなかった例外で止まるとき、終了コードを記録し、必要なら G7 と Traceback を出す。"""
+    if issubclass(exc_type, SignalStop):
+        _state.exit_code = 128 + exc.signum
+        return
     _state.exit_code = EXIT_ERROR
-    log_error(
-        f'予期しない例外で止まった: {exc_type.__name__}: {exc}',
-        'このメッセージと続く Traceback をログファイルから（ログに書けなかったときは画面から）写して開発者に知らせる',
-    )
+    if issubclass(exc_type, LogWriteError):
+        return
+    try:
+        _emit(
+            [
+                f'ERROR: 予期しない例外で止まった: {exc_type.__name__}: {exc}',
+                '対処: このメッセージと続く Traceback をログファイルから'
+                '（ログに書けなかったときは画面から）写して開発者に知らせる',
+            ],
+            sys.stderr,
+            ignore_screen_errors=True,
+        )
+    except LogWriteError:
+        pass
     trace = ''.join(traceback.format_exception(exc_type, exc, tb)).removesuffix('\n')
-    _emit(trace.split('\n'), sys.stderr)
+    try:
+        _emit(trace.split('\n'), sys.stderr, ignore_screen_errors=True)
+    except LogWriteError:
+        pass
