@@ -4610,7 +4610,10 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
   - 起動と書き出し:
     - `_CONFIG_KEYS_USED = ('data_dir', 'log_dir', 'provisional_code_max_prefix', 'unmatched_summit_threshold', 'sota_geojson_version')`（[HLD 3.5.2](30_HLD.md#352-入力処理出力)の設定の 3 つと、どのバッチも使う置き場の 2 つ。`load_config` に渡す。必須は `('data_dir',)`）。
     - `_DEFECT_COLUMNS = {'unmatched_over_threshold': 'match_status', 'is_area_incomplete': 'area_complete', 'is_key_col_unresolved': 'key_col_resolved'}`（警告 GT1 の「確かめる列」。[HLD 2.5.3](30_HLD.md#253-利用者向けのメッセージ)の不備ゲートの行の「`merged_summit.xlsx` の確認すべき列」。どれも `_SHEET_COLUMNS` にある列）。
-- 内部の状態（モジュールの最上位）: `_config_opt: str = ''`（[main](#mainmatch_summits)の 5 が入れる、[7.5.4](#754-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)・[7.3.2](#732-型とデータ)・[7.4.2](#742-型とデータ)と同じ）。
+- 内部の状態（モジュールの最上位）:
+  - `_config_opt: str = ''`（[main](#mainmatch_summits)の 5 が入れる、[7.5.4](#754-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)・[7.3.2](#732-型とデータ)・[7.4.2](#742-型とデータ)と同じ）。
+  - `_outputs_placed: bool = False`（`write_summit_outputs` が、2 つ目の置き換えまで済んだら真にする。関数の最初〈本体の `try` より前〉に偽にする。`main` の `finally` が SM4 の `{state}` を分ける。局所の変数でなくモジュールの状態にして、`main` の局所の `written` をやめた。書き出しの関数が戻ってから `main` が印を立てるまでの窓を無くすため）。
+  - `_replacing: bool = False`（`write_summit_outputs` が、1 つ目の置き換えの直前〈`xlsx_started = True` と同じ所〉に真にする。戻すのは、`OSError` の `except` に入って `placed` を控えた直後と、「中断」の片づけの 1 の後に置いた出力が 2 つともでないときだけ。`main` の `finally` が SM4 の `{state}` を分ける）。`main` を通らない同じプロセスの UT は、ケースの前に 2 つとも `False` に戻す。
 - 数の字句は文字列のまま持ち、比べるときに `decimal.Decimal` にする（[7.1.3](#713-関数の細部)の「10 進の数の決まり」、[DEC92](30_HLD.md#494-設計判断)「採番と主ピークの比べ方は 10 進の値で行う」）。
 - 型はどれも `@dataclass(frozen=True)` で、項目はこの順に並べる（UT が位置引数で作るため）:
   - `PeakZones(activation, delete)`: どちらも `cmp5_common.ZoneFeature`。1 つのピークの AZ と delete判定ゾーン。
@@ -5193,7 +5196,7 @@ dominant_peak = min(candidates, key=key)
 
 1. GeoJSON の一時ファイルを書く。`open(tmp, 'w', encoding='utf-8', newline='\n')` で開き、`text` を書き、`flush()`、`os.fsync(f.fileno())`、閉じる。
 2. XLSX の一時ファイルを書く。`open(tmp, 'wb')` で開き、`workbook.save(f)`、`flush()`、`os.fsync(f.fileno())`、閉じる（`openpyxl` 3.1 の `Workbook.save` は `ZipFile` に渡されたファイルオブジェクトへ書き、閉じない。閉じるのはこの関数）。
-3. 本来の名前へ置き換える。`xlsx_started = True` にしてから `os.replace(<xlsx の一時>, <xlsx>)`、続けて `geo_started = True` にしてから `os.replace(<geojson の一時>, <geojson>)`（この順。HLD の 6「書く」）。`xlsx_started`・`geo_started` は、置き換えの呼び出しに入る直前に立て、「中断」の片づけが、置き換えが済んだかを一時ファイルの有無で調べるために使う。XLSX の置き換えが済んだら、以降の `OSError` で消せるように `placed_xlsx = True` にする。2 つ目の置き換えまで済んだら `done = True` にする。
+3. 本来の名前へ置き換える。`xlsx_started = True`・`_replacing = True` にしてから `os.replace(<xlsx の一時>, <xlsx>)`、続けて `geo_started = True` にしてから `os.replace(<geojson の一時>, <geojson>)`（この順。HLD の 6「書く」）。`xlsx_started`・`geo_started` は、置き換えの呼び出しに入る直前に立て、「中断」の片づけが、置き換えが済んだかを一時ファイルの有無で調べるために使う。XLSX の置き換えが済んだら、以降の `OSError` で消せるように `placed_xlsx = True` にする。2 つ目の置き換えまで済んだら `_outputs_placed = True` にする。
 
 **失敗**: どの段の `OSError` も（`workbook.save` が上げる `OSError` を含む）、次の順に片づけて止まる。
 
@@ -5201,23 +5204,25 @@ dominant_peak = min(candidates, key=key)
 2. `placed_xlsx` が真なら、置いた `merged_summit.xlsx` を `os.remove` で消す。消せたら 3 の SW1。消せなければ（`OSError`）3 の SW2 にする。
 3. SW1 か SW2 を `common.log_error` で出して `sys.exit(common.EXIT_ERROR)`。`{path}` は失敗した段の出力の本来の名前のパス（`os.path.join(results_dir, <名前>)` のまま。正規化しない。一時ファイルの段の失敗でも `merged_summit.geojson` か `merged_summit.xlsx`。[7.2.3](#723-関数の細部)の `write_merged_peak` の MF1 と同じ）、`{reason}` は [2.1.4](#214-メッセージ文面)のとおり。SW2 の `{xlsx_path}`・`{xlsx_reason}` は、消せなかった `merged_summit.xlsx` のパス（同じ形）とその理由。
 
-**中断**: `OSError` 以外の例外で抜けるとき（`SignalStop`〈[2.1.3](#213-関数の細部)の `_on_signal` が `SIGINT`・`SIGTERM` で上げる〉、`workbook.save` が上げる `OSError` 以外の例外）と、`OSError` の片づけの途中で `SignalStop` が上がったときも、止める前に片づける。作りは、本体を `try` で囲み、`OSError` を捕まえる `except` の後に `finally` を置く。`OSError` の `except` は、入ったら最初に（一時ファイルを消す前に）、下の 1 の `None` のときの見方で置いた出力を決めて `placed` に並び（置いた出力が無ければ空の並び）として控え（`placed` は本体の `try` より前に `None` にしておく）、SW1 か SW2 を出し終えて `sys.exit` を呼ぶ直前に `handled = True` にする。`finally` は、`done` も `handled` も偽のときだけ、次の順に片づける。
+**中断**: `OSError` 以外の例外で抜けるとき（`SignalStop`〈[2.1.3](#213-関数の細部)の `_on_signal` が `SIGINT`・`SIGTERM` で上げる〉、`workbook.save` が上げる `OSError` 以外の例外）と、`OSError` の片づけの途中で `SignalStop` が上がったときも、止める前に片づける。作りは、本体を `try` で囲み、`OSError` を捕まえる `except` の後に `finally` を置く。`OSError` の `except` は、入ったら最初に（一時ファイルを消す前に）、下の 1 の `None` のときの見方で置いた出力を決めて `placed` に並び（置いた出力が無ければ空の並び）として控え（`placed` は本体の `try` より前に `None` にしておく）、続けて `_replacing = False` に戻し（`OSError` で抜けるのは 2 つ目の置き換えが済む前だけで、2 つがそろって置かれていることは無い）、SW1 か SW2 を出し終えて `sys.exit` を呼ぶ直前に `handled = True` にする。`finally` は、`_outputs_placed` も `handled` も偽のときだけ、次の順に片づける。
 
-1. 置き換えが済んだ出力を決める（一時ファイルを消す前に決める）。`placed` が `None` でなければ（`OSError` の `except` が控えた。空の並びのときも）、一時ファイルの有無を見直さずに `placed` を使う（`except` が一時ファイルを消した後に止まると、置き換えに失敗した出力も一時ファイルが無くなり、置いたものと見誤るため。空の並びで見直すと、置き換えの前からあった本来の名前の出力を消す）。`None` のときだけ、次の見方で決める。出力ごとに（XLSX と GeoJSON。`xlsx_started` と `xlsx_path`・`xlsx_tmp`、`geo_started` と `geo_path`・`geo_tmp` の組）、その組の `*_started` が真で、一時ファイルがもう無い（`os.path.lexists(<一時ファイル>)` が偽。置き換えが済んで一時ファイルが本来の名前になった）ものを、置いた出力とする。置き換えの呼び出しに入る前に止まったときは一時ファイルがまだあるので、置いた出力に入れず、本来の名前のファイルには触れない。
+1. 置き換えが済んだ出力を決める（一時ファイルを消す前に決める）。`placed` が `None` でなければ（`OSError` の `except` が控えた。空の並びのときも）、一時ファイルの有無を見直さずに `placed` を使う（`except` が一時ファイルを消した後に止まると、置き換えに失敗した出力も一時ファイルが無くなり、置いたものと見誤るため。空の並びで見直すと、置き換えの前からあった本来の名前の出力を消す）。`None` のときだけ、次の見方で決める。出力ごとに（XLSX と GeoJSON。`xlsx_started` と `xlsx_path`・`xlsx_tmp`、`geo_started` と `geo_path`・`geo_tmp` の組）、その組の `*_started` が真で、一時ファイルがもう無い（`os.path.lexists(<一時ファイル>)` が偽。置き換えが済んで一時ファイルが本来の名前になった）ものを、置いた出力とする。置き換えの呼び出しに入る前に止まったときは一時ファイルがまだあるので、置いた出力に入れず、本来の名前のファイルには触れない。この 1 の直後に、置いた出力が 2 つともでなければ `_replacing = False` に戻す（2 つとも置いた〈2 つ目の置き換えが済んでから `_outputs_placed = True` までの間に止まった〉ときは、真のままにする。3 の削除が失敗すると 2 つとも残りうるので、SM4 は「そろえて置いていない」と言い切れない）。
 2. 2 つの一時ファイルを `os.remove` で消す（無いものと、消せない誤りは無視する）。
 3. 1 で決めた置いた出力を、XLSX、GeoJSON の順に `os.remove` で消す。無いもの（`FileNotFoundError`）は無視する。ほかの `OSError` で消せなければ、SW3 を `common.log_warning` で出して次へ進む（`sys.exit` しない。止まる原因は中断で、終了コードは共通部品が決める）。
 
-抜けた例外はそのまま伝え、置き換えない（`SignalStop` を捕まえない。[1.2](#12-lld-の規約)）。`OSError` の片づけの途中で `SignalStop` が上がったときは、`handled` が偽のままなので、`finally` が上の 1〜3 をやり直す（片づけは何度行っても同じ結果になる）。`done` が真（2 つとも置き終えた）ときは、片づけない。
+抜けた例外はそのまま伝え、置き換えない（`SignalStop` を捕まえない。[1.2](#12-lld-の規約)）。`OSError` の片づけの途中で `SignalStop` が上がったときは、`handled` が偽のままなので、`finally` が上の 1〜3 をやり直す（片づけは何度行っても同じ結果になる）。`_outputs_placed` が真（2 つとも置き終えた）ときは、片づけない。
 
 **Ruling**:
 
 - 中断でも片づける。HLD の [DEC101](30_HLD.md#494-設計判断)「2 つの出力はそろって置くか、どちらも置かない」は、XLSX の置き換えと GeoJSON の置き換えの間で止まっても守る。[7.4.3](#743-関数の細部)の `write_unresolved_list` が書く途中の `SignalStop` で一時ファイルを残してよいとしたのは出力が 1 つで、正規の名前のファイルが残らないため。7.5 は XLSX だけが正規の名前で残ると、利用者が片方だけを使うおそれがある。片づけたあとの『そろえて置いていない』は、[main](#mainmatch_summits)の SM4 の `{state}` が知らせる。
-- 中断の片づけは、置いたかどうかを「フラグ」でなく「一時ファイルがもう無いか」で決める。`os.replace` が済んでからフラグを立てると、その間（数バイトコードの窓）に届いたシグナルで、置いた出力が残る。置き換えの呼び出しに入る前にフラグ（`xlsx_started`・`geo_started`）を立て、置き換えが済んだかは一時ファイルの有無で見れば、窓が無い（`os.replace` は一時ファイルを本来の名前にするので、済んだ後は一時ファイルが無い）。`OSError` の片づけの `placed_xlsx` は、そのまま（`OSError` は置き換えの呼び出しの結果で分かるため）。GeoJSON も同じ窓があるので、同じ見方で消す（2 つ目の置き換えが済んで `done` を立てるまでの間に止まったときも、2 つとも消す。『そろえて置いていない』と SM4 が知らせる）。
+- 中断の片づけは、置いたかどうかを「フラグ」でなく「一時ファイルがもう無いか」で決める。`os.replace` が済んでからフラグを立てると、その間（数バイトコードの窓）に届いたシグナルで、置いた出力が残る。置き換えの呼び出しに入る前にフラグ（`xlsx_started`・`geo_started`）を立て、置き換えが済んだかは一時ファイルの有無で見れば、窓が無い（`os.replace` は一時ファイルを本来の名前にするので、済んだ後は一時ファイルが無い）。`OSError` の片づけの `placed_xlsx` は、そのまま（`OSError` は置き換えの呼び出しの結果で分かるため）。GeoJSON も同じ窓があるので、同じ見方で消す（2 つ目の置き換えが済んで `_outputs_placed` を立てるまでの間に止まったときも、2 つとも消す。『そろえて置いていない』と SM4 が知らせる）。
 - 中断の片づけで消せなかったものは、SW3（`WARNING:`）で知らせる。SW2 と違い、`sys.exit` はしない（止まる原因は中断で、終了コード 128＋シグナルの番号と終わりの行は共通部品が書く）。消せなかったものは次のフェーズ4 の始まりに CMP3 も消す（[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）が、利用者が片方だけを使わないよう、いま知らせる。
 - 中断の終了コードと SM4 を、子のプロセスで確かめる（UT-079。`SIGTERM` の 143 と `SIGINT` の 130）。シグナルは、置き換えの呼び出しの中（`os.replace` の差し替えが、本物を呼んだ直後に自分へ `SIGTERM` を送る）で当てるので、時機が決まり、安定する。共通部品の終了コードの決まりは `UT-common-019` が確かめる。
 - 一時ファイルを書く順を GeoJSON → XLSX にした。HLD は置き換えの順（`merged_summit.xlsx` → `merged_summit.geojson`）だけを決める。どちらの順でも、本来の名前へ置く前に両方を書き終える。
 - 置き換えの前（1・2）の失敗では、本来の名前のファイルに触れない。フェーズ4 の始まりに CMP3 が前回の 2 つの出力を消しているので（[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)、[HLD 4.9.3](30_HLD.md#493-異常系)の表の後の段落）、残っているファイルは前回のものでなく、触らない方が単純である。
 - SW2 を分けたのは、置いた `merged_summit.xlsx` を消せないと DEC101 の「どちらも置かない」が守れず、利用者が残った XLSX を知らずに使うおそれがあるため。2.3 の「消せない誤りは無視」は一時ファイルの決まりで、置いた出力にはかけない（[7.4.3](#743-関数の細部)の KW2 が、消せないことを知らせる前例）。
+- 2 つとも置いた後の中断では、片づけ（2 つとも消す）が成功しても、SM4 は「置き換えに入った後に止まった（そろえて置いたかは分からない）」と書く。片づけの削除が失敗する（SW3）と 2 つとも残りうるので、「そろえて置いていない」と言い切れない。削除の成否で文を分けると分岐と UT が増える割に、起きるのは数バイトコードの窓だけなので、分けない。置いた出力が 1 つ以下のときは、削除に失敗しても 2 つがそろうことは無いので、「そろえて置いていない」のままにする（残ったものは直前の SW2・SW3 が知らせる）。
+- `done` を局所の変数でなくモジュールの状態 `_outputs_placed` にし、`main` の `written` をやめた。2 つの印の間（書き出しの関数が戻ってから `main` が印を立てるまで）の窓が無くなり、その間に止まったときは「書いた」と書く。
 
 ##### check_defect_gate
 
@@ -5242,7 +5247,7 @@ dominant_peak = min(candidates, key=key)
 3. `config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))`。`data_dir`・`log_dir`・`provisional_code_max_prefix`・`unmatched_summit_threshold`・`sota_geojson_version` の値を `config.values[<キー>].value` で取り出す（`sota_geojson_version` は `int` か `None`）。
 4. `common.start_log(log_dir, config, 'match_summits', sys.argv[1:], start)`。ロックは掛けない（内部の起動口は CMP3 のロックの下で動く。[HLD 2.9.3](30_HLD.md#293-同時起動の排他)）。
 5. `_config_opt` に [7.5.4](#754-メッセージ文面)の `{config_opt}` の値を入れる。決め方は [7.2.3](#723-関数の細部)の `main` の 5 と同じ（`config.path == common.DEFAULT_CONFIG_PATH` なら空の文字列、それ以外は `' --config ' + shlex.quote(config.path)`）。
-6. `try` の前に `completed = False`、`code = common.EXIT_OK`、`written = False`、結果の要約の材料（下の「結果の要約」）を `None` で置く。`try` の中で次を行う。
+6. `try` の前に `completed = False`、`code = common.EXIT_OK`、結果の要約の材料（下の「結果の要約」）を `None` で置く。`try` の中で次を行う。
    1. 表を読む。`merged_path = os.path.join(data_dir, 'results', 'merged_peak.csv')`。`try:` で `peaks = cmp5_common.index_peaks_by_pixel(cmp5_common.read_merged_peak(merged_path, cmp5_common.MERGED_PEAK_ALL_COLUMNS))`、`except cmp5_common.InputError as e:` で `common.log_error(e.what, _input_error_advice(e.symbol))` と `sys.exit(common.EXIT_ERROR)`。`peak_count = len(peaks)` を材料に入れる。
    2. ゾーンを読む。`geojson_path = os.path.join(data_dir, 'results', 'merged_peak.geojson')`。`try:` で `zones = cmp5_common.read_zone_features(geojson_path)`（`except` は 1 と同じ形）。続けて `peak_zones = match_zones_to_peaks(peaks, zones, geojson_path)`、`del zones`（ゾーンの並びを持ち続けない。[HLD 4.9.2](30_HLD.md#492-処理の流れ)の「メモリ」の持つものは、ピークごとのゾーンの索引と表で、読んだ並びではない）。`InputError` を捕まえる `try` は、1 と 2 の 2 つだけにする（ほかの誤りを捕まえないため。[7.3.3](#733-関数の細部)の前置きと同じ）。
    3. 参照の入力を読む。`ref_dir = os.path.join(data_dir, 'ref')`。`summits_list = read_summits_list(os.path.join(ref_dir, 'summitslist.csv'))`（現役のサミットの数 `len(summits_list.summits)` と廃止済みの数 `summits_list.retired_count` を材料に入れる）。`updatelist = read_updatelist(find_updatelist(ref_dir))`（`updatelist.file_name` と `updatelist.row_count` を材料に入れる）。
@@ -5253,7 +5258,7 @@ dominant_peak = min(candidates, key=key)
    8. 申請済みの判定。`pending = match_pending_applications(updatelist, summits_list, peaks, activation, deletion, indexes.activation, attrs)`。UN1 を出す。取り込んだ申請の数 `pending.taken`、`pending_match` が `same` と `different` の候補の数、知らせる行の数 `len(pending.notices)` を材料に入れる。
    9. metadata。`now = datetime.datetime.now(datetime.UTC)`、`metadata = build_metadata(summits_list.ref_date, os.path.join(data_dir, 'tiles'), os.path.dirname(os.path.abspath(__file__)), updatelist, pending.notices, now)`。MT1・MT2 を出す。
    10. 組み立て。`summit_features = build_summit_features(peaks, peak_zones, summits_list.summits, activation, deletion, codes, regions, attrs, pending, metadata.items)`。`workbook = build_summit_sheets(summit_features.features)`（XS1・XS2 はこの中で止まる。`main` は何もしない）。
-   11. 書く。`write_summit_outputs(summit_features.text, workbook, os.path.join(data_dir, 'results'))`（失敗はこの中で止まる）。続けて `written = True`。
+   11. 書く。`write_summit_outputs(summit_features.text, workbook, os.path.join(data_dir, 'results'))`（失敗はこの中で止まる。2 つとも置き終えたことは、この中が `_outputs_placed` に残す）。
    12. 不備ゲート。`defects = check_defect_gate(peaks, peak_zones, deletion, unmatched_summit_threshold)`。`defects` が空でなければ GT1 を出し、`code = common.EXIT_DEFECT`。`if` の外で（当たったときも当たらないときも）`completed = True`（不備ゲートでも 2 つの出力は書き終えているので、要約は終えた形にする。[2.1.3](#213-関数の細部)の前置きの「処理を終えて 0 以外の終了コードで終わるとき」と同じ形）。
 7. `finally` で結果の要約を `common.log_info` で出す（下の「結果の要約」）。
 8. `sys.exit(code)`。
@@ -5283,7 +5288,7 @@ dominant_peak = min(candidates, key=key)
 - 終えたとき（`completed` が真。不備ゲートの終了コード 4 も含む）は、3 行を次の順に出す: SM1（ピークとサミットの数と、`peak.match_status`・`summit.match_status` ごとの数）、SM2（エリアごとの仮サミットコードの数）、SM3（登録変更リストの数）。
 - 途中で止まったとき（`completed` が偽）は、SM4 の 1 行だけを出す。`None` の材料は書かない。**Ruling**: [7.3.4](#734-メッセージ文面)の ZL2 は、まだ数えていない数を 0 と書くが、7.5 は書かない。0 件と、まだ数えていないこととを見分けるため（突合は材料の数が多く、どこで止まったかで分かる数が大きく違う）。7.3 は直さない。
 - 材料と入れる時機: ピークの数（1 の後）、現役のサミットの数と廃止済みとして除いた数（3 の `read_summits_list` の直後。登録変更リストの読み込みで止まっても残す）、登録変更リストの採ったファイル名と申請の行の数（3 の `read_updatelist` の直後）、エリアごとの仮サミットコードの数（6 の後。`codes` の値 `<assoc>/<area_code>-<接頭の文字><2 桁の数>` の `-` の前を、文字列の順に）、`peak.match_status` ごとの数（`matched`・`ambiguous`・`dominant`・`new` の順。`activation.peak_status` と `deletion.peak_status` から数える）と `summit.match_status` ごとの数（`matched`・`ambiguous`・`delete`・`unmatched` の順。`attrs.summits` から数える）（7 の後。ピークの状態は 5 の後に分かるが、サミットの状態が `derive_attributes` の後なので、まとめて 7 の後に入れる）、取り込んだ申請の数と `pending_match` が `same`・`different` の候補の数（`pending.rows` の値の `match` で数える）と知らせる行の数（8 の後）。
-- SM4 の `{state}`（出力の状態）: `written` が偽なら `merged_summit.geojson と merged_summit.xlsx はそろえて置いていない`（書き込みの失敗のときも同じ文。SW2 で XLSX が残ったときと両立させるため、「どちらも無い」とは書かない。残ったものは直前の SW2 が知らせる）。`written` が真なら `merged_summit.geojson と merged_summit.xlsx は書いた`（書いた後の不備ゲートの検査か GT1 の出力の間に、シグナルなどで止まったとき）。
+- SM4 の `{state}`（出力の状態）は 3 つの文のどれか（[7.5.4](#754-メッセージ文面)）: `_outputs_placed` が真なら `merged_summit.geojson と merged_summit.xlsx は書いた`（書いた後の不備ゲートの検査か GT1 の出力の間に、シグナルなどで止まったとき）。偽で `_replacing` が真なら `merged_summit.geojson と merged_summit.xlsx の置き換えに入った後に止まった（そろえて置いたかは分からない）`。どちらも偽なら `merged_summit.geojson と merged_summit.xlsx はそろえて置いていない`（書き込みの失敗のときも同じ文。SW2 で XLSX が残ったときと両立させるため、「どちらも無い」とは書かない。残ったものは直前の SW2 が知らせる）。
 
 ##### _parse_args（match_summits）
 
@@ -5391,11 +5396,11 @@ dominant_peak = min(candidates, key=key)
   4. `仮サミットコードの数（エリアごと）: {areas}`
   5. `peak.match_status は matched {pm}・ambiguous {pa}・dominant {pd}・new {pn}、summit.match_status は matched {sm}・ambiguous {sa}・delete {sd}・unmatched {su}`
   6. `取り込んだ申請 {taken} 件、pending_match が same の候補 {same} 件・different の候補 {different} 件、知らせる行 {notices} 件`
-- SM4 の `{state}` は、出力の状態の文。`merged_summit.geojson と merged_summit.xlsx はそろえて置いていない`（`written` が偽）か、`merged_summit.geojson と merged_summit.xlsx は書いた`（`written` が真）。
+- SM4 の `{state}` は、出力の状態の文。`_outputs_placed` が真なら `merged_summit.geojson と merged_summit.xlsx は書いた`、偽で `_replacing` が真なら `merged_summit.geojson と merged_summit.xlsx の置き換えに入った後に止まった（そろえて置いたかは分からない）`、どちらも偽なら `merged_summit.geojson と merged_summit.xlsx はそろえて置いていない`。2 つとも置いた後の中断で「分からない」と書く理由は 7.5.3 の `write_summit_outputs` の Ruling。
 
 #### 7.5.5 UT 候補
 
-ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-082`）にある。
+ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-083`）にある。
 
 ## 8. CMP6 可視化生成
 
