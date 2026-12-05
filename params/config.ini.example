@@ -1,18 +1,37 @@
+# findsummits の設定ファイルの見本。params/config.ini に複製し、data_dir と user_agent_email を書き換える。
+# 書式: [節] の見出しと「キー = 値」の行。# か ; で始まる行は注釈。行の途中の # と ; は値の一部になる。
+# 書いていないキーはデフォルトで動く（注釈にした行の値がデフォルト）。
+
 [paths]
-# データディレクトリ（c3c使わない人はホストのパスを設定）
-DATA_DIR = /path/to/your/data
-# ログディレクトリ（省略時は DATA_DIR/logs/）
-LOG_DIR = /path/to/your/logs
+# データ置き場のディレクトリ。絶対パス。書かないと止まる。
+data_dir = /path/to/your/data
+# ログを置くディレクトリ。絶対パス。書かなければ <data_dir>/logs。
+# log_dir = /path/to/your/data/logs
 
-[sota]
-# SOTAサミットGeoJSONのバージョン番号（ref/geojson_v{N}/ のディレクトリ名に使用）
-geojson_version = 31
-
-[n03]
-# 国土数値情報 行政区域データの年度（N03-{n03_year}.geojson のファイル名に使用）
-n03_year = 2026
+[fetch]
+# タイル取得の最大並列数。1 以上 16 以下の整数。
+# max_parallel = 8
+# タイル取得のリクエスト間隔（ミリ秒）。0 以上 5000 以下の整数。
+# interval_ms = 0
+# User-Agent に入れる連絡先のメールアドレス。空でなく、@ を含み、空白と ( ) を含まないこと。書かないと止まる。
+user_agent_email = you@example.com
 
 [analysis]
-# delete判定ゾーンの最大標高差（m）。既存サミットとピーク間の標高差がこの値以下の場合に delete 候補とみなす
-# 根拠: ADR-SRS-011（全国実測による上限値 52.26m に安全マージンを加算）
-delete_zone_max_drop = 250
+# プロミネンス一次フィルタ閾値（m）。100 以上の整数（18 桁まで）。最終フィルタ閾値より小さくする。
+# prominence_primary_m = 130
+# アクティベーションゾーン標高差（m）。25 だけを受け付ける。
+# activation_zone_drop_m = 25
+# delete 判定ゾーン比高上限（m）。200 以上 300 以下の整数。
+# delete_zone_max_drop_m = 250
+
+[merge]
+# プロミネンス最終フィルタ閾値（m）。150 だけを受け付ける。
+# prominence_final_m = 150
+
+[match]
+# SOTA 既存サミット GeoJSON のバージョン。1 以上の整数（18 桁まで）。書かなければ未設定で、GeoJSON を使わない（例は 31）。
+# sota_geojson_version = 31
+# 仮サミットコード連番上限。A〜Z の英大文字 1 字。
+# provisional_code_max_prefix = A
+# 要確認サミット件数しきい値。0 以上の整数（18 桁まで）。
+# unmatched_summit_threshold = 10
