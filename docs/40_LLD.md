@@ -5431,7 +5431,10 @@ dominant_peak = min(candidates, key=key)
   - `_SOURCE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`（ソースツリーの根。[2.1.1](#211-ファイル割付)の「`scripts/common.py` の親の親」と同じ求め方を、8.1 が自分のファイルで行う。`_SOURCE_ROOT` は 2.1 の内部の名前で、ほかのモジュールから使えない〈[1.2](#12-lld-の規約)〉ので、同じ式を置く。[HLD 3.6.1](30_HLD.md#361-プログラム)の「自分の置き場から求めたソースツリーの中で読み、起動した作業ディレクトリによらない」）。`_TEMPLATE_PATH = os.path.join(_SOURCE_ROOT, 'public', 'index.html')`（[HLD の DEC128](30_HLD.md#4134-設計判断)「テンプレートは `public/index.html`」。import のときに決まり、`main` はこれを `read_template` に渡す）。`public/` は CMP7 の実装の着手時に作る（[#198](https://github.com/jj1xgo/findsummits/issues/198)「CMP7 の実装の着手時に行うこと（モックアップの置き換え、検査の追従）」）ので、UT は一時のディレクトリの下に自分で `public/index.html` を置く。
   - `_INPUT_NAME = 'merged_summit.geojson'`、`_DATA_NAME = 'merged_viewer_data.js'`、`_HTML_NAME = 'merged_viewer.html'`（[SRS §6.2.4](20_SRS.md#624-突合済み統合-geojson)・[§6.2.5](20_SRS.md#625-作業用-html-ビューア)）。
   - `_DATA_PREFIX = 'window.FINDSUMMITS_DATA = '`、`_DATA_SUFFIX = ';\n'`（[HLD の DEC126](30_HLD.md#4134-設計判断)「データファイルは GeoJSON を変数に代入する 1 文」。`=` の前後の空白は 1 つずつ）。`_TRAILING = ' \t\r\n'`（除く末尾の空白文字。[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 2「データファイルの中身を作る」の「スペース・タブ・CR・LF」の 4 字だけ）。
-- 内部の状態（モジュールの最上位）: `_config_opt: str = ''`（`main` の 5 が入れる、[8.1.4](#814-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)〜[7.5.2](#752-型とデータ)と同じ）。
+- 内部の状態（モジュールの最上位）:
+  - `_config_opt: str = ''`（`main` の 5 が入れる、[8.1.4](#814-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)〜[7.5.2](#752-型とデータ)と同じ）。
+  - `_outputs_placed: bool = False`（`write_viewer_outputs` が、2 つ目の置き換えまで済んだら真にする。関数の最初〈本体の `try` より前〉に偽にする。`main` の `finally` が VL2 の `{state}` を分ける。理由は [7.5.2](#752-型とデータ)の `_outputs_placed` と同じ）。
+  - `_replacing: bool = False`（`write_viewer_outputs` が、1 つ目の置き換えの直前〈`data_started = True` と同じ所〉に真にする。戻すのは、`OSError` の `except` に入って `placed` を控えた直後と、「中断」の片づけの 1 の後に置いた出力が 2 つともでないときだけ。`main` の `finally` が VL2 の `{state}` を分ける。理由は 7.5.2 の `_replacing` と同じ）。`main` を通らない同じプロセスの UT は、ケースの前に 2 つとも `False` に戻す。
 - `@dataclass(frozen=True) class _Args`（内部）: `config: str`（`--config` の値のまま。[7.5.2](#752-型とデータ)の `_Args` と同じ形）。
 - 一時ファイルの名前（[2.3](#23-ファイルの名前と書き方)の決まり。[HLD 4.13.1](30_HLD.md#4131-目的と範囲)の対象外の行が LLD に送った一時ファイルの名前）: `merged_viewer_data.js.tmp`・`merged_viewer.html.tmp`（出力と同じディレクトリ。名前は固定）。
 - `slots=True` は付けない（[7.1](#71-cmp5_common)〜[7.5](#75-match_summits)と同じく、メモリの実測の後に決める）。
@@ -5459,19 +5462,19 @@ dominant_peak = min(candidates, key=key)
 3. `config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))`。`data_dir`・`log_dir` を `config.values[<キー>].value` で取り出す。
 4. `common.start_log(log_dir, config, 'generate_viewer', sys.argv[1:], start)`。ロックは掛けない（内部の起動口は CMP3 のロックの下で動く。[HLD 2.9.3](30_HLD.md#293-同時起動の排他)）。
 5. `_config_opt` に [8.1.4](#814-メッセージ文面)の `{config_opt}` の値を入れる。決め方は [7.2.3](#723-関数の細部)の `main` の 5 と同じ（`config.path == common.DEFAULT_CONFIG_PATH` なら空の文字列、それ以外は `' --config ' + shlex.quote(config.path)`）。
-6. `try` の前に `completed = False`、`code = common.EXIT_OK`、`feature_count: int | None = None`、`written = False` を置き、`results_dir = os.path.join(data_dir, 'results')`、`input_path = os.path.join(results_dir, _INPUT_NAME)`、`data_path = os.path.join(results_dir, _DATA_NAME)`、`html_path = os.path.join(results_dir, _HTML_NAME)` を作る（`data_dir` は `load_config` が絶対パスの検査を済ませている。どれも `os.path.abspath` で正規化しない。8.1.3 の前置きの「パスを正規化しない理由」）。`try` の中で次を行う。
+6. `try` の前に `completed = False`、`code = common.EXIT_OK`、`feature_count: int | None = None` を置き、`results_dir = os.path.join(data_dir, 'results')`、`input_path = os.path.join(results_dir, _INPUT_NAME)`、`data_path = os.path.join(results_dir, _DATA_NAME)`、`html_path = os.path.join(results_dir, _HTML_NAME)` を作る（`data_dir` は `load_config` が絶対パスの検査を済ませている。どれも `os.path.abspath` で正規化しない。8.1.3 の前置きの「パスを正規化しない理由」）。`try` の中で次を行う。
    1. `text = read_summit_geojson(input_path)`。
    2. `feature_count = _check_top_level(text, input_path)`（読んだフィーチャの数。`read_summit_geojson` が確かめ終えた文字列なので、ここで止まることは無い）。**読んだフィーチャの数は、`main` が同じ文字列をもう 1 度解析して数える**。[HLD 3.6.3](30_HLD.md#363-関数)の表は `read_summit_geojson` が復号した文字列（解析した値は返さない）を返すと決め、[HLD 5.7.2](30_HLD.md#572-処理の流れ)の表は結果の要約に読んだフィーチャの数を求める。関数の返すものは LLD で変えられない（文書管理ルールの[HLD と LLD の書き分け](CLAUDE.md#hld-と-lld-の書き分け)）ので、`read_summit_geojson` の最上位の確かめと `main` の数え直しを同じ内部の関数で行う。費用は `json.loads` 1 回分の時間（全国分の数十 MB で数秒）で、メモリの山は解析した値を返す前に手放すので、HLD 4.13.2 の「文字列と解析した値を同時に持つ」を超えない。選ばなかった案: HLD 3.6.3 の返すものを「復号した文字列とフィーチャの数」に直す（確定した成果物の改訂になり、数えるためだけに HLD を改める割に、得るのは数秒）。
    3. `data_js = build_data_js(text)`、続けて `del text`（データファイルのバイト列を作った後は文字列を持ち続けない。`build_data_js` の中では、文字列と、末尾を除いた文字列と、つないだ文字列と、バイト列を一時に持つが、解析した値を手放した後なので、HLD 4.13.2 の「メモリ」の山〈文字列と解析した値〉を超えない見込み。実測は HLD 5.2.2 の「実測の計画」の範囲）。
    4. `template = read_template(_TEMPLATE_PATH)`。
-   5. `write_viewer_outputs(data_js, template, results_dir)`（失敗はこの中で止まる）。続けて `written = True`。
+   5. `write_viewer_outputs(data_js, template, results_dir)`（失敗はこの中で止まる。2 つとも置き終えたことは、この中が `_outputs_placed` に残す）。
    6. `completed = True`。
 7. `finally` で結果の要約を `common.log_info` で出す（`completed` が真なら VL1、偽なら VL2。[8.1.4](#814-メッセージ文面)）。
 8. `sys.exit(code)`（`code` は `EXIT_OK` のまま。8.1 には [7.4](#74-check_cols) の 3 や [7.5](#75-match_summits) の 4 のような、終えた後の 0 以外の終了コードは無い）。
 
 `try` の中で `return` を使わない。`start_log` の前に止まる誤り（`_parse_args`・`load_config`）は、標準エラー出力だけに出て、ログファイルと `log_dir` を作らない（[HLD 3.6.3](30_HLD.md#363-関数)の「ここまでの誤りは、ログファイルを作らずに終了コード 2」）。ログの出力先を用意できないときは `start_log` が [2.2](#22-ログとメッセージの文面)の G3 で止まり、出力を置かない（[HLD 4.13.3](30_HLD.md#4133-異常系)の表の 2 行目。入力を読む前に `start_log` を呼ぶため）。
 
-結果の要約（`finally`。[HLD 5.7.2](30_HLD.md#572-処理の流れ)の 7「結果の要約」と表の `generate_viewer` の行。形は [2.2](#22-ログとメッセージの文面)の結果の要約）: 終えたときは VL1 の 1 行（`{features}` は `feature_count`、`{data_path}`・`{html_path}` は上の 6 の値）。途中で止まったときは VL2 の 1 行で、`{items}` は `feature_count` が `None` でなければ `読んだフィーチャ {features} 件`、`None` なら `まだ数えたものが無い`（7.5 の SM4 と同じく、まだ数えていない数を 0 と書かない。[7.3.4](#734-メッセージ文面)の ZL2 の形は採らない）。`{state}` は、`written` が偽なら `merged_viewer_data.js と merged_viewer.html はそろえて置いていない`（書き込みの失敗のときも同じ文。VW2 で残ったものは直前の VW2 が知らせる）、真なら `merged_viewer_data.js と merged_viewer.html は書いた`（書いた後、`completed` にする前にシグナルで止まったとき）。
+結果の要約（`finally`。[HLD 5.7.2](30_HLD.md#572-処理の流れ)の 7「結果の要約」と表の `generate_viewer` の行。形は [2.2](#22-ログとメッセージの文面)の結果の要約）: 終えたときは VL1 の 1 行（`{features}` は `feature_count`、`{data_path}`・`{html_path}` は上の 6 の値）。途中で止まったときは VL2 の 1 行で、`{items}` は `feature_count` が `None` でなければ `読んだフィーチャ {features} 件`、`None` なら `まだ数えたものが無い`（7.5 の SM4 と同じく、まだ数えていない数を 0 と書かない。[7.3.4](#734-メッセージ文面)の ZL2 の形は採らない）。`{state}` は 3 つの文のどれか: `_outputs_placed` が真なら `merged_viewer_data.js と merged_viewer.html は書いた`（書いた後、`completed` にする前にシグナルで止まったとき）。偽で `_replacing` が真なら `merged_viewer_data.js と merged_viewer.html の置き換えに入った後に止まった（そろえて置いたかは分からない）`。どちらも偽なら `merged_viewer_data.js と merged_viewer.html はそろえて置いていない`（書き込みの失敗のときも同じ文。VW2 で残ったものは直前の VW2 が知らせる）。2 つとも置いた後の中断で「分からない」と書く理由は、7.5.3 の `write_summit_outputs` の Ruling と同じ。
 
 ##### _parse_args（generate_viewer）
 
@@ -5515,11 +5518,11 @@ dominant_peak = min(candidates, key=key)
 
 `write_viewer_outputs(data_js: bytes, template: bytes, results_dir: str) -> None`
 
-[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 4「2 つを置く」である（[HLD の DEC132](30_HLD.md#4134-設計判断)「CMP6 の 2 つの出力はそろって置くか、どちらも置かない」）。`out_dir = results_dir`（`os.path.abspath` で正規化しない。8.1.3 の前置きの「パスを正規化しない理由」）、`data_path = os.path.join(out_dir, _DATA_NAME)`、`html_path = os.path.join(out_dir, _HTML_NAME)`、一時ファイルは [2.3](#23-ファイルの名前と書き方)の決まりで `data_tmp = data_path + '.tmp'`、`html_tmp = html_path + '.tmp'`。ディレクトリ（`results/`）は作らない（`merged_summit.geojson` をそこから読んだ直後にあるため。無ければ `open` の失敗で VW1）。本体の `try` より前に、`data_started`・`html_started`・`done`・`handled` を 4 つとも `False` に、`placed` を `None` にしておく（最初の一時ファイルを開く段の失敗でも、片づけがこれらを読むため）。
+[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 4「2 つを置く」である（[HLD の DEC132](30_HLD.md#4134-設計判断)「CMP6 の 2 つの出力はそろって置くか、どちらも置かない」）。`out_dir = results_dir`（`os.path.abspath` で正規化しない。8.1.3 の前置きの「パスを正規化しない理由」）、`data_path = os.path.join(out_dir, _DATA_NAME)`、`html_path = os.path.join(out_dir, _HTML_NAME)`、一時ファイルは [2.3](#23-ファイルの名前と書き方)の決まりで `data_tmp = data_path + '.tmp'`、`html_tmp = html_path + '.tmp'`。ディレクトリ（`results/`）は作らない（`merged_summit.geojson` をそこから読んだ直後にあるため。無ければ `open` の失敗で VW1）。本体の `try` より前に、`data_started`・`html_started`・`handled` を `False` に、モジュールの状態の `_outputs_placed` を `False` に、`placed` を `None` にしておく（最初の一時ファイルを開く段の失敗でも、片づけがこれらを読むため）。
 
 1. データファイルの一時ファイルを書く。`open(data_tmp, 'wb')` で開き、`data_js` を書き、`flush()`、`os.fsync(f.fileno())`、閉じる（2.3 の「書く」）。
 2. HTML の一時ファイルを `template` で同じように書く。一時ファイルを書く順はデータ → HTML とする（HLD は置き換えの順だけを決めている。どちらの順でも、本来の名前へ置く前に両方を書き終える）。
-3. 本来の名前へ置き換える。`data_started = True` にしてから `os.replace(data_tmp, data_path)`、続けて `html_started = True` にしてから `os.replace(html_tmp, html_path)`（この順。HTML を最後に置くので、正規の名前で残りうるのはデータファイルだけ）。2 つ目まで済んだら `done = True`。`data_started`・`html_started` は、置き換えの呼び出しに入る直前に立て、「中断」の片づけが、置き換えが済んだかを一時ファイルの有無で調べるために使う（[7.5.3](#753-関数の細部)の `write_summit_outputs` の 3 と同じ）。
+3. 本来の名前へ置き換える。`data_started = True`・`_replacing = True` にしてから `os.replace(data_tmp, data_path)`、続けて `html_started = True` にしてから `os.replace(html_tmp, html_path)`（この順。HTML を最後に置くので、正規の名前で残りうるのはデータファイルだけ）。2 つ目まで済んだら `_outputs_placed = True`。`data_started`・`html_started` は、置き換えの呼び出しに入る直前に立て、「中断」の片づけが、置き換えが済んだかを一時ファイルの有無で調べるために使う（[7.5.3](#753-関数の細部)の `write_summit_outputs` の 3 と同じ）。
 
 **失敗**: どの段の `OSError` も、次の順に片づけて止まる。`{name}` は失敗した段の出力の名前（`merged_viewer_data.js` か `merged_viewer.html`）、`{step}` は 1・2 なら `一時ファイルの書き込み`、3 なら `置き換え`、`{path}` はその出力の本来の名前の絶対パス（一時ファイルの段の失敗でも本来の名前。[7.2.3](#723-関数の細部)の MF1・[7.5.3](#753-関数の細部)の SW1 と同じ）、`{reason}` は 2.1.4 のとおり。
 
@@ -5527,14 +5530,15 @@ dominant_peak = min(candidates, key=key)
 2. 内部の関数 `_remove_files(paths: Sequence[str]) -> list[tuple[str, str]]` で順に消す: パスごとに `os.remove` を呼び、`FileNotFoundError` は無視し、ほかの `OSError` は、`os.path.lexists(そのパス)` が偽（そのパスに何も無い。`results` がディレクトリでなく `NotADirectoryError` になったときや、まだ開いていない一時ファイル）なら無視し、真のときだけ `(そのパス, {reason})` を並びに足して次へ進む（[7.4.3](#743-関数の細部)の `write_unresolved_list` の KW1・KW2 の分け方と同じ）。返すのは消せなかったものの並び。
 3. 消せなかったものが無ければ VW1、あれば VW2（`{list}` は `{path}: {reason}` を `、` でつなぎ、`{list_paths}` はパスを `・` でつなぐ）を `common.log_error` で出し、`handled = True` にしてから `sys.exit(common.EXIT_ERROR)`。2.3 の「消せないときの `OSError` は無視する」と違い、一時ファイルを消せなかったことも VW2 で知らせるのは、[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 4 と [4.13.3](30_HLD.md#4133-異常系)の表が「置き換え済みの方か一時ファイルを消せない」ときにそのパスを示すと決めているため（7.5 の SW1・SW2 が置いた XLSX だけを知らせるのと違う点）。
 
-**中断**: `OSError` 以外の例外で抜けるとき（`SignalStop`〈[2.1.3](#213-関数の細部)の `_on_signal` が `SIGINT`・`SIGTERM` で上げる〉と、`OSError` の片づけの途中で `SignalStop` が上がったとき）も、止める前に片づける。作りは 7.5.3 の `write_summit_outputs` の「中断」と同じ: 本体を `try` で囲み、`OSError` を捕まえる `except` の後に `finally` を置く。`OSError` の `except` は、入ったら最初に（上の「失敗」の 1 より前に。一時ファイルを消す前に）、下の 1 の `None` のときの見方で置いた出力を決め、`placed` に並び（置いた出力が無ければ空の並び）として控える。`finally` は、`done` も `handled` も偽のときだけ、次の順に片づける。
+**中断**: `OSError` 以外の例外で抜けるとき（`SignalStop`〈[2.1.3](#213-関数の細部)の `_on_signal` が `SIGINT`・`SIGTERM` で上げる〉と、`OSError` の片づけの途中で `SignalStop` が上がったとき）も、止める前に片づける。作りは 7.5.3 の `write_summit_outputs` の「中断」と同じ: 本体を `try` で囲み、`OSError` を捕まえる `except` の後に `finally` を置く。`OSError` の `except` は、入ったら最初に（上の「失敗」の 1 より前に。一時ファイルを消す前に）、下の 1 の `None` のときの見方で置いた出力を決め、`placed` に並び（置いた出力が無ければ空の並び）として控え、続けて `_replacing = False` に戻す（`OSError` で抜けるのは 2 つ目の置き換えが済む前だけで、2 つがそろって置かれていることは無い。7.5.3 と同じ）。`finally` は、`_outputs_placed` も `handled` も偽のときだけ、次の順に片づける。
 
-1. 置き換えが済んだ出力を決める（一時ファイルを消す前に決める）。`placed` が `None` でなければ（`OSError` の `except` が控えた。空の並びのときも）、一時ファイルの有無を見直さずに `placed` を使う（`except` が一時ファイルを消した後に止まると、置き換えに失敗した出力も一時ファイルが無くなり、置いたものと見誤るため。空の並びで見直すと、置き換えの前からあった本来の名前の出力を消す。7.5.3 と同じ）。`None` のときだけ、次の見方で決める。出力ごとに（`data_started` と `data_tmp`・`data_path`、`html_started` と `html_tmp`・`html_path` の組）、その組の `*_started` が真で、一時ファイルがもう無い（`os.path.lexists(<一時ファイル>)` が偽）ものを、置いた出力とする。
+1. 置き換えが済んだ出力を決める（一時ファイルを消す前に決める）。`placed` が `None` でなければ（`OSError` の `except` が控えた。空の並びのときも）、一時ファイルの有無を見直さずに `placed` を使う（`except` が一時ファイルを消した後に止まると、置き換えに失敗した出力も一時ファイルが無くなり、置いたものと見誤るため。空の並びで見直すと、置き換えの前からあった本来の名前の出力を消す。7.5.3 と同じ）。`None` のときだけ、次の見方で決める。出力ごとに（`data_started` と `data_tmp`・`data_path`、`html_started` と `html_tmp`・`html_path` の組）、その組の `*_started` が真で、一時ファイルがもう無い（`os.path.lexists(<一時ファイル>)` が偽）ものを、置いた出力とする。この 1 の直後に、置いた出力が 2 つともでなければ `_replacing = False` に戻す（2 つとも置いた〈2 つ目の置き換えが済んでから `_outputs_placed = True` までの間に止まった〉ときは真のままにする。7.5.3 の Ruling と同じ）。
 2. `_remove_files` で、`data_tmp`、`html_tmp`、1 で決めた置いた出力（データファイル、HTML の順）を消す。
 3. 消せなかったもの 1 つごとに VW3 を `common.log_warning` で出して次へ進む（`sys.exit` しない。止まる原因は中断で、終了コードは共通部品が 128＋シグナルの番号にする）。
 
-抜けた例外はそのまま伝え、置き換えない（`SignalStop` を捕まえない。[1.2](#12-lld-の規約)）。`OSError` の片づけの途中で `SignalStop` が上がったときは、`handled` が偽のままなので、`finally` が上の 1〜3 をやり直す（片づけは何度行っても同じ結果になる）。`done` が真（2 つとも置き終えた）ときは片づけない。
+抜けた例外はそのまま伝え、置き換えない（`SignalStop` を捕まえない。[1.2](#12-lld-の規約)）。`OSError` の片づけの途中で `SignalStop` が上がったときは、`handled` が偽のままなので、`finally` が上の 1〜3 をやり直す（片づけは何度行っても同じ結果になる）。`_outputs_placed` が真（2 つとも置き終えた）ときは片づけない。
 
+- `done` を局所の変数でなくモジュールの状態 `_outputs_placed` にし、`main` の `written` をやめた理由と、2 つとも置いた後の中断で VL2 が「分からない」と書く理由は、7.5.3 の `write_summit_outputs` の Ruling と同じ。
 - 中断でも片づける理由: HLD の DEC132 は「保証するのは CMP6 が捕捉できる失敗まで」と書くが、`SignalStop` は捕捉できる中断なので、7.5 と同じく片づけて「そろって置くか、どちらも置かない」を守る。HTML を最後に置くので中断で残りうるのはデータファイルだけで、開くものは無いが、次のフェーズ4 の始まりに CMP3 が消すまで残るのは避ける。
 - 置き換えの前の失敗では、本来の名前のファイルに触れない理由: 7.5 と同じ。フェーズ4 の始まりに CMP3 が前回の 2 つを消している（[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）。`generate_viewer` は内部の起動口で、`run_pipeline` のフェーズ4 からだけ起動される前提にする（利用者が直に起動して前回の HTML が残っている場面は扱わない。そのときデータファイルを消した後に古い HTML が残りうる）。
 - 片づけで許す残り: 消せなかったかの判定に `os.path.lexists` を使うので、親のディレクトリの検索権限が実行の途中で失われたときなど、`lstat` 自体が `OSError` になると、残っているファイルも「無い」と見て、消せなかったものに入れない（VW1 の「どちらも置いていない」で終わる、中断の VW3 が出ない、になりうる）。残りうるのは、正規の名前の出力（次のフェーズ4 の始まりに CMP3 が消す。[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）と、次の起動が開いて上書きする一時ファイル（[2.3](#23-ファイルの名前と書き方)）だけである。無視する誤りを `FileNotFoundError`・`NotADirectoryError` に狭めると、検索権限が無いために一時ファイルを作れなかった回にも、無かったファイルの VW2 を出す。[7.4.3](#743-関数の細部)の `write_unresolved_list` の KW1・KW2 の分け方と同じにそろえる。
@@ -5578,7 +5582,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 8.1.5 UT 候補
 
-ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-016`）にある。
+ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-017`）にある。
 
 ## 9. CMP7 申請書生成 UI
 
