@@ -4,17 +4,24 @@
 # trace: LLD-preprocess_boundaries
 
 import errno
+import json
 import math
 import os
 import re
 import shlex
 import stat
 import sys
+import tempfile
+import zipfile
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import IO, NoReturn
 
 import common
+import shapely
+import shapely.errors
+import shapely.geometry
 
 # 定数（LLD 3.1.2。どれも内部）
 _SOURCE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -94,6 +101,20 @@ _HELP_CMD = 'venv/bin/python3 scripts/preprocess_boundaries.py --help'
 # モジュールの状態（LLD 3.1.2。初めは空の文字列）
 _n03_source = ''  # load_n03_features が入れる、メッセージの対象のファイルを示す文
 _config_opt = ''  # main が start_log の後に入れる、メッセージの {config_opt}
+
+
+@dataclass(frozen=True)
+class N03Feature:
+    """N03 の 1 フィーチャ（LLD 3.1.2）。属性は JSON の値のまま持ち、検査は validate_n03 が行う。"""
+
+    index: int  # features の配列の中の位置（1 から）
+    n03_001: object
+    n03_002: object
+    n03_004: object
+    n03_005: object
+    n03_007: object
+    geom_type: object
+    polygons: tuple  # 空でないポリゴンだけ
 
 
 @dataclass(frozen=True)
@@ -227,7 +248,8 @@ def find_n03_zip(ref_dir: str) -> tuple[str, str]:
     if not candidates:
         common.log_error(
             f'N03 行政区域 ZIP が無い: {ref_dir}/N03-YYYYMMDD_GML.zip（YYYYMMDD は半角の数字 8 桁）',
-            f'国土数値情報の行政区域データ（全国）の ZIP を入手し、名前を変えずに {ref_dir} の直下に置いてから、もう一度起動する',
+            '国土数値情報の行政区域データ（全国）の ZIP を入手し、名前を変えずに'
+            f' {ref_dir} の直下に置いてから、もう一度起動する',
         )
         sys.exit(common.EXIT_ERROR)
     date, name = max(candidates)
@@ -270,6 +292,136 @@ def needs_rebuild(boundaries_dir: str, rebuild: bool, zip_date: str) -> bool:
             '（作り直すと取得完了の記録が消えるので、タイル取得からやり直す）',
         )
     return False
+
+
+def _reason(e: BaseException) -> str:
+    """メッセージの {reason}（LLD 3.1.3 の前置き）。"""
+    if isinstance(e, RecursionError):
+        return '入れ子が深すぎる'
+    if isinstance(e, UnicodeDecodeError):
+        return 'UTF-8 として読めない'
+    if isinstance(e, OSError):
+        return e.strerror or str(e)
+    first = str(e).split('\n')[0]
+    return first or type(e).__name__
+
+
+def _rerun() -> str:
+    return (
+        'タイル取得とパイプライン制御を起動する前に'
+        f' venv/bin/python3 scripts/preprocess_boundaries.py{_config_opt} --rebuild を起動し、正常に終える'
+    )
+
+
+def _stop(what: str, action: str) -> NoReturn:
+    common.log_error(what, action)
+    sys.exit(common.EXIT_ERROR)
+
+
+def _stop_unreadable_zip(zip_path: str, reason: str) -> NoReturn:
+    """BV1。"""
+    _stop(
+        f'N03 行政区域 ZIP を読めない: {zip_path}: {reason}',
+        f'ZIP を国土数値情報から入手し直して置き換える。{_rerun()}',
+    )
+
+
+def _stop_unreadable_geojson(reason: str) -> NoReturn:
+    """BV3。"""
+    _stop(
+        f'N03 の GeoJSON を読めない: {_n03_source}: {reason}',
+        f'ZIP を国土数値情報から入手し直して置き換える。{_rerun()}',
+    )
+
+
+def _stop_cannot_extract(path: str, reason: str) -> NoReturn:
+    """BF1。"""
+    _stop(
+        f'N03 の GeoJSON を作業用のディレクトリに展開できない: {path}: {reason}',
+        f'ディスクの空きと一時ディレクトリ（環境変数 TMPDIR）の権限を確かめる。{_rerun()}',
+    )
+
+
+_ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError)
+
+
+def _reject_constant(name: str) -> NoReturn:
+    """json.load の parse_constant。NaN・Infinity・-Infinity を受け付けない。"""
+    raise ValueError(f'{name} は JSON の数でない')
+
+
+def _read_geojson(zip_path: str, member: str):
+    """ZIP の最上位の member だけを作業用のディレクトリに展開して JSON として読み、読んだ値を返す。"""
+    try:
+        with _open_input(zip_path, 'rb') as zfile, zipfile.ZipFile(zfile) as zf:
+            if member not in zf.namelist():
+                _stop(
+                    f'N03 行政区域 ZIP の最上位に {member} が無い: {zip_path}',
+                    f'ZIP を国土数値情報から入手し直して置き換える。{_rerun()}',
+                )
+            try:
+                work_dir = tempfile.TemporaryDirectory(prefix='findsummits-n03-')
+            except OSError as e:
+                _stop_cannot_extract(tempfile.gettempdir(), _reason(e))
+            with work_dir as work:
+                try:
+                    extracted = zf.extract(member, work)
+                except OSError as e:
+                    _stop_cannot_extract(work, _reason(e))
+                try:
+                    with _open_input(extracted, 'r', encoding='utf-8') as f:
+                        return json.load(f, parse_constant=_reject_constant)
+                except (OSError, ValueError, RecursionError) as e:  # UnicodeDecodeError・JSONDecodeError は ValueError
+                    _stop_unreadable_geojson(_reason(e))
+    except (OSError, *_ZIP_ERRORS) as e:
+        _stop_unreadable_zip(zip_path, _reason(e))
+
+
+def load_n03_features(zip_path: str, zip_date: str) -> list[N03Feature]:
+    """ZIP の最上位の N03-<zip_date>.geojson を読み、フィーチャの並びにする（LLD 3.1.3）。"""
+    global _n03_source
+    member = f'N03-{zip_date}.geojson'
+    _n03_source = f'{zip_path} の {member}'
+    data = _read_geojson(zip_path, member)
+    if not isinstance(data, dict) or data.get('type') != 'FeatureCollection':
+        _stop_unreadable_geojson('FeatureCollection でない')
+    features = data['features'] if 'features' in data else None
+    del data
+    if not isinstance(features, list):
+        _stop_unreadable_geojson('features が配列でない')
+    result: list[N03Feature] = []
+    for pos in range(len(features)):
+        index = pos + 1
+        raw = features[pos]
+        features[pos] = None
+        if not isinstance(raw, dict):
+            _stop_unreadable_geojson(f'{index} 番目のフィーチャがオブジェクトでない')
+        props = raw.get('properties')
+        if not isinstance(props, dict):
+            props = {}
+        geometry = raw.get('geometry')
+        geom_type = geometry.get('type') if isinstance(geometry, dict) else None
+        polygons: tuple = ()
+        if geom_type == 'Polygon' or geom_type == 'MultiPolygon':
+            try:
+                shape = shapely.geometry.shape(geometry)
+            except (ValueError, TypeError, IndexError, KeyError, AttributeError, shapely.errors.GEOSException) as e:
+                _stop_unreadable_geojson(f'{index} 番目のフィーチャの幾何の座標を読めない: {_reason(e)}')
+            parts = [shape] if geom_type == 'Polygon' else list(shape.geoms)
+            polygons = tuple(p for p in parts if not p.is_empty)
+        result.append(
+            N03Feature(
+                index=index,
+                n03_001=props.get('N03_001'),
+                n03_002=props.get('N03_002'),
+                n03_004=props.get('N03_004'),
+                n03_005=props.get('N03_005'),
+                n03_007=props.get('N03_007'),
+                geom_type=geom_type,
+                polygons=polygons,
+            )
+        )
+    return result
 
 
 def main() -> None:

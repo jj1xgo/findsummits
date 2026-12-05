@@ -4,9 +4,11 @@
 preprocess_boundaries や common の定数・出力から写していない。
 """
 
+import contextlib
 import errno
 import importlib
 import io
+import json
 import os
 import shutil
 import signal
@@ -15,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import NamedTuple
@@ -242,7 +245,8 @@ def bz2(path, reason):
 def bz1(ref_dir):
     return err(
         f"N03 行政区域 ZIP が無い: {ref_dir}/N03-YYYYMMDD_GML.zip（YYYYMMDD は半角の数字 8 桁）",
-        f"国土数値情報の行政区域データ（全国）の ZIP を入手し、名前を変えずに {ref_dir} の直下に置いてから、もう一度起動する",
+        "国土数値情報の行政区域データ（全国）の ZIP を入手し、名前を変えずに"
+        f" {ref_dir} の直下に置いてから、もう一度起動する",
     )
 
 
@@ -443,6 +447,20 @@ class ZipVersionTest(BoundariesCase):
         with self.subTest("c"):
             r = self.call_in_child(f"pb._read_version({link!r})")
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"'20250101'\n", b""))
+        # (d) ZIP のパスが名前付きパイプ
+        zip_dir = os.path.join(self.tmp, "d")
+        os.mkdir(zip_dir)
+        zip_fifo = os.path.join(zip_dir, "N03-20250101_GML.zip")
+        os.mkfifo(zip_fifo)
+        with self.subTest("d"):
+            r = self.call_in_child(f"pb.load_n03_features({zip_fifo!r}, '20250101')")
+            expected = err(
+                f"N03 行政区域 ZIP を読めない: {zip_fifo}: 通常のファイルでない",
+                "ZIP を国土数値情報から入手し直して置き換える。"
+                "タイル取得とパイプライン制御を起動する前に"
+                " venv/bin/python3 scripts/preprocess_boundaries.py --rebuild を起動し、正常に終える",
+            )
+            self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (1, b"", expected))
         # (e) ref の中の ZIP の名前が名前付きパイプ
         ref_e = os.path.join(self.tmp, "ref_e")
         os.mkdir(ref_e)
@@ -467,6 +485,305 @@ class ZipVersionTest(BoundariesCase):
             r = self.call_in_child(f"pb.find_n03_zip({ref_g!r})")
             expected = bz2(os.path.join(ref_g, "N03-20250101_GML.zip"), "Permission denied")
             self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (1, b"", expected))
+
+
+# HLD 4.17.2 の「地域と SOTA のコード」の表の 60 行（N03 の名前, assoc, area_code）。表から機械的に写した
+HLD_REGIONS = (
+    ("愛知県", "JA", "AC"),
+    ("青森県", "JA", "AM"),
+    ("秋田県", "JA", "AT"),
+    ("千葉県", "JA", "CB"),
+    ("福井県", "JA", "FI"),
+    ("福島県", "JA", "FS"),
+    ("岐阜県", "JA", "GF"),
+    ("群馬県", "JA", "GM"),
+    ("兵庫県", "JA", "HG"),
+    ("広島県", "JA", "HS"),
+    ("茨城県", "JA", "IB"),
+    ("石川県", "JA", "IK"),
+    ("岩手県", "JA", "IT"),
+    ("神奈川県", "JA", "KN"),
+    ("京都府", "JA", "KT"),
+    ("三重県", "JA", "ME"),
+    ("宮城県", "JA", "MG"),
+    ("新潟県", "JA", "NI"),
+    ("長野県", "JA", "NN"),
+    ("奈良県", "JA", "NR"),
+    ("大阪府", "JA", "OS"),
+    ("岡山県", "JA", "OY"),
+    ("滋賀県", "JA", "SI"),
+    ("島根県", "JA", "SN"),
+    ("静岡県", "JA", "SO"),
+    ("埼玉県", "JA", "ST"),
+    ("栃木県", "JA", "TG"),
+    ("東京都", "JA", "TK"),
+    ("鳥取県", "JA", "TT"),
+    ("富山県", "JA", "TY"),
+    ("和歌山県", "JA", "WK"),
+    ("山口県", "JA", "YG"),
+    ("山形県", "JA", "YM"),
+    ("山梨県", "JA", "YN"),
+    ("愛媛県", "JA5", "EH"),
+    ("香川県", "JA5", "KA"),
+    ("高知県", "JA5", "KC"),
+    ("徳島県", "JA5", "TS"),
+    ("福岡県", "JA6", "FO"),
+    ("鹿児島県", "JA6", "KG"),
+    ("熊本県", "JA6", "KM"),
+    ("宮崎県", "JA6", "MZ"),
+    ("長崎県", "JA6", "NS"),
+    ("沖縄県", "JA6", "ON"),
+    ("大分県", "JA6", "OT"),
+    ("佐賀県", "JA6", "SG"),
+    ("日高振興局", "JA8", "HD"),
+    ("檜山振興局", "JA8", "HY"),
+    ("胆振総合振興局", "JA8", "IR"),
+    ("石狩振興局", "JA8", "IS"),
+    ("上川総合振興局", "JA8", "KK"),
+    ("釧路総合振興局", "JA8", "KR"),
+    ("根室振興局", "JA8", "NM"),
+    ("オホーツク総合振興局", "JA8", "OH"),
+    ("渡島総合振興局", "JA8", "OM"),
+    ("留萌振興局", "JA8", "RM"),
+    ("後志総合振興局", "JA8", "SB"),
+    ("空知総合振興局", "JA8", "SC"),
+    ("宗谷総合振興局", "JA8", "SY"),
+    ("十勝総合振興局", "JA8", "TC"),
+)
+
+
+def small_n03():
+    """UT 3.1 の「小さな N03」（67 フィーチャ）。呼ぶたびに新しい辞書を返す。"""
+
+    def feature(n03_001, n03_002, n03_004, n03_007, w, s, e, n):
+        ring = [[w, s], [e, s], [e, n], [w, n], [w, s]]
+        return {
+            "type": "Feature",
+            "properties": {
+                "N03_001": n03_001,
+                "N03_002": n03_002,
+                "N03_003": None,
+                "N03_004": n03_004,
+                "N03_005": None,
+                "N03_007": n03_007,
+            },
+            "geometry": {"type": "MultiPolygon", "coordinates": [[ring]]},
+        }
+
+    features = []
+    for i, (name, assoc, _code) in enumerate(HLD_REGIONS):
+        w = 120 + 0.2 * (i % 10)
+        s = 25 + 0.2 * (i // 10)
+        e, n = w + 0.1, s + 0.1
+        if name == "根室振興局":
+            w, s, e, n = 147.5, 44.8, 147.6, 44.9
+        if assoc == "JA8":
+            features.append(feature("北海道", name, f"市{i:02d}", f"9{i:04d}", w, s, e, n))
+        else:
+            features.append(feature(name, None, f"市{i:02d}", f"9{i:04d}", w, s, e, n))
+    for k in range(6):
+        w = 148.1 + 0.1 * k
+        features.append(feature("北海道", "根室振興局", f"村{k}", f"{1695 + k:05d}", w, 45.5, w + 0.05, 45.55))
+    features.append(feature("北海道", "根室振興局", "村0", "01695", 147.1, 44.8, 147.15, 44.85))
+    return {"type": "FeatureCollection", "features": features}
+
+
+RERUN = (
+    "タイル取得とパイプライン制御を起動する前に"
+    " venv/bin/python3 scripts/preprocess_boundaries.py --rebuild を起動し、正常に終える"
+)
+BV_ACTION = f"ZIP を国土数値情報から入手し直して置き換える。{RERUN}"
+
+
+def bv(first_line):
+    return f"ERROR: {first_line}\n対処: {BV_ACTION}\n"
+
+
+class LoadN03Test(BoundariesCase):
+    def write_zip(self, data_dir, n03, *, zip_date="20250101", member=None):
+        """UT 3.1 の「一時の ZIP」。member が "" なら N03 の項目を置かない。ZIP のパスを返す。"""
+        ref = os.path.join(data_dir, "ref")
+        os.makedirs(ref, exist_ok=True)
+        path = os.path.join(ref, f"N03-{zip_date}_GML.zip")
+        body = n03 if isinstance(n03, bytes) else json.dumps(n03, ensure_ascii=False).encode("utf-8")
+        name = f"N03-{zip_date}.geojson" if member is None else member
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            if name:
+                zf.writestr(name, body)
+            zf.writestr(f"N03-{zip_date}_prefecture.geojson", b"{}")
+        return path
+
+    def load_small(self, n03):
+        data = os.path.join(self.tmp, "data")
+        zip_path = self.write_zip(data, n03)
+        return pb.load_n03_features(zip_path, "20250101")
+
+    def fresh_data(self):
+        data = os.path.join(self.tmp, "data")
+        if os.path.lexists(data):
+            shutil.rmtree(data)
+        os.makedirs(data)
+        return data
+
+    def assert_tmp_empty(self):
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "t")), [])
+
+    def test_ut_preprocess_boundaries_009(self):  # trace: UT-preprocess_boundaries-009
+        n03 = small_n03()
+        zip_path = self.write_zip(os.path.join(self.tmp, "data"), n03)
+        extracted = []
+        orig = zipfile.ZipFile.extract
+
+        def extract(zf, member, path=None, pwd=None):
+            extracted.append(member)
+            return orig(zf, member, path, pwd)
+
+        extract_all = mock.Mock()
+        with (
+            mock.patch.object(zipfile.ZipFile, "extract", extract),
+            mock.patch.object(zipfile.ZipFile, "extractall", extract_all),
+        ):
+            feats, out, _ = self.call_capturing(pb.load_n03_features, zip_path, "20250101")
+        self.assertEqual(len(feats), 67)
+        for position, (feat, raw) in enumerate(zip(feats, n03["features"], strict=True), start=1):
+            props = raw["properties"]
+            got = (feat.index, feat.n03_001, feat.n03_002, feat.n03_004, feat.n03_005, feat.n03_007)
+            want = (position, props["N03_001"], props["N03_002"], props["N03_004"], props["N03_005"], props["N03_007"])
+            self.assertEqual(got, want)
+            self.assertEqual(feat.geom_type, "MultiPolygon")
+            self.assertEqual(len(feat.polygons), 1)
+        self.assertEqual(extracted, ["N03-20250101.geojson"])
+        extract_all.assert_not_called()
+        self.assert_tmp_empty()
+        self.assertEqual(out, "")
+
+    def test_ut_preprocess_boundaries_010(self):  # trace: UT-preprocess_boundaries-010
+        member = "N03-20250101.geojson"
+
+        def with_first_coord(text):
+            doc = small_n03()
+            doc["features"][0]["geometry"]["coordinates"][0][0][0][0] = "__X__"
+            return json.dumps(doc, ensure_ascii=False).replace('"__X__"', text).encode("utf-8")
+
+        def doc_with(change):
+            doc = small_n03()
+            change(doc)
+            return doc
+
+        def set_coords(doc):
+            doc["features"][0]["geometry"]["coordinates"] = [[[1]]]
+
+        def not_a_zip(data):
+            path = os.path.join(data, "ref", "N03-20250101_GML.zip")
+            os.makedirs(os.path.dirname(path))
+            with open(path, "wb") as f:
+                f.write(b"not a zip")
+            return path
+
+        def corrupted(data):
+            path = self.write_zip(data, small_n03())
+            with zipfile.ZipFile(path) as zf:
+                info = zf.getinfo(member)
+            with open(path, "r+b") as f:
+                f.seek(info.header_offset + 26)
+                name_len = int.from_bytes(f.read(2), "little")
+                extra_len = int.from_bytes(f.read(2), "little")
+                f.seek(info.header_offset + 30 + name_len + extra_len)
+                f.write(b"\x00" * 16)
+            return path
+
+        def plain(body, **kw):
+            return lambda data: self.write_zip(data, body, **kw)
+
+        bom = b"\xef\xbb\xbf" + json.dumps(small_n03(), ensure_ascii=False).encode("utf-8")
+        deep = b"[" * 100000 + b"]" * 100000
+        no_member = f"N03 行政区域 ZIP の最上位に {member} が無い: "
+        read_ng = "N03 の GeoJSON を読めない: {src}: "
+        # (ラベル, ZIP を置く関数, 期待する 1 行目の前方一致（{zip} は ZIP のパス、{src} は読む項目）, 完全一致か)
+        cases = [
+            ("a", not_a_zip, "N03 行政区域 ZIP を読めない: {zip}: ", False),
+            ("b", plain(small_n03(), member=""), no_member + "{zip}", True),
+            ("c", plain(small_n03(), member="x/" + member), no_member + "{zip}", True),
+            ("d", plain(b"\xff\xfe"), read_ng + "UTF-8 として読めない", True),
+            ("e", plain(b"{"), read_ng, False),
+            ("f", plain(with_first_coord("NaN")), read_ng + "NaN は JSON の数でない", True),
+            ("g", plain(b"[]"), read_ng + "FeatureCollection でない", True),
+            (
+                "h",
+                plain(b'{"type":"FeatureCollection","features":{}}'),
+                read_ng + "features が配列でない",
+                True,
+            ),
+            (
+                "i",
+                plain(b'{"type":"FeatureCollection","features":[1]}'),
+                read_ng + "1 番目のフィーチャがオブジェクトでない",
+                True,
+            ),
+            ("j", plain(doc_with(set_coords)), read_ng + "1 番目のフィーチャの幾何の座標を読めない: ", False),
+            ("k", plain(bom), read_ng, False),
+            ("l", plain(with_first_coord("Infinity")), read_ng + "Infinity は JSON の数でない", True),
+            ("m", plain(with_first_coord("-Infinity")), read_ng + "-Infinity は JSON の数でない", True),
+            ("n", plain(deep), read_ng + "入れ子が深すぎる", True),
+            ("o", plain(small_n03()), read_ng + "Input/output error", True),
+            ("p", corrupted, "N03 行政区域 ZIP を読めない: {zip}: ", False),
+        ]
+        for label, prepare, first, exact in cases:
+            with self.subTest(label):
+                data = self.fresh_data()
+                zip_path = prepare(data)
+                src = f"{zip_path} の {member}"
+                expected = first.format(zip=zip_path, src=src)
+                ctx = contextlib.nullcontext()
+                if label == "o":
+                    orig_open = pb._open_input
+
+                    def fake_open(path, mode, _orig=orig_open, **kwargs):
+                        if os.path.basename(path) == member:
+                            raise OSError(errno.EIO, os.strerror(errno.EIO))
+                        return _orig(path, mode, **kwargs)
+
+                    ctx = mock.patch.object(pb, "_open_input", fake_open)
+                with ctx:
+                    code, out, stderr = self.call_stopping(pb.load_n03_features, zip_path, "20250101")
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                lines = stderr.split("\n")
+                self.assertEqual(len(lines), 3)
+                self.assertEqual(lines[2], "")
+                self.assertTrue(lines[0].startswith("ERROR: "))
+                self.assertEqual(lines[1], f"対処: {BV_ACTION}")
+                got = lines[0][len("ERROR: "):]
+                if exact:
+                    self.assertEqual(got, expected)
+                else:
+                    self.assertTrue(got.startswith(expected), got)
+                    self.assertGreater(len(got), len(expected))
+                self.assert_tmp_empty()
+
+    def test_ut_preprocess_boundaries_035(self):  # trace: UT-preprocess_boundaries-035
+        zip_path = self.write_zip(os.path.join(self.tmp, "data"), small_n03())
+        action = f"ディスクの空きと一時ディレクトリ（環境変数 TMPDIR）の権限を確かめる。{RERUN}"
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        with self.subTest("a"):
+            with mock.patch.object(pb.tempfile, "TemporaryDirectory", side_effect=full):
+                code, out, stderr = self.call_stopping(pb.load_n03_features, zip_path, "20250101")
+            first = (
+                "N03 の GeoJSON を作業用のディレクトリに展開できない: "
+                f"{tempfile.gettempdir()}: No space left on device"
+            )
+            self.assertEqual((code, out, stderr), (1, "", err(first, action)))
+            self.assert_tmp_empty()
+        with self.subTest("b"):
+            with mock.patch.object(zipfile.ZipFile, "extract", side_effect=full):
+                code, out, stderr = self.call_stopping(pb.load_n03_features, zip_path, "20250101")
+            self.assertEqual((code, out), (1, ""))
+            lines = stderr.split("\n")
+            prefix = "ERROR: N03 の GeoJSON を作業用のディレクトリに展開できない: "
+            self.assertTrue(lines[0].startswith(prefix + os.path.join(self.tmp, "t", "findsummits-n03-")), lines[0])
+            self.assertTrue(lines[0].endswith(": No space left on device"), lines[0])
+            self.assertEqual(lines[1], f"対処: {action}")
+            self.assert_tmp_empty()
 
 
 if __name__ == "__main__":
