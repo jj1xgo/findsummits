@@ -5194,7 +5194,7 @@ dominant_peak = min(candidates, key=key)
 
 `write_summit_outputs(text: str, workbook: openpyxl.Workbook, results_dir: str) -> None`
 
-[HLD 4.9.2](30_HLD.md#492-処理の流れ)の「出力の組み立て」の 6「書く」である（[DEC101](30_HLD.md#494-設計判断)「2 つの出力はそろって置くか、どちらも置かない」）。`text` は `build_summit_features` が返した `SummitFeatures.text`、`workbook` は `build_summit_sheets` が返した `openpyxl.Workbook` で、この関数は組み立て直さず、書くだけにする。出力は `<results_dir>/merged_summit.geojson` と `<results_dir>/merged_summit.xlsx`、一時ファイルは [2.3](#23-ファイルの名前と書き方)の一時ファイルの決まりで、同じディレクトリの `merged_summit.geojson.tmp` と `merged_summit.xlsx.tmp`（名前は固定）。ディレクトリ（`results/`）は作らない（`merged_peak.csv` の置き場として、この時点であるため。無ければ `open` の失敗で SW1）。
+[HLD 4.9.2](30_HLD.md#492-処理の流れ)の「出力の組み立て」の 6「書く」である（[DEC101](30_HLD.md#494-設計判断)「2 つの出力はそろって置くか、どちらも置かない」）。`text` は `build_summit_features` が返した `SummitFeatures.text`、`workbook` は `build_summit_sheets` が返した `openpyxl.Workbook` で、この関数は組み立て直さず、書くだけにする。出力は `<results_dir>/merged_summit.geojson` と `<results_dir>/merged_summit.xlsx`、一時ファイルは [2.3](#23-ファイルの名前と書き方)の一時ファイルの決まりで、同じディレクトリの `merged_summit.geojson.tmp` と `merged_summit.xlsx.tmp`（名前は固定）。ディレクトリ（`results/`）は作らない（`merged_peak.csv` の置き場として、この時点であるため。無ければ `open` の失敗で SW1）。本体の `try` より前に、`xlsx_started`・`geo_started`・`placed_xlsx`・`handled` を `False` に、`placed` を `None` に、モジュールの状態の `_outputs_placed` を `False` にしておく（最初の一時ファイルを開く段の失敗でも、片づけがこれらを読むため。[8.1.3](#813-関数の細部)の `write_viewer_outputs` と同じ）。
 
 1. GeoJSON の一時ファイルを書く。`open(tmp, 'w', encoding='utf-8', newline='\n')` で開き、`text` を書き、`flush()`、`os.fsync(f.fileno())`、閉じる。
 2. XLSX の一時ファイルを書く。`open(tmp, 'wb')` で開き、`workbook.save(f)`、`flush()`、`os.fsync(f.fileno())`、閉じる（`openpyxl` 3.1 の `Workbook.save` は `ZipFile` に渡されたファイルオブジェクトへ書き、閉じない。閉じるのはこの関数）。
@@ -5216,8 +5216,8 @@ dominant_peak = min(candidates, key=key)
 
 **Ruling**:
 
-- 中断でも片づける。HLD の [DEC101](30_HLD.md#494-設計判断)「2 つの出力はそろって置くか、どちらも置かない」は、XLSX の置き換えと GeoJSON の置き換えの間で止まっても守る。[7.4.3](#743-関数の細部)の `write_unresolved_list` が書く途中の `SignalStop` で一時ファイルを残してよいとしたのは出力が 1 つで、正規の名前のファイルが残らないため。7.5 は XLSX だけが正規の名前で残ると、利用者が片方だけを使うおそれがある。片づけたあとの『そろえて置いていない』は、[main](#mainmatch_summits)の SM4 の `{state}` が知らせる。
-- 中断の片づけは、置いたかどうかを「フラグ」でなく「一時ファイルがもう無いか」で決める。`os.replace` が済んでからフラグを立てると、その間（数バイトコードの窓）に届いたシグナルで、置いた出力が残る。置き換えの呼び出しに入る前にフラグ（`xlsx_started`・`geo_started`）を立て、置き換えが済んだかは一時ファイルの有無で見れば、窓が無い（`os.replace` は一時ファイルを本来の名前にするので、済んだ後は一時ファイルが無い）。`OSError` の片づけの `placed_xlsx` は、そのまま（`OSError` は置き換えの呼び出しの結果で分かるため）。GeoJSON も同じ窓があるので、同じ見方で消す（2 つ目の置き換えが済んで `_outputs_placed` を立てるまでの間に止まったときも、2 つとも消す。『そろえて置いていない』と SM4 が知らせる）。
+- 中断でも片づける。HLD の [DEC101](30_HLD.md#494-設計判断)「2 つの出力はそろって置くか、どちらも置かない」は、XLSX の置き換えと GeoJSON の置き換えの間で止まっても守る。[7.4.3](#743-関数の細部)の `write_unresolved_list` が書く途中の `SignalStop` で一時ファイルを残してよいとしたのは出力が 1 つで、正規の名前のファイルが残らないため。7.5 は XLSX だけが正規の名前で残ると、利用者が片方だけを使うおそれがある。片づけたあとの出力の状態は、[main](#mainmatch_summits)の SM4 の `{state}` が知らせる。
+- 中断の片づけは、置いたかどうかを「フラグ」でなく「一時ファイルがもう無いか」で決める。`os.replace` が済んでからフラグを立てると、その間（数バイトコードの窓）に届いたシグナルで、置いた出力が残る。置き換えの呼び出しに入る前にフラグ（`xlsx_started`・`geo_started`）を立て、置き換えが済んだかは一時ファイルの有無で見れば、窓が無い（`os.replace` は一時ファイルを本来の名前にするので、済んだ後は一時ファイルが無い）。`OSError` の片づけの `placed_xlsx` は、そのまま（`OSError` は置き換えの呼び出しの結果で分かるため）。GeoJSON も同じ窓があるので、同じ見方で消す（2 つ目の置き換えが済んで `_outputs_placed` を立てるまでの間に止まったときも、2 つとも消す。SM4 は「置き換えに入った後に止まった（そろえて置いたかは分からない）」と知らせる。理由は下の 2 つとも置いた後の中断の箇条）。
 - 中断の片づけで消せなかったものは、SW3（`WARNING:`）で知らせる。SW2 と違い、`sys.exit` はしない（止まる原因は中断で、終了コード 128＋シグナルの番号と終わりの行は共通部品が書く）。消せなかったものは次のフェーズ4 の始まりに CMP3 も消す（[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）が、利用者が片方だけを使わないよう、いま知らせる。
 - 中断の終了コードと SM4 を、子のプロセスで確かめる（UT-079。`SIGTERM` の 143 と `SIGINT` の 130）。シグナルは、置き換えの呼び出しの中（`os.replace` の差し替えが、本物を呼んだ直後に自分へ `SIGTERM` を送る）で当てるので、時機が決まり、安定する。共通部品の終了コードの決まりは `UT-common-019` が確かめる。
 - 一時ファイルを書く順を GeoJSON → XLSX にした。HLD は置き換えの順（`merged_summit.xlsx` → `merged_summit.geojson`）だけを決める。どちらの順でも、本来の名前へ置く前に両方を書き終える。
@@ -5524,7 +5524,7 @@ dominant_peak = min(candidates, key=key)
 
 1. データファイルの一時ファイルを書く。`open(data_tmp, 'wb')` で開き、`data_js` を書き、`flush()`、`os.fsync(f.fileno())`、閉じる（2.3 の「書く」）。
 2. HTML の一時ファイルを `template` で同じように書く。一時ファイルを書く順はデータ → HTML とする（HLD は置き換えの順だけを決めている。どちらの順でも、本来の名前へ置く前に両方を書き終える）。
-3. 本来の名前へ置き換える。`data_started = True`・`_replacing = True` にしてから `os.replace(data_tmp, data_path)`、続けて `html_started = True` にしてから `os.replace(html_tmp, html_path)`（この順。HTML を最後に置くので、正規の名前で残りうるのはデータファイルだけ）。2 つ目まで済んだら `_outputs_placed = True`。`data_started`・`html_started` は、置き換えの呼び出しに入る直前に立て、「中断」の片づけが、置き換えが済んだかを一時ファイルの有無で調べるために使う（[7.5.3](#753-関数の細部)の `write_summit_outputs` の 3 と同じ）。
+3. 本来の名前へ置き換える。`data_started = True`・`_replacing = True` にしてから `os.replace(data_tmp, data_path)`、続けて `html_started = True` にしてから `os.replace(html_tmp, html_path)`（この順。HTML を最後に置くので、2 つ目の置き換えが済む前に止まったときに正規の名前で残りうるのはデータファイルだけ）。2 つ目まで済んだら `_outputs_placed = True`。`data_started`・`html_started` は、置き換えの呼び出しに入る直前に立て、「中断」の片づけが、置き換えが済んだかを一時ファイルの有無で調べるために使う（[7.5.3](#753-関数の細部)の `write_summit_outputs` の 3 と同じ）。
 
 **失敗**: どの段の `OSError` も、次の順に片づけて止まる。`{name}` は失敗した段の出力の名前（`merged_viewer_data.js` か `merged_viewer.html`）、`{step}` は 1・2 なら `一時ファイルの書き込み`、3 なら `置き換え`、`{path}` はその出力の本来の名前の絶対パス（一時ファイルの段の失敗でも本来の名前。[7.2.3](#723-関数の細部)の MF1・[7.5.3](#753-関数の細部)の SW1 と同じ）、`{reason}` は 2.1.4 のとおり。
 
