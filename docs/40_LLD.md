@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-10-18 |
-| 最終更新日 | 2026-12-05 |
+| 最終更新日 | 2026-12-06 |
 | ステータス | 確定 |
 | 参照 HLD | [`30_HLD.md`](30_HLD.md) |
 
@@ -3943,7 +3943,11 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
   - 海面確定の値（[HLD 4.8.2](30_HLD.md#482-処理の流れ)の 5「陸地最高峰の海面確定を当てる」）: `_SEA_COL_ELEV = '0.00'`、`_SEA_COL_COORD = '0.00000000'`、`_SEA_COL_MARGIN = '-1'`。
   - `_DECIMAL_RE = re.compile(r'[+-]?[0-9]+(\.[0-9]+)?')`・`_INTEGER_RE = re.compile(r'[+-]?[0-9]+')`（どちらも `fullmatch` で使う。[7.1.3](#713-関数の細部)の前置きの「10 進の数の決まり」と同じ字句）。
   - `_CONFIG_KEYS_USED = ('data_dir', 'log_dir', 'prominence_primary_m', 'prominence_final_m')`（[HLD 2.3.2](30_HLD.md#232-設定ファイル)の表で CMP5 の [FR-008](20_SRS.md#fr-008-per-mesh-csv-統合) が使うキー。`load_config` に渡す）。必須は `('data_dir',)`。
-- 内部の状態（モジュールの最上位）: `_config_opt: str = ''`（`main` の 5 が入れる、[7.2.4](#724-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う）。
+- 内部の状態（モジュールの最上位）:
+  - `_config_opt: str = ''`（`main` の 5 が入れる、[7.2.4](#724-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う）。
+  - `_replacing: bool = False`（`write_merged_peak` が `os.replace` を呼ぶ直前に真にし、置き換えの `OSError` では一時ファイルを消す前に偽に戻す。`main` の `finally` が ML3 の `{state}` を分ける。`os.replace` が `OSError` を上げたときは置き換わっていないので、偽に戻せば「書き換えていない」と言い切れる。`OSError` を受けてから偽に戻すまでの間に止まったときは真のままで、ML3 は「置き換えに入った後に止まった」と書く。事実と違わない）。
+  - `_land_count: int | None = None`（`read_land_peaks` が、リストをすべて読んで確かめ終えた後、値を返す直前に件数を入れる。LP1〜LP3 で止まるときは入れない。`main` の `finally` が `--check-land-peaks` のときの ML3 の `{items}` に使う）。
+  - 印をモジュールの状態にするのは、HLD 3.5.3 の関数の受け取るもの・返すものを変えないため（[3.1.2](#312-型とデータ)の `_n03_source`・[4.1.2](#412-型とデータ)の `_tally` と同じ理由）。`main` を通らない同じプロセスの UT は、ケースの前に `_replacing` を `False`、`_land_count` を `None` に戻す。
 - `@dataclass(frozen=True) class _Args`（内部）:
   - `config: str`: `--config` の値のまま。
   - `mesh_codes: set[str] | None`: `--mesh` を `common.read_mesh_arg` で読んだ集合。無ければ `None`。
@@ -3995,17 +3999,17 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 3. `config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))`。`data_dir`・`log_dir`・`final_m`（`prominence_final_m` の値）を取り出す。
 4. `_check_cross(config)`。
 5. `common.start_log(log_dir, config, 'merge_peaks', sys.argv[1:], start)`。ロックは掛けない（内部の起動口は CMP3 のロックの下で動く。[HLD 2.9.3](30_HLD.md#293-同時起動の排他)）。`_config_opt` に [7.2.4](#724-メッセージ文面)の `{config_opt}` の値を入れる。`config.path == common.DEFAULT_CONFIG_PATH` なら空の文字列、それ以外は `' --config ' + shlex.quote(config.path)`（利用者が `run_pipeline` に `--config` を渡したかを `merge_peaks` は受け取らないので、既定のパスかで決める。[5.1](#51-run_pipeline)の `{config_opt}` と同じ形になる）。
-6. `try` の前に `completed = False`、`code = common.EXIT_OK`、要約の数（`normal_files`・`wide_files`・`rows`・`peaks`・`sea`・`dropped`・`written` をどれも 0、`land_count = 0`）を置く。`try` の中で次を行う。
+6. `try` の前に `completed = False`、`code = common.EXIT_OK`、`table = {}`、要約の数（`normal_files`・`wide_files`・`rows`・`peaks`・`sea`・`dropped`・`written` をどれも 0、`land_count = 0`）を置く（`table` を `try` の前に置くのは、途中で止まったときの ML3 が、止まった時点で表にあるピークの数を出すため）。`try` の中で次を行う。
    1. `land = read_land_peaks(_LAND_PEAKS_PATH)`。
    2. `args.check_land_peaks` が真なら、`land_count = len(land)`、`completed = True` にし、3〜9 を行わない（`if`/`else` で分ける。`return` を使わない）。
    3. `targets = read_target_meshes(_JAPAN_MESH_LIST_PATH, os.path.join(data_dir, 'boundaries', 'nt_excluded_meshes.txt'))`（名前は [3.1.2](#312-型とデータ)の `_OUTPUT_NAMES` の北方領土除外メッシュリストと同じ）。
    4. `csv_dir = os.path.join(data_dir, 'results', 'csv')`。`files, skipped, missing = select_peak_csv_files(csv_dir, args.mesh_codes)`。`skipped` が空でなければ PW1、`missing` が空でなければ PW2 を `common.log_warning` で出す（この順）。`files` が空なら PM1 を出して `sys.exit(common.EXIT_ERROR)`。
-   5. `table = {}`。`files` の順に、`is_normal` なら `normal_files`、偽なら `wide_files` を 1 増やし、`for row in read_peak_rows(f.path, f.analysis_id, f.is_normal):` で `rows` を 1 増やして `pick_representative(table, row)` を呼ぶ。
+   5. `files` の順に、`for row in read_peak_rows(f.path, f.analysis_id, f.is_normal):` で `rows` を 1 増やして `pick_representative(table, row)` を呼び、そのファイルの行をすべて読み終えた後に、`is_normal` なら `normal_files`、偽なら `wide_files` を 1 増やす（読み終えたファイルの数。途中まで読んで止まったファイルは数えない）。
    6. `peaks = len(table)`。`derive_stability(table, targets)`。
    7. `apply_land_peaks(table, land)` の返す `(what, action)` を順に `common.log_warning` で出す。`sea` は `sea_fixed` が真の値の数。
    8. `kept, dropped, wide_dropped = filter_by_prominence(table, final_m)`。`wide_dropped` が空でなければ FW1 を出す。
    9. `written = write_merged_peak(kept, os.path.join(data_dir, 'results', 'merged_peak.csv'))`。`completed = True`。
-7. `finally` で結果の要約を `common.log_info` で出す。`completed` が偽なら ML3、真で `args.check_land_peaks` なら ML2、真でなければ ML1。
+7. `finally` で結果の要約を `common.log_info` で出す。`completed` が偽なら ML3（`{items}` と `{state}` は [7.2.4](#724-メッセージ文面)）、真で `args.check_land_peaks` なら ML2、真でなければ ML1。
 8. `sys.exit(code)`。
 
 `start_log` の前に止まる誤り（`_parse_args`・`load_config`・`_check_cross`）は、標準エラー出力だけに出て、ログファイルと `log_dir` を作らない（[HLD 3.5.3](30_HLD.md#353-関数)の「ここまでの誤りは、ログファイルを作らずに終了コード 2」）。
@@ -4044,7 +4048,7 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
    - `cmp5_common.is_valid_coord(peak_lat, 'lat')` が偽: `{line_no} 行目の peak_lat が 座標として読めない: {value}`。`peak_lon` も同じ（`'lon'`）。
    - 値の前後の空白は除かない（`' 35.0'` は座標として読めない）。リストの座標は解析の値や `merged_summit.xlsx` の値を桁を落とさずに写すもので（HLD の [DEC80](30_HLD.md#484-設計判断)「陸地最高峰リストは 30m 以内の 1 件に当てる」）、写し違いを黙って直さないため。CMP3 が起動時にこの関数で確かめるので、空白の誤りは解析の前に止まる。
    - 同じ名前や同じ座標の行は誤りにしない（HLD 4.8.2 の 5「陸地最高峰の海面確定を当てる」の「同じピークに 2 つ以上のリストの行が当たっても、1 回当てたのと同じになる」）。
-5. 行を `LandPeak(name, peak_lat, peak_lon, line_no, path)` にして、ファイルの順に返す。データの行が 0 なら空のリスト。
+5. 行を `LandPeak(name, peak_lat, peak_lon, line_no, path)` にして、ファイルの順に作る。すべて作り終えたら、値を返す直前に `_land_count` に件数（データの行の数。0 でもよい）を入れて、ファイルの順に返す。データの行が 0 なら空のリスト。
 
 ##### read_target_meshes
 
@@ -4174,7 +4178,8 @@ return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 2. 中身: 1 行目は `cmp5_common.MERGED_PEAK_ALL_COLUMNS` を `,` でつないだもの。各行は、`rep` の 10 列（`key_col_resolved` は `true` か `false`、ほかは文字列のまま）と `analysis_count`・`expected_count`・`stability` を `,` でつないだもの。行末は LF。引用符で囲まない（どの値も確かめた字句で、`,`・`"`・改行を含まない）。値が 0 件なら見出しの行だけ。
 3. [2.3](#23-ファイルの名前と書き方)の一時ファイルの決まりで `out_path + '.tmp'` に書いて、`os.replace(tmp, out_path)` で置き換える。
    - 書く: `open(tmp, 'w', encoding='utf-8', newline='\n')`、書き、`flush`、`os.fsync`、閉じる。
-   - 書く段の `OSError` は、2.3 のとおり一時ファイルを消してから MF1 で止まる。置き換えの `OSError` も、一時ファイルを `os.remove` で消して（消せないときは無視する）から MF1 で止まる。
+   - `os.replace(tmp, out_path)` を呼ぶ直前に `_replacing = True` にする（書く段の途中で止まったときは印が立っておらず、ML3 は「書き換えていない」と言い切れる）。
+   - 書く段の `OSError` は、2.3 のとおり一時ファイルを消してから MF1 で止まる。置き換えの `OSError` は、最初に `_replacing = False` に戻してから（`os.replace` が `OSError` を上げたときは置き換わっていない）、一時ファイルを `os.remove` で消して（消せないときは無視する）から MF1 で止まる。
    - MF1 の `{path}` はどの段でも `out_path` のまま、`{dir}` は `os.path.dirname(out_path)`（どちらも正規化しない）。
    - ディレクトリ（`results/`）は作らない（無ければ `open` の失敗で MF1。`results/csv/` を作るのは [6.11](#611-analyze_terrain_stage)で、その親の `results/` もある）。
 4. 書いた行の数（見出しを除く）を返す。
@@ -4224,11 +4229,17 @@ R1〜R3 の案内（`read_target_meshes` が `guidance` に渡す文。[HLD 4.8.
 |---|---|---|
 | ML1 | 結果の要約（統合） | `結果の要約: 読んだ per-mesh CSV {normal_files} 件（通常）・{wide_files} 件（広域）、行 {rows}、ピーク {peaks}、海面確定 {sea}、最終フィルタで落とした {dropped}、merged_peak.csv に書いた行 {written}` |
 | ML2 | 結果の要約（`--check-land-peaks`） | `結果の要約: 陸地最高峰リストの書式を確かめた（{land_count} 件）` |
-| ML3 | 結果の要約（途中で止まった） | `結果の要約: 途中で止まった。merged_peak.csv は書き換えていない` |
+| ML3 | 結果の要約（途中で止まった） | `結果の要約: 途中で止まった（{items}）。{state}` |
+
+ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と同じ形。止まった時点までに終えた分の件数を出し、出力の状態は、置き換えに入ったかで書き分ける）:
+
+- `{items}`: `args.check_land_peaks` が真なら、`_land_count` が `None` のとき `陸地最高峰リストの件数はまだ数えていない`、`None` でないとき `陸地最高峰リスト {_land_count} 件`。偽なら `読み終えた per-mesh CSV {normal_files} 件（通常）・{wide_files} 件（広域）、行 {rows}、ピーク {len(table)}`（まだ数えていない数は 0。`sea`・`dropped`・`written` は、表を作り終える前は決まらない数なので入れない。7.3 の ZL2・7.4 の KL3 と同じく、止まった時点までの読み込みの進みだけを書く）。
+- `{state}`: `_replacing` が偽なら `merged_peak.csv は書き換えていない`、真なら `merged_peak.csv の置き換えに入った後に止まった（書き換えたかは分からない）`。
+- 採らなかった案: 一時ファイルの有無で言い切る案（シグナルを受けた後に、ファイルを調べて書く）は、調べている間にもう一度止まりうるので採らない。シグナルを遅らせる案は、LLD 1.2 の「`SignalStop` を捕まえる `except` を書かない」に反するので採らない。
 
 #### 7.2.5 UT 候補
 
-ケースは単体テスト仕様書の [7.2](50_UT.md#72-merge_peaks)（`UT-merge_peaks-001`〜`UT-merge_peaks-028`）にある。
+ケースは単体テスト仕様書の [7.2](50_UT.md#72-merge_peaks)（`UT-merge_peaks-001`〜`UT-merge_peaks-029`）にある。
 
 ### 7.3 `merge_zones`
 
