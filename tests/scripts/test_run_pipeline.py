@@ -5,7 +5,9 @@
 期待値は LLD 5.1.4・2.1.4・2.2、UT 5.1 から導いた値で、run_pipeline.sh の出力から写していない。
 """
 
+import fcntl
 import os
+import re
 import select
 import shutil
 import signal
@@ -205,6 +207,42 @@ def a3(path, reason):
     )
 
 
+TS_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}"  # 行の頭の時刻（UT 5.1 の 014）
+LOG_NAME_RE = r"run_pipeline_\d{8}T\d{6}_\d+\.log"  # ログファイルの名前の形（UT 5.1 の 014）
+
+
+def rs1(output):
+    """RS1。output は受け取った標準出力の全体（NUL は CR に替えた後の値。LLD 5.1.3 の resolve_paths の 1）。"""
+    return err(
+        f"設定解決の出力が 2 行の形でない: {quote(output)}",
+        "プログラムの欠陥として起票して調べる"
+        "（resolve_config が終了コード 0 で、data_dir= と log_dir= の 2 行のほかの形を出した）",
+    )
+
+
+def g1(lock_path):
+    return err(f"同じデータ置き場で別のコマンドが動いている: {lock_path}", "動いているコマンドが終わってから起動し直す")
+
+
+def g2(lock_path, reason):
+    return err(
+        f"ロックファイルを開けないか、ロックを掛けられない: {lock_path}: {reason}",
+        "設定ファイルの data_dir と、そのディレクトリの書き込みの権限を確かめる",
+    )
+
+
+def g3(path, reason, config_path):
+    """G3。path に正規表現を使うときのために、1 行目と 2 行目に分けて返す（文字列 2 つ）。"""
+    return (
+        f"ERROR: ログの出力先を用意できない: {path}: {reason}\n",
+        f"対処: 設定ファイル {config_path} の log_dir と、ディレクトリの権限を確かめてから起動し直す\n",
+    )
+
+
+def g4(path):
+    return err(f"同じ名前のログファイルが既にある: {path}", "1 秒以上おいて起動し直す")
+
+
 class PipelineCase(unittest.TestCase):
     """各テストのクラスの基底。UT 5.1 の共通の準備（一時のソースツリー・スタブ・一時の設定・前回の出力・起動）。"""
 
@@ -363,6 +401,46 @@ class PipelineCase(unittest.TestCase):
         self.assertFalse((self.data_of[tmp] / "findsummits.lock").exists())
         self.assert_nothing_removed(tmp, before)
 
+    def set_stub(self, tmp, name, content):
+        """スタブの設定ファイル（<tmp>/stub/<name>。resolve_config.out・.err・.rcs など）を書く。"""
+        data = content if isinstance(content, bytes) else content.encode()
+        (tmp / "stub" / name).write_bytes(data)
+
+    def fakebin_env(self, tmp):
+        """UT 5.1 の「時刻の固定」: <tmp>/fakebin/date を置き、PATH の先頭に足す環境を返す。"""
+        fakebin = tmp / "fakebin"
+        fakebin.mkdir()
+        date = fakebin / "date"
+        date.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ ${1-} == +%Y%m%dT%H%M%S ]]; then echo 20260101T000000; else exec /usr/bin/date "$@"; fi\n'
+        )
+        date.chmod(0o755)
+        return {"PATH": f"{fakebin}:{os.environ['PATH']}"}
+
+    def log_file(self, tmp):
+        """<tmp>/logs の下にログファイルがちょうど 1 つあり、名前が決まりの形であることを照らして返す。"""
+        files = sorted((tmp / "logs").glob("*"))
+        self.assertEqual(len(files), 1, f"ログファイルが 1 つでない: {files}")
+        self.assertRegex(files[0].name, f"^{LOG_NAME_RE}$")
+        return files[0]
+
+    def log_lines(self, path):
+        """ログファイルの各行の頭の時刻（と空白 1 つ）を照らして除いた文面を返す。"""
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        lines = []
+        for raw in text.split("\n")[:-1]:
+            m = re.match(f"^{TS_RE} ", raw)
+            self.assertIsNotNone(m, f"行の頭に時刻が無い: {raw!r}")
+            lines.append(raw[m.end() :])
+        return lines
+
+    def assert_log_end(self, lines, code):
+        """最後の 2 行が PL9 と L3（終了コード code。時刻と所要時間は形で照らす）であることを照らす。"""
+        self.assertRegex(lines[-2], "^結果の要約: ")
+        self.assertRegex(lines[-1], f"^終了: 終了コード {code}、終了時刻 {TS_RE}、所要時間 \\d+\\.\\d{{3}} 秒$")
+
 
 class RunPipelineTest(PipelineCase):
     # --- 起動と準備 ---
@@ -495,6 +573,178 @@ class RunPipelineTest(PipelineCase):
                 self._check_mesh_stops(tmp, self.previous_files(tmp), ["--phase", "2", "--mesh", path], a2(path))
                 readable, _, _ = select.select([listener], [], [], 0)
                 self.assertEqual(readable, [], "待ち受けのソケットへ接続が来た")
+
+    def test_ut_run_pipeline_003(self):  # trace: UT-run_pipeline-003
+        inputs = [
+            ("i", [], lambda tmp: f"{tmp}/src/params/config.ini"),
+            ("ii", ["--config", "cfg.ini"], lambda tmp: f"{tmp}/work/cfg.ini"),
+            ("iii", ["--config=/x/y.ini"], lambda tmp: "/x/y.ini"),
+            ("iv", ["--config", "--help"], lambda tmp: f"{tmp}/work/--help"),
+        ]
+        for label, args, expected_path in inputs:
+            with self.subTest(label):
+                tmp = self.make_tree()
+                self.set_stub(tmp, "resolve_config.rcs", "2\n")
+                r = self.launch(tmp, args)
+                self.assertEqual(r.returncode, 2)
+                calls = self.calls(tmp)
+                self.assertEqual([c.name for c in calls], ["resolve_config"])
+                self.assertEqual(calls[0].args, ["--config", expected_path(tmp)])
+
+    def test_ut_run_pipeline_007(self):  # trace: UT-run_pipeline-007
+        for rc in (1, 2, 5):
+            with self.subTest(rc=rc):
+                tmp = self.make_tree(previous=True)
+                before = self.previous_files(tmp)
+                self.set_stub(tmp, "resolve_config.rcs", f"{rc}\n")
+                self.set_stub(tmp, "resolve_config.err", "stub-diag\n")
+                r = self.launch(tmp)
+                self.assertEqual(r.returncode, rc)
+                self.assertEqual(r.stderr, "stub-diag\n")  # 設定解決の診断をそのまま通し、メッセージを足さない
+                self.assertFalse((tmp / "data" / "findsummits.lock").exists())
+                self.assertFalse((tmp / "logs").exists())
+                self.assert_nothing_removed(tmp, before)
+                self.assertEqual([c.name for c in self.calls(tmp)], ["resolve_config"])
+
+    def test_ut_run_pipeline_008(self):  # trace: UT-run_pipeline-008
+        def outputs(tmp):
+            data, logs = f"{tmp}/data", f"{tmp}/logs"
+            good = f"data_dir={data}\nlog_dir={logs}\n"
+            return {
+                "a": good + "x\n",
+                "b": f"data_dir={data}\n",
+                "c": f"data_dir=data\nlog_dir={logs}\n",
+                "d": f"data_dir=\nlog_dir={logs}\n",
+                "e": good[:-1],
+                "f": f"data_dir={data}\ndata_dir={data}\n",
+                "g": f"data_dir={data}\r\nlog_dir={logs}\r\n",
+                "h": good + "\n",
+                "i": f"data_dir={tmp}/da\0ta\nlog_dir={logs}\n",
+                "j": f"data_dir={data}\0log_dir={logs}\n",
+            }
+
+        for label in "abcdefghij":
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                before = self.previous_files(tmp)
+                out = outputs(tmp)[label]
+                self.set_stub(tmp, "resolve_config.out", out.encode())
+                r = self.launch(tmp)
+                self.assertEqual(r.returncode, 1)
+                self.assertEqual(r.stderr, rs1(out.replace("\0", "\r")))
+                self.assertFalse((tmp / "data" / "findsummits.lock").exists())
+                self.assertFalse((tmp / "logs").exists())
+                self.assert_nothing_removed(tmp, before)
+
+    # --- ロックとログファイル ---
+
+    def test_ut_run_pipeline_010(self):  # trace: UT-run_pipeline-010
+        tmp = self.make_tree(previous=True)
+        before = self.previous_files(tmp)
+        with open(tmp / "data" / "findsummits.lock", "w") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)  # テストのプロセスがロックを持つ
+            r = self.launch(tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, g1(f"{tmp}/data/findsummits.lock"))
+        self.assertEqual(list((tmp / "logs").glob("*")), [])
+        self.assert_nothing_removed(tmp, before)
+
+    def test_ut_run_pipeline_011(self):  # trace: UT-run_pipeline-011
+        tmp = self.make_tree()
+        self.set_stub(tmp, "resolve_config.out", f"data_dir={tmp}/nodata\nlog_dir={tmp}/logs\n")
+        r = self.launch(tmp)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, g2(f"{tmp}/nodata/findsummits.lock", "No such file or directory"))
+        self.assertEqual(list((tmp / "logs").glob("*")), [])
+
+    def test_ut_run_pipeline_012(self):  # trace: UT-run_pipeline-012
+        with self.subTest("a"):
+            tmp = self.make_tree(previous=True)
+            before = self.previous_files(tmp)
+            (tmp / "logs").write_text("x")
+            r = self.launch(tmp)
+            first, second = g3(f"{tmp}/logs", "File exists", f"{tmp}/src/params/config.ini")
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout, b"")
+            self.assertEqual(r.stderr, first + second)
+            self.assert_nothing_removed(tmp, before)
+        with self.subTest("b"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限 0o555 のディレクトリにも書ける")
+            tmp = self.make_tree(previous=True)
+            before = self.previous_files(tmp)
+            (tmp / "logs").mkdir()
+            (tmp / "logs").chmod(0o555)
+            self.addCleanup((tmp / "logs").chmod, 0o755)
+            r = self.launch(tmp)
+            first, second = g3(f"{tmp}/logs/@@", "Permission denied", f"{tmp}/src/params/config.ini")
+            pattern = re.escape(first).replace("@@", LOG_NAME_RE) + re.escape(second)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout, b"")
+            self.assertRegex(r.stderr, f"^{pattern}$")
+            self.assertEqual(list((tmp / "logs").glob("*")), [])
+            self.assert_nothing_removed(tmp, before)
+
+    def test_ut_run_pipeline_013(self):  # trace: UT-run_pipeline-013
+        tmp = self.make_tree()
+        env_add = self.fakebin_env(tmp)
+        command = (
+            f"mkdir -p {tmp}/logs; "
+            f'printf old > "{tmp}/logs/run_pipeline_20260101T000000_$$.log"; '
+            f"exec {tmp}/src/scripts/run_pipeline.sh"
+        )
+        proc, deadline = self.spawn(tmp, argv=["bash", "-c", command], env_add=env_add)
+        r = self.collect(proc, deadline)
+        path = tmp / "logs" / f"run_pipeline_20260101T000000_{proc.pid}.log"
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, g4(str(path)))
+        self.assertEqual(path.read_text(), "old")
+
+    def test_ut_run_pipeline_014(self):  # trace: UT-run_pipeline-014
+        def check(tmp, args, l1, r):
+            self.assertEqual(r.returncode, 0)
+            lines = self.log_lines(self.log_file(tmp))
+            self.assertEqual(
+                lines[:4],
+                [l1, "起動のしかた: --phase 2", f"データ置き場: {tmp}/data", f"ログの置き場: {tmp}/logs"],
+            )
+            self.assert_log_end(lines, 0)
+            self.assertEqual([x for x in lines if x.startswith(("設定ファイル:", "設定:"))], [])
+            self.assertEqual(r.stdout.decode().split("\n")[:-1], lines)  # 標準出力は同じ文面（時刻なし）
+
+        with self.subTest("1"):
+            tmp = self.make_tree()
+            args = ["--phase", "2", "--mesh", "5339", "--config", f"{tmp}/c.ini"]
+            r = self.launch(tmp, args)
+            check(tmp, args, f"開始: run_pipeline --phase 2 --mesh 5339 --config {tmp}/c.ini", r)
+        with self.subTest("2"):
+            tmp = self.make_tree()
+            (tmp / "work" / "a b'c").write_text("5339\n")
+            args = ["--phase=2", "--mesh", "a b'c"]
+            r = self.launch(tmp, args)
+            check(tmp, args, "開始: run_pipeline --phase=2 --mesh 'a b'\"'\"'c'", r)
+
+    def test_ut_run_pipeline_015(self):  # trace: UT-run_pipeline-015
+        tmp = self.make_tree()
+        name = "x\ny"
+        (tmp / "work" / name).write_text("5339\n")
+        self.launch(tmp, ["--phase", "2", "--mesh", name])
+        lines = self.log_lines(self.log_file(tmp))
+        self.assertEqual(lines[:2], ["開始: run_pipeline --phase 2 --mesh 'x", "y'"])
+
+    # --- 標準出力が読む相手のいないパイプ ---
+
+    def test_ut_run_pipeline_034(self):  # trace: UT-run_pipeline-034
+        tmp = self.make_tree()
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)  # 読む側を閉じてから起動する（子の最初の書き込みの時には読み手がいない）
+        try:
+            proc, deadline = self.spawn(tmp, ["--phase", "2"], stdout=w_fd, stderr=subprocess.PIPE)
+        finally:
+            os.close(w_fd)
+        r = self.collect(proc, deadline)
+        self.assertEqual(r.returncode, 1)  # 141 でない
+        self.assert_log_end(self.log_lines(self.log_file(tmp)), 1)
 
 
 if __name__ == "__main__":
