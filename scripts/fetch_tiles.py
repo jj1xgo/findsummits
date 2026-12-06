@@ -21,7 +21,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import IO, NoReturn
+from typing import IO, NoReturn, cast
 
 import common
 
@@ -875,6 +875,72 @@ def download_tiles(
     if stop is not None:
         _report_stop(stop)
     return counts, notfound
+
+
+def check_dem10b_meshes(
+    meshes: set[str], dem10b_tiles: set[tuple[int, int]], notfound: set[tuple[int, int]], tiles_dir: str
+) -> int:
+    """取得範囲の DEM10b がすべて 404 のメッシュがあれば TD1 で止まり、無ければ 404 のキャッシュを消す。"""
+    bad = []
+    for mesh in sorted(meshes):
+        mine = _range_tiles(mesh, 14) & dem10b_tiles
+        if mine and mine <= notfound:
+            bad.append(f'{mesh}（{len(mine)} 枚）')
+    if bad:
+        _stop_error(
+            f'取得範囲の DEM10b のタイルがすべて未整備（HTTP 404）のメッシュがある: {"、".join(bad)}',
+            f'取得の誤りが疑われる。時間をおいて {_rerun} を起動し直し、続けて 404 になるなら提供元の状態を確かめる',
+        )
+    return delete_cached_tiles({'DEM10b': notfound}, tiles_dir)['DEM10b']
+
+
+
+def download_dem5(
+    positions: set[tuple[int, int]],
+    sea: set[tuple[int, int]],
+    tiles_dir: str,
+    max_parallel: int,
+    interval_ms: int,
+    user_agent: str,
+) -> tuple[dict[str, dict[str, int]], int]:
+    """海でない位置で DEM5a・5b・5c を順に取得する（LLD 4.1.3 の download_dem5）。海の位置は要求しない。"""
+    counts = {kind: {'取得': 0, '変更なし': 0, '未整備': 0, '404 で削除': 0, '下位で削除': 0} for kind in _DEM5_KINDS}
+
+    def work(pos: tuple[int, int], gate: _Gate) -> tuple[object | None, _Stop | None, bool]:
+        results: list[tuple[str, str]] = []
+        for kind in _DEM5_KINDS:
+            r = fetch_one_tile(kind, pos, _cache_path(tiles_dir, kind, pos), user_agent, gate)
+            if isinstance(r, _Stop):
+                return results or None, r, False
+            if r is None:
+                return results or None, None, False
+            results.append((kind, r))
+            if r != 'missing':
+                return results, None, True
+        return results, None, True
+
+    def on_done(pos: tuple[int, int], res: object) -> None:
+        results = cast(list[tuple[str, str]], res)
+        for kind, r in results:
+            name = _RESULT_NAMES[r]
+            counts[kind][name] += 1
+            _tally[kind][name] += 1
+        missing = [kind for kind, r in results if r == 'missing']
+        if missing:
+            deleted = delete_cached_tiles({kind: [pos] for kind in missing}, tiles_dir)
+            for kind in missing:
+                counts[kind]['404 で削除'] += deleted[kind]
+        last_kind, last = results[-1]
+        lower = _DEM5_KINDS[_DEM5_KINDS.index(last_kind) + 1 :]
+        if last in ('fetched', 'unchanged') and lower:  # 途中で切り上げた位置（最後が missing）では呼ばない
+            deleted = delete_cached_tiles({kind: [pos] for kind in lower}, tiles_dir)
+            for kind in lower:
+                counts[kind]['下位で削除'] += deleted[kind]
+
+    stop = _run_pool(sorted(positions - sea), work, max_parallel, interval_ms, 'DEM5 の位置', on_done)
+    if stop is not None:
+        _report_stop(stop)
+    return counts, len(sea)
 
 
 def _software_version() -> tuple[str, str | None]:

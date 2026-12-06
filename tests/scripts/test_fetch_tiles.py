@@ -331,6 +331,18 @@ def tg2(tile, url, last, rerun=RERUN_BASE):
     )
 
 
+def td1(meshes, rerun=RERUN_BASE):
+    return err(
+        f"取得範囲の DEM10b のタイルがすべて未整備（HTTP 404）のメッシュがある: {meshes}",
+        f"取得の誤りが疑われる。時間をおいて {rerun} を起動し直し、続けて 404 になるなら提供元の状態を確かめる",
+    )
+
+
+def dem5_path(kind, pos):
+    """DEM5 の種別と位置の要求のパス。"""
+    return tile_path(pos[0], pos[1], f"dem5{kind[-1]}_png", 15)
+
+
 def tile_path(x, y, service="dem_png", z=14):
     """模擬サーバーが受ける要求のパス。"""
     return f"/xyz/{service}/{z}/{x}/{y}.png"
@@ -1522,6 +1534,183 @@ class PoolTest(FetchCase):
         self.assertIs(result["timed_out"], False)
         self.assertEqual(result["stdout"], "")
         self.assertEqual(result["before"], result["after"])
+
+
+UT012_DEM10B = {(100, 200), (100, 201), (101, 200), (101, 201), (102, 200), (102, 201), (103, 200)}
+DEM5_KINDS = ("DEM5a", "DEM5b", "DEM5c")
+ZERO5 = {"取得": 0, "変更なし": 0, "未整備": 0, "削除": 0}
+
+
+class Dem5Test(FetchCase):
+    def test_ut_fetch_tiles_031(self):  # trace: UT-fetch_tiles-031
+        self.use_small_ranges()
+        a_tiles = A_TILES
+        with self.subTest("a"):
+            tiles = os.path.join(self.fresh_dir("a"), "tiles")
+            for t in a_tiles:
+                self.write(ft._cache_path(tiles, "DEM10b", t), b"old")
+            code, out, stderr = self.call_stopping(
+                ft.check_dem10b_meshes, {"5339", "5340"}, UT012_DEM10B, a_tiles, tiles
+            )
+            self.assertEqual((code, stderr), (1, td1("5339（4 枚）")))
+            for t in a_tiles:
+                self.assertTrue(os.path.exists(ft._cache_path(tiles, "DEM10b", t)))
+        with self.subTest("b"):
+            self.reset_state()
+            tiles = os.path.join(self.fresh_dir("b"), "tiles")
+            for t in ((100, 200), (103, 200), (101, 200)):
+                self.write(ft._cache_path(tiles, "DEM10b", t), b"old")
+            value = ft.check_dem10b_meshes({"5339", "5340"}, UT012_DEM10B, {(100, 200), (103, 200)}, tiles)
+            self.assertEqual(value, 2)
+            self.assertFalse(os.path.exists(ft._cache_path(tiles, "DEM10b", (100, 200))))
+            self.assertFalse(os.path.exists(ft._cache_path(tiles, "DEM10b", (103, 200))))
+            self.assertTrue(os.path.exists(ft._cache_path(tiles, "DEM10b", (101, 200))))
+        b_dem10b, _ = ft.list_fetch_tiles({"5340", "5341"}, {(207, 403), (209, 403)})
+        with self.subTest("c"):
+            self.reset_state()
+            tiles = os.path.join(self.fresh_dir("c"), "tiles")
+            self.assertEqual(ft.check_dem10b_meshes({"5340", "5341"}, b_dem10b, set(), tiles), 0)
+        with self.subTest("d"):
+            self.reset_state()
+            tiles = os.path.join(self.fresh_dir("d"), "tiles")
+            b_three = {(102, 200), (102, 201), (103, 200)}
+            code, out, stderr = self.call_stopping(
+                ft.check_dem10b_meshes, {"5340", "5341"}, b_dem10b, b_three, tiles
+            )
+            self.assertEqual((code, stderr), (1, td1("5340（3 枚）")))
+
+    def test_ut_fetch_tiles_033(self):  # trace: UT-fetch_tiles-033
+        p1, p2, p3, p4, p5, p6, s = (200, 400), (200, 401), (201, 400), (201, 401), (202, 400), (203, 400), (202, 401)
+        server = self.start_server()
+        server.script(dem5_path("DEM5a", p2), [{"status": 404}])
+        server.script(dem5_path("DEM5a", p3), [{"status": 404}])
+        server.script(dem5_path("DEM5b", p3), [{"status": 404}])
+        server.script(dem5_path("DEM5a", p4), [{"status": 304}])
+        server.script(dem5_path("DEM5a", p5), [{"status": 404}])
+        server.script(dem5_path("DEM5b", p5), [{"status": 304}])
+        for kind in DEM5_KINDS:
+            server.script(dem5_path(kind, p6), [{"status": 404}])
+        tiles = os.path.join(self.tmp, "tiles")
+        placed = {p1: "bc", p2: "ac", p4: "ab", p5: "bc", p6: "b", s: "a"}
+        for pos, kinds in placed.items():
+            for k in kinds:
+                path = ft._cache_path(tiles, f"DEM5{k}", pos)
+                self.write(path, b"old")
+                os.utime(path, (1000000000, 1000000000))
+        value, out, stderr = self.call_capturing(
+            ft.download_dem5, {p1, p2, p3, p4, p5, p6, s}, {s}, tiles, 2, 0, "UA/1"
+        )
+        reqs = [r["path"] for r in server.requests()]
+        expected_reqs = {p1: "a", p2: "ab", p3: "abc", p4: "a", p5: "ab", p6: "abc", s: ""}
+        for pos, kinds in expected_reqs.items():
+            with self.subTest(requests=pos):
+                mine = [p for p in reqs if p in {dem5_path(k, pos) for k in DEM5_KINDS}]
+                self.assertEqual(mine, [dem5_path(f"DEM5{k}", pos) for k in kinds])
+        expected_cache = {p1: "a", p2: "b", p3: "c", p4: "a", p5: "b", p6: "", s: "a"}
+        for pos, kinds in expected_cache.items():
+            with self.subTest(cache=pos):
+                present = "".join(k for k in "abc" if os.path.exists(ft._cache_path(tiles, f"DEM5{k}", pos)))
+                self.assertEqual(present, kinds)
+        for pos, kind in ((p4, "DEM5a"), (p5, "DEM5b"), (s, "DEM5a")):
+            with self.subTest(unchanged=(pos, kind)):
+                path = ft._cache_path(tiles, kind, pos)
+                self.assertEqual((read_bytes(path), os.stat(path).st_mtime), (b"old", 1000000000))
+        names = ("取得", "変更なし", "未整備", "404 で削除", "下位で削除")
+        self.assertEqual(
+            value,
+            (
+                {
+                    "DEM5a": dict(zip(names, (1, 1, 4, 1, 0), strict=True)),
+                    "DEM5b": dict(zip(names, (1, 1, 2, 1, 2), strict=True)),
+                    "DEM5c": dict(zip(names, (1, 0, 1, 0, 3), strict=True)),
+                },
+                1,
+            ),
+        )
+        self.assertEqual(
+            out,
+            "".join(
+                f"途中経過: DEM5 の位置 {n}/6（{pct}%）\n"
+                for n, pct in ((1, 16), (2, 33), (3, 50), (4, 66), (5, 83), (6, 100))
+            ),
+        )
+
+    def test_ut_fetch_tiles_042(self):  # trace: UT-fetch_tiles-042
+        p1 = (200, 400)
+        server = self.start_server()
+        server.script(dem5_path("DEM5a", p1), [{"status": 404}])
+        server.script(dem5_path("DEM5b", p1), [{"status": 403}])
+        tiles = os.path.join(self.tmp, "tiles")
+        cache = ft._cache_path(tiles, "DEM5a", p1)
+        self.write(cache, b"old")
+        code, out, stderr = self.call_stopping(ft.download_dem5, {p1}, set(), tiles, 1, 0, "UA/1")
+        url = server.url() + "/dem5b_png/15/200/400.png"
+        self.assertEqual((code, stderr), (1, tg1("再試行しない応答", "DEM5b 15/200/400", url, "HTTP 403", 0)))
+        self.assertFalse(os.path.exists(cache))
+        self.assertEqual(ft._tally["DEM5a"], {**ZERO5, "未整備": 1, "削除": 1})
+        self.assertEqual(ft._tally["DEM5b"], ZERO5)
+        self.assertEqual(out, "")
+
+    def test_ut_fetch_tiles_045(self):  # trace: UT-fetch_tiles-045
+        server = self.start_server()
+        tiles = os.path.join(self.tmp, "tiles")
+        ft.download_tiles({(100, 200)}, tiles, 1, 300, "UA/1")
+        ft.download_dem5({(200, 400)}, set(), tiles, 1, 300, "UA/1")
+        reqs = server.requests()
+        self.assertEqual(len(reqs), 2)
+        self.assertGreaterEqual(reqs[1]["received"] - reqs[0]["received"], 0.27)
+
+    def test_ut_fetch_tiles_053(self):  # trace: UT-fetch_tiles-053
+        p1, p2 = (200, 400), (200, 401)
+        event = threading.Event()
+        server = self.start_server()
+        server.script(dem5_path("DEM5a", p1), [{"status": 404, "hold": event}])
+        server.script(dem5_path("DEM5a", p2), [{"status": 403, "wait_for": dem5_path("DEM5a", p1)}])
+        tiles = os.path.join(self.tmp, "tiles")
+        cache = ft._cache_path(tiles, "DEM5a", p1)
+        self.write(cache, b"old")
+        marks = {"returned": False, "timed_out": False, "returned_at_set": None}
+
+        def release():
+            deadline = time.monotonic() + 5
+            while True:
+                gate = ft._gate
+                if gate is not None:
+                    with gate.cond:
+                        if gate.stopping:
+                            break
+                if time.monotonic() >= deadline:
+                    marks["timed_out"] = True
+                    break
+                time.sleep(0.01)
+            marks["returned_at_set"] = marks["returned"]
+            event.set()
+
+        t, _ = run_thread(release)
+        try:
+            code, out, stderr = self.call_stopping(
+                ft.download_dem5, {p1, p2}, set(), tiles, 2, 0, "UA/1"
+            )
+        finally:
+            marks["returned"] = True
+            event.set()
+        t.join(5)
+        url = server.url() + "/dem5a_png/15/200/401.png"
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            stderr.splitlines()[0],
+            f"ERROR: 標高タイルの取得を止めた（再試行しない応答）: DEM5a 15/200/401（{url}）: "
+            "最後の応答 HTTP 403、再試行 0 回",
+        )
+        self.assertIs(marks["timed_out"], False)
+        self.assertEqual(
+            sorted(r["path"] for r in server.requests()), sorted([dem5_path("DEM5a", p1), dem5_path("DEM5a", p2)])
+        )
+        self.assertIs(marks["returned_at_set"], False)
+        self.assertFalse(os.path.exists(cache))
+        self.assertEqual(ft._tally["DEM5a"], {**ZERO5, "未整備": 1, "削除": 1})
+        self.assertEqual((ft._tally["DEM5b"], ft._tally["DEM5c"]), (ZERO5, ZERO5))
+        self.assertEqual(out, "")
 
 
 if __name__ == "__main__":
