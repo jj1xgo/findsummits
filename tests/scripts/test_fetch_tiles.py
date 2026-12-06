@@ -39,6 +39,31 @@ CMP1_REBUILD = (
 )
 
 
+# UT 4.1 の「小さな範囲」の表（メッシュ, ズーム）→ (x_min, x_max, y_min, y_max)
+SMALL_RANGES = {
+    ("5339", 14): (100, 101, 200, 201),
+    ("5339", 15): (200, 203, 400, 403),
+    ("5340", 14): (102, 103, 200, 201),
+    ("5340", 15): (204, 207, 400, 403),
+    ("6848", 14): (103, 104, 200, 201),
+    ("6848", 15): (206, 209, 400, 403),
+    ("5439", 14): (110, 114, 210, 214),
+    ("5439", 15): (220, 229, 420, 429),
+    ("5341", 14): (103, 103, 201, 201),
+    ("5341", 15): (206, 207, 402, 403),
+}
+
+
+def small_mesh_tile_range(mesh, z):
+    """UT 4.1 の「小さな範囲」の表を引く mesh_tile_range の代わり。"""
+    return SMALL_RANGES[(mesh, z)]
+
+
+def grid(xs, ys):
+    """x の範囲と y の範囲のすべての組の集合。"""
+    return {(x, y) for x in xs for y in ys}
+
+
 class ChildResult(NamedTuple):
     returncode: int
     stdout: bytes
@@ -159,6 +184,10 @@ class FetchCase(unittest.TestCase):
     def make_unreadable(self, path, mode):
         os.chmod(path, mode)
         self.addCleanup(os.chmod, path, 0o755)
+
+    def use_small_ranges(self):
+        """mesh_tile_range を UT 4.1 の「小さな範囲」の関数に差し替える（ケースの後に戻す）。"""
+        self._patch(ft, "mesh_tile_range", small_mesh_tile_range)
 
     def skip_if_root(self):
         if os.geteuid() == 0:
@@ -503,6 +532,82 @@ class InputFileTest(FetchCase):
         with self.subTest("h"):
             path = fifo("h", record_name)
             check(self.call_in_child(f"ft.read_fetch_record({path!r})"), 1, fc2(path, "通常のファイルでない"))
+
+
+class TileSetTest(FetchCase):
+    def test_ut_fetch_tiles_011(self):  # trace: UT-fetch_tiles-011
+        list_path = str(ROOT / "params" / "mesh_list_japan.txt")
+
+        def tw1(code):
+            return warn(
+                f"--mesh のメッシュコードを飛ばした（日本全土1次メッシュコードリストに無い）: {code}",
+                f"日本全土1次メッシュコードリスト {list_path} にあるコードを渡す（残りのメッシュは続けて取得する）",
+            )
+
+        def tw2(code):
+            return warn(
+                f"--mesh のメッシュコードを飛ばした（北方領土除外メッシュ）: {code}",
+                "北方領土除外メッシュは取得しない（隣のメッシュと共有する境目のタイルは、隣のメッシュの取得で取る）",
+            )
+
+        japan, nt = {"5339", "5340", "6848"}, {"6848"}
+        cases = [
+            ("a", (None, japan, nt), {"5339", "5340"}, ""),
+            ("b", ({"5339", "9999", "6848"}, japan, nt), {"5339"}, tw2("6848") + tw1("9999")),
+            ("c", ({"6848"}, japan, nt), set(), tw2("6848")),
+            ("d", ({"7000"}, {"5339"}, {"7000"}), set(), tw1("7000")),
+        ]
+        for label, args, expected, stderr_expected in cases:
+            with self.subTest(label):
+                value, out, stderr = self.call_capturing(ft.select_fetch_meshes, *args)
+                self.assertEqual((value, stderr), (expected, stderr_expected))
+
+    def test_ut_fetch_tiles_012(self):  # trace: UT-fetch_tiles-012
+        self.use_small_ranges()
+        dem10b, positions = ft.list_fetch_tiles({"5339", "5340"}, {(207, 403), (209, 403)})
+        self.assertEqual(
+            dem10b, {(100, 200), (100, 201), (101, 200), (101, 201), (102, 200), (102, 201), (103, 200)}
+        )
+        self.assertNotIn((103, 201), dem10b)
+        self.assertEqual(positions, grid(range(200, 208), range(400, 404)) - {(207, 403)})
+        self.assertEqual(len(positions), 31)
+
+    def test_ut_fetch_tiles_013(self):  # trace: UT-fetch_tiles-013
+        self.use_small_ranges()
+        stale = ft.list_stale_tiles({"5339", "5340", "6848"}, {"6848"}, {(207, 403), (209, 403)})
+        self.assertEqual(stale["DEM10b"], {(103, 201), (104, 200), (104, 201)})
+        z15 = grid((208, 209), range(400, 404)) | {(207, 403)}
+        self.assertEqual(len(z15), 9)
+        for kind in ("DEM5a", "DEM5b", "DEM5c"):
+            with self.subTest(kind):
+                self.assertEqual(stale[kind], z15)
+
+    def test_ut_fetch_tiles_032(self):  # trace: UT-fetch_tiles-032
+        self.use_small_ranges()
+        sea_a = grid(range(222, 228), range(422, 428))
+        with self.subTest("a"):
+            dem10b, positions = ft.list_fetch_tiles({"5439"}, set())
+            self.assertEqual(
+                ft.find_sea_positions(positions, dem10b, set(dem10b), {"5439"}, set()),
+                (sea_a, [("5439", 100, 36)]),
+            )
+        with self.subTest("b"):
+            dem10b, positions = ft.list_fetch_tiles({"5439"}, set())
+            notfound = set(dem10b) - {(114, 214)}
+            expected = sea_a - grid((226, 227), (426, 427))
+            self.assertEqual(
+                ft.find_sea_positions(positions, dem10b, notfound, {"5439"}, set()),
+                (expected, [("5439", 100, 32)]),
+            )
+        with self.subTest("c"):
+            nt = {(220, 420)}
+            dem10b, positions = ft.list_fetch_tiles({"5439"}, nt)
+            self.assertEqual(len(dem10b), 24)
+            expected = sea_a - grid((222, 223), (422, 423))
+            self.assertEqual(
+                ft.find_sea_positions(positions, dem10b, set(dem10b), {"5439"}, nt),
+                (expected, [("5439", 99, 32)]),
+            )
 
 
 if __name__ == "__main__":

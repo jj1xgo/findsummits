@@ -314,6 +314,93 @@ def read_fetch_record(path: str) -> set[str]:
     return codes
 
 
+def select_fetch_meshes(mesh_arg: set[str] | None, japan: set[str], nt_meshes: set[str]) -> set[str]:
+    """取得の対象のメッシュを決める（LLD 4.1.3 の select_fetch_meshes）。"""
+    if mesh_arg is None:
+        return japan - nt_meshes
+    targets: set[str] = set()
+    for code in sorted(mesh_arg):
+        if code not in japan:
+            common.log_warning(
+                f'--mesh のメッシュコードを飛ばした（日本全土1次メッシュコードリストに無い）: {code}',
+                f'日本全土1次メッシュコードリスト {_JAPAN_MESH_LIST_PATH} にあるコードを渡す'
+                '（残りのメッシュは続けて取得する）',
+            )
+        elif code in nt_meshes:
+            common.log_warning(
+                f'--mesh のメッシュコードを飛ばした（北方領土除外メッシュ）: {code}',
+                '北方領土除外メッシュは取得しない（隣のメッシュと共有する境目のタイルは、隣のメッシュの取得で取る）',
+            )
+        else:
+            targets.add(code)
+    return targets
+
+
+def _range_tiles(mesh: str, z: int) -> set[tuple[int, int]]:
+    """メッシュの取得範囲のタイル（位置）の集合。mesh_tile_range はモジュールの属性として引く。"""
+    x_min, x_max, y_min, y_max = mesh_tile_range(mesh, z)
+    return {(x, y) for x in range(x_min, x_max + 1) for y in range(y_min, y_max + 1)}
+
+
+def _halve(tiles: set[tuple[int, int]]) -> set[tuple[int, int]]:
+    """ズーム 15 の位置をズーム 14 のタイルにする。"""
+    return {(x // 2, y // 2) for (x, y) in tiles}
+
+
+def list_fetch_tiles(
+    meshes: set[str], nt_tiles: set[tuple[int, int]]
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    """取得する DEM10b のタイルとズーム 15 のタイルの位置（LLD 4.1.3 の list_fetch_tiles）。"""
+    dem10b: set[tuple[int, int]] = set()
+    positions: set[tuple[int, int]] = set()
+    for mesh in meshes:
+        dem10b |= _range_tiles(mesh, 14)
+        positions |= _range_tiles(mesh, 15)
+    return dem10b - _halve(nt_tiles), positions - nt_tiles
+
+
+def _stale_in_zoom(
+    japan: set[str], nt_meshes: set[str], first: set[tuple[int, int]], z: int
+) -> set[tuple[int, int]]:
+    """古いキャッシュのタイルの ① と ② の和（LLD 4.1.3 の list_stale_tiles の 1・2）。"""
+    keep = [mesh_tile_range(mesh, z) for mesh in japan - nt_meshes]
+    stale = set(first)
+    for mesh in japan & nt_meshes:
+        for x, y in _range_tiles(mesh, z):
+            if not any(x0 <= x <= x1 and y0 <= y <= y1 for x0, x1, y0, y1 in keep):
+                stale.add((x, y))
+    return stale
+
+
+def list_stale_tiles(
+    japan: set[str], nt_meshes: set[str], nt_tiles: set[tuple[int, int]]
+) -> dict[str, set[tuple[int, int]]]:
+    """消す古いキャッシュのタイル（LLD 4.1.3 の list_stale_tiles）。日本全土のタイルの集合は作らない。"""
+    z15 = _stale_in_zoom(japan, nt_meshes, nt_tiles, 15)
+    z14 = _stale_in_zoom(japan, nt_meshes, _halve(nt_tiles), 14)
+    return {'DEM10b': z14, 'DEM5a': set(z15), 'DEM5b': set(z15), 'DEM5c': set(z15)}
+
+
+def find_sea_positions(
+    positions: set[tuple[int, int]],
+    dem10b_tiles: set[tuple[int, int]],
+    notfound: set[tuple[int, int]],
+    meshes: set[str],
+    nt_tiles: set[tuple[int, int]],
+) -> tuple[set[tuple[int, int]], list[tuple[str, int, int]]]:
+    """海の位置と、メッシュごとの判定対象と海の位置の数（LLD 4.1.3 の find_sea_positions）。"""
+    sea = {
+        (x, y)
+        for (x, y) in positions
+        if all((x // 2 + dx, y // 2 + dy) in notfound for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+    }
+    lines = []
+    for mesh in sorted(meshes):
+        judged = _range_tiles(mesh, 15) - nt_tiles
+        lines.append((mesh, len(judged), len(judged & sea)))
+    return sea, lines
+
+
 def _cache_path(tiles_dir: str, kind: str, tile: tuple[int, int]) -> str:
     """キャッシュのパス（LLD 4.1.2）。"""
     service, z = _KINDS[kind]
