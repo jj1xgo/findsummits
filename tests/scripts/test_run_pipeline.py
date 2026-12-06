@@ -22,6 +22,7 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "run_pipeline.sh"
 CHILD_LIMIT = 60.0  # 子の終了を待つ上限（秒。UT 1.2 の待ちの上限）
+STATE_LIMIT = 10.0  # 状態の待ちの上限（秒。UT 1.2）
 RECOVER_LIMIT = 5.0  # 止めた後の回収の上限（秒）
 
 # スタブ（UT 5.1 の共通の準備の「スタブ」の 1〜5）。python3 として呼ばれたら 1 つ目の引数のファイル名が名前。
@@ -383,6 +384,58 @@ MESH_VECTORS = [
 ]
 
 
+def wide(*ns):
+    """広域の N ごとの出力 3 つ（<data> からの相対パス）。"""
+    out = []
+    for n in ns:
+        out += [f"results/csv/{n}-5339-NW.csv", f"results/csv/{n}-5339-SE.meshset", f"images/{n}-5339-NE_terrain.png"]
+    return out
+
+
+def unresolved(*ns):
+    return [f"results/key_col_unresolved_peaks-{n}.csv" for n in ns]
+
+
+SUMMIT4 = [
+    "results/merged_summit.geojson",
+    "results/merged_summit.xlsx",
+    "results/merged_viewer.html",
+    "results/merged_viewer_data.js",
+]
+MERGED_PEAK2 = ["results/merged_peak.csv", "results/merged_peak.geojson"]
+NORMAL3 = ["results/csv/3-5339.csv", "results/csv/3-5339.geojson", "results/csv/3-5339.meshset"]
+NORMAL3 += ["images/3-5339_terrain.png"]
+LATER_OUTPUTS = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + SUMMIT4  # 充足判定が作る後段の出力
+
+
+def cfg_of(tmp, config=None):
+    return config if config else f"{tmp}/src/params/config.ini"
+
+
+def pg1(path, action):
+    return f"WARNING: 未確定のピークが残った: {path}\n対処: {action}\n"
+
+
+def pg3(path, opt=""):
+    return (
+        f"WARNING: N=6 でも未確定のピークが残っている: {path}\n"
+        "対処: merged_summit.xlsx の is_key_col_unresolved の行でピークを確かめる。"
+        "島の最高峰で Key コルが海面にあたるなら、緯度経度を merged_summit.xlsx から桁を落とさずに写して、"
+        "陸地最高峰リストの保守として足し、足した版を params/land_highest_peaks.csv に取り込んでから、"
+        f"scripts/run_pipeline.sh --phase 3 --n 6{opt}、scripts/run_pipeline.sh --phase 4{opt} の順に起動する。"
+        "島の最高峰でなければ解析の欠陥として起票し、リストに足さない\n"
+    )
+
+
+def co1(path, reason):
+    return err(
+        f"前回の出力を消せない: {path}: {reason}", f"{path} とそのディレクトリの権限を確かめてから、もう一度起動する"
+    )
+
+
+MESH_NOTE_3 = "。--phase 3 には日本全土の取得完了が要る（範囲を絞った確認は通しの実行で行う）"
+
+
 class PipelineCase(unittest.TestCase):
     """各テストのクラスの基底。UT 5.1 の共通の準備（一時のソースツリー・スタブ・一時の設定・前回の出力・起動）。"""
 
@@ -572,7 +625,9 @@ class PipelineCase(unittest.TestCase):
                 "メッシュコードのリスト",
             ):
                 self.assertNotIn(text, r.stderr)
-            self.assertEqual(self.launcher_calls(tmp), [])
+            calls = self.launcher_calls(tmp)
+            self.assertGreaterEqual(len(calls), 1, f"起動口が起動されていない: {r.stderr!r}")
+            self.assertEqual(calls[0].name, "match_summits")  # merge_peaks の検査は起動しない
         else:
             calls = self.launcher_calls(tmp)
             self.assertGreaterEqual(len(calls), 1, f"起動口が起動されていない: {r.stderr!r}")
@@ -766,6 +821,16 @@ class RunPipelineTest(PipelineCase):
             (tmp / "work" / "plain").write_text("x")
             path = f"{tmp}/work/plain/m.txt"
             self._check_mesh_stops(tmp, self.previous_files(tmp), ["--phase", "2", "--mesh", path], a2(path))
+        with self.subTest("d リンク"):
+            tmp = self.make_tree(previous=True)
+            (tmp / "work" / "real").mkdir()
+            (tmp / "work" / "real" / "m.txt").write_text("5339\n")
+            os.symlink(tmp / "work" / "real" / "m.txt", tmp / "work" / "m.txt")
+            path = f"{tmp}/work/m.txt"
+            r = self.launch(tmp, ["--phase", "2", "--mesh", path])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            analyze = [c for c in self.launcher_calls(tmp) if c.name == "analyze_terrain"][0]
+            self.assertEqual(analyze.args[-2:], ["--mesh", path])
         with self.subTest("e /dev/tcp"):
             tmp = self.make_tree(previous=True)
             with socket.socket() as listener:
@@ -1321,6 +1386,378 @@ class RunPipelineTest(PipelineCase):
         self.assertTrue(lock_path.exists())
         with open(lock_path, "w") as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # 終わった後は待たずに掛けられる
+
+    def assert_files(self, call, present, absent, tmp):
+        """起動口の時点の .files に present がすべてあり、absent のどれも無いことを照らす。"""
+        have = set(call.files)
+        for rel in present:
+            self.assertIn(rel, have, f"{call.name} の時点で残るはずのファイルが無い")
+        for rel in absent:
+            self.assertNotIn(rel, have, f"{call.name} の時点で消えるはずのファイルが残っている")
+
+    def assert_records(self, tmp, expected):
+        """起動口の記録の（名前、引数）を通し番号の順に照らす。"""
+        got = [(c.name, c.args) for c in self.launcher_calls(tmp)]
+        self.assertEqual(got, expected)
+
+    def stage_expected(self, tmp, cfg, n, mesh=None):
+        """フェーズ2 か N の段（n=3 が通常）の（名前、引数）の並び。"""
+        listing = f"{tmp}/src/params/mesh_list_japan.txt"
+        tail = ["--mesh", mesh] if mesh else []
+        if n == 3:
+            first = ("analyze_terrain", ["--config", cfg, "--mode", "normal", "--japan-mesh-list", listing, *tail])
+            rest = [("merge_peaks", ["--config", cfg, *tail]), ("merge_zones", ["--config", cfg, *tail])]
+        else:
+            data = self.data_of[tmp]
+            first = (
+                "analyze_terrain",
+                ["--config", cfg, "--mode", "wide", "--japan-mesh-list", listing, "--n", str(n)]
+                + ["--unresolved", f"{data}/results/key_col_unresolved_peaks-{n - 1}.csv"],
+            )
+            rest = [("merge_peaks", ["--config", cfg]), ("merge_zones", ["--config", cfg])]
+        return [first, *rest, ("check_cols", ["--config", cfg, "--n", str(n)])]
+
+    def log_text(self, tmp):
+        return self.log_lines(self.log_file(tmp))
+
+    # --- 段の進行 ---
+
+    def test_ut_run_pipeline_004(self):  # trace: UT-run_pipeline-004
+        tmp = self.make_tree(previous=True)
+        (tmp / "work" / "m.txt").write_bytes(b" 5339 \r\n\t5340\n")
+        r = self.launch(tmp, ["--phase", "2", "--mesh", "m.txt"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = {}
+        for c in self.launcher_calls(tmp):
+            calls.setdefault(c.name, []).append(c)
+        self.assertEqual(calls["analyze_terrain"][0].args[-2:], ["--mesh", "m.txt"])
+        for c in (calls["merge_peaks"][1], calls["merge_zones"][0]):
+            self.assertEqual(c.args[-2:], ["--mesh", "m.txt"])
+        for c in self.calls(tmp):
+            self.assertEqual(c.cwd, f"{tmp}/work")
+
+    def test_ut_run_pipeline_016(self):  # trace: UT-run_pipeline-016
+        tmp = self.make_tree(previous=True)
+        self.set_stub(tmp, "check_cols.rcs", "3\n3\n3\n3")
+        script = f'trap "" XFSZ; ulimit -f 1; exec {tmp}/src/scripts/run_pipeline.sh'
+        r = self.launch(tmp, [], argv=["bash", "-c", script])
+        self.assertEqual(r.returncode, 1)
+        first = "ERROR: ログファイルに書けなくなった: "
+        self.assertEqual(sum(1 for ln in r.stderr.split("\n") if ln.startswith(first)), 1)
+        last = self.log_file(tmp).read_text(encoding="utf-8").rstrip("\n").split("\n")[-1]
+        self.assertNotRegex(last, "^[^ ]+ 終了: ")
+
+    def test_ut_run_pipeline_024(self):  # trace: UT-run_pipeline-024
+        phase2_gone = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2 + SUMMIT4
+        inputs = [
+            ("a", ["--phase", "2"], None, 0, False),
+            ("b", ["--phase", "2"], "3", 3, False),
+            ("c", ["--phase", "2", "--mesh", "5339"], "3", 3, False),
+            ("d", ["--phase", "2", "--mesh", "5339"], None, 0, False),
+            ("e", ["--phase", "2", "--config", "@c.ini"], "3", 3, True),
+        ]
+        for label, args, rcs, rc, config in inputs:
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                if rcs:
+                    self.set_stub(tmp, "check_cols.rcs", rcs)
+                args = [a.replace("@", f"{tmp}/") for a in args]
+                cfg = cfg_of(tmp, f"{tmp}/c.ini" if config else None)
+                opt = f" --config {tmp}/c.ini" if config else ""
+                mesh = "5339" if "--mesh" in args else None
+                r = self.launch(tmp, args)
+                self.assertEqual(r.returncode, rc, r.stderr)
+                expected = [("merge_peaks", ["--config", cfg, "--check-land-peaks"])]
+                self.assert_records(tmp, expected + self.stage_expected(tmp, cfg, 3, mesh))
+                self.assert_files(self.launcher_calls(tmp)[1], NORMAL3, phase2_gone, tmp)
+                data = f"{tmp}/data"
+                if rc == 0:
+                    pg2 = f"未確定のピークは無い。次に scripts/run_pipeline.sh --phase 4{opt} を起動する"
+                    if mesh:
+                        pg2 += "。--phase 4 には日本全土の取得完了が要る（範囲を絞った確認は通しの実行で行う）"
+                    self.assertIn(pg2, r.stdout.decode().split("\n"))
+                else:
+                    action = f"次に scripts/run_pipeline.sh --phase 3 --n 4{opt} を起動する"
+                    if mesh:
+                        action += MESH_NOTE_3
+                    self.assertEqual(r.stderr, pg1(f"{data}/results/key_col_unresolved_peaks-3.csv", action))
+                if label == "a":
+                    self.assertIn("前回の出力を 19 件消した", self.log_text(tmp))
+
+    def test_ut_run_pipeline_025(self):  # trace: UT-run_pipeline-025
+        for label, args, rcs, rc in (
+            ("a", ["--phase", "3", "--n", "5"], None, 0),
+            ("b", ["--phase", "3", "--n", "6"], "3", 3),
+            ("c", ["--phase", "3", "--n", "4"], "3", 3),
+        ):
+            with self.subTest(label):
+                n = int(args[-1])
+                tmp = self.make_tree(previous=True)
+                if rcs:
+                    self.set_stub(tmp, "check_cols.rcs", rcs)
+                cfg = cfg_of(tmp)
+                r = self.launch(tmp, args)
+                self.assertEqual(r.returncode, rc, r.stderr)
+                expected = [("merge_peaks", ["--config", cfg, "--check-land-peaks"])]
+                self.assert_records(tmp, expected + self.stage_expected(tmp, cfg, n))
+                calls = self.launcher_calls(tmp)
+                gone = wide(*range(n, 7)) + unresolved(*range(n, 7)) + SUMMIT4
+                kept = MERGED_PEAK2 + wide(*range(4, n)) + unresolved(n - 1) + NORMAL3
+                self.assert_files(calls[1], kept, gone, tmp)
+                self.assertNotIn("results/merged_peak.geojson", calls[2].files)  # merge_peaks（2 回目）
+                self.assertIn("results/merged_peak.csv", calls[2].files)
+                data = f"{tmp}/data"
+                if rc == 0:
+                    self.assertIn("統合の前に " + f"{data}/results/merged_peak.geojson を消した", self.log_text(tmp))
+                    self.assertIn(
+                        "未確定のピークは無い。次に scripts/run_pipeline.sh --phase 4 を起動する", r.stdout.decode()
+                    )
+                elif n == 6:
+                    action = "次に scripts/run_pipeline.sh --phase 4 を起動する"
+                    self.assertEqual(r.stderr, pg1(f"{data}/results/key_col_unresolved_peaks-6.csv", action))
+                else:
+                    action = "次に scripts/run_pipeline.sh --phase 3 --n 5 を起動する"
+                    self.assertEqual(r.stderr, pg1(f"{data}/results/key_col_unresolved_peaks-4.csv", action))
+
+    def test_ut_run_pipeline_026(self):  # trace: UT-run_pipeline-026
+        for label, rcs, makes, mesh, ns in (
+            ("a", "3\n3\n3\n3", (1, 2, 3, 4), None, (4, 5, 6)),
+            ("b", "0", (1,), None, ()),
+            ("c", "3\n0", (1, 2), None, (4,)),
+            ("d", "3\n3\n3\n3", (1, 2, 3, 4), "5339", (4, 5, 6)),
+        ):
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                self.set_stub(tmp, "check_cols.rcs", rcs)
+                for k in makes:
+                    self.set_stub(tmp, f"check_cols.make{k}", "".join(f"{rel}\n" for rel in LATER_OUTPUTS))
+                for k in (2, 3, 4, 5):
+                    self.set_stub(tmp, f"merge_peaks.make{k}", "".join(f"{rel}\n" for rel in MERGED_PEAK2))
+                r = self.launch(tmp, ["--mesh", mesh] if mesh else [])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                cfg = cfg_of(tmp)
+                expected = [("merge_peaks", ["--config", cfg, "--check-land-peaks"])]
+                expected += self.stage_expected(tmp, cfg, 3, mesh)
+                for n in ns:
+                    expected += self.stage_expected(tmp, cfg, n)
+                expected += [("match_summits", ["--config", cfg]), ("generate_viewer", ["--config", cfg])]
+                self.assert_records(tmp, expected)
+                calls = self.launcher_calls(tmp)
+                by = {}
+                for c in calls:
+                    by.setdefault(c.name, []).append(c)
+                for c in calls:
+                    self.assert_files(c, NORMAL3, [], tmp)  # 通常の出力は通しの段の始まりで消えない
+                phase2_start = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2 + SUMMIT4
+                self.assert_files(by["analyze_terrain"][0], NORMAL3, phase2_start, tmp)
+                made = by["check_cols"][0].made
+                self.assertIsNotNone(made)
+                if label in ("a", "d"):
+                    for k in range(len(ns) + 1):
+                        for rel in LATER_OUTPUTS:
+                            self.assertIn(rel, by["check_cols"][k].made)
+                    self.assertNotIn("results/merged_peak.csv", by["merge_peaks"][1].files)  # フェーズ2 の統合
+                    self.assertNotIn("results/merged_peak.geojson", by["merge_peaks"][1].files)
+                    for j, n in enumerate(ns):
+                        a = by["analyze_terrain"][j + 1]
+                        gone = wide(*range(n, 7)) + unresolved(*range(n, 7)) + SUMMIT4
+                        kept = wide(*range(4, n)) + unresolved(*range(3, n)) + MERGED_PEAK2
+                        self.assert_files(a, kept, gone, tmp)  # フェーズ3 の段の始まりは merged_peak を消さない
+                        mp = by["merge_peaks"][j + 2]  # N の統合: csv はあり geojson は統合の直前に消える
+                        self.assertIn("results/merged_peak.csv", mp.files)
+                        self.assertNotIn("results/merged_peak.geojson", mp.files)
+                    ms = by["match_summits"][0]
+                    self.assert_files(ms, wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2, SUMMIT4, tmp)
+                else:
+                    ms = by["match_summits"][0]
+                    self.assert_files(ms, [r for r in LATER_OUTPUTS if r not in SUMMIT4], SUMMIT4, tmp)
+
+    def test_ut_run_pipeline_027(self):  # trace: UT-run_pipeline-027
+        for label, rcs, vrc, drop6, rc in (
+            ("a", "0", None, False, 0),
+            ("b", "4", None, True, 4),
+            ("c", "4", None, False, 4),
+            ("d", "1", None, False, 1),
+            ("e", "0", "2", False, 2),
+        ):
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                self.set_stub(tmp, "match_summits.rcs", rcs)
+                if vrc:
+                    self.set_stub(tmp, "generate_viewer.rcs", vrc)
+                if drop6:
+                    self.remove(tmp, "results/key_col_unresolved_peaks-6.csv")
+                r = self.launch(tmp, ["--phase", "4"])
+                self.assertEqual(r.returncode, rc, r.stderr)
+                calls = self.launcher_calls(tmp)
+                self.assertEqual(calls[0].name, "match_summits")
+                self.assert_files(calls[0], MERGED_PEAK2, SUMMIT4, tmp)
+                viewer = [c for c in calls if c.name == "generate_viewer"]
+                self.assertEqual(len(viewer), 1 if label in ("a", "e") else 0)
+                path = f"{tmp}/data/results/key_col_unresolved_peaks-6.csv"
+                if label == "c":
+                    self.assertEqual(r.stderr, pg3(path))
+                else:
+                    self.assertNotIn("N=6 でも未確定のピークが残っている", r.stderr)
+                if label == "e":
+                    lines = self.log_text(tmp)
+                    result = "突合の終了コード 0、ビューア生成の終了コード 2"
+                    self.assertEqual(lines[-3], f"段の終わり: フェーズ4（{result}）")
+                    self.assertEqual(lines[-2], f"結果の要約: 最後に終えた段: フェーズ4（{result}）")
+                    self.assertRegex(lines[-1], f"^終了: 終了コード 2、終了時刻 {TS_RE}、所要時間 \\d+\\.\\d{{3}} 秒$")
+
+    def test_ut_run_pipeline_028(self):  # trace: UT-run_pipeline-028
+        inputs = [
+            ("a", {"analyze_terrain.rcs": "1"}, 1, "analyze_terrain"),
+            ("b", {"merge_peaks.rcs": "0\n2"}, 2, "merge_peaks"),
+            ("c", {"check_cols.rcs": "1"}, 1, "check_cols"),
+            ("d", {"check_cols.rcs": "4"}, 4, "check_cols"),
+            ("e", {"analyze_terrain.rcs": "137"}, 137, "analyze_terrain"),
+            ("f", {"merge_zones.rcs": "1"}, 1, "merge_zones"),
+            ("g", {"check_cols.rcs": "3", "analyze_terrain.rcs": "0\n1"}, 1, "analyze_terrain"),
+        ]
+        for label, stubs, rc, last in inputs:
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                for name, content in stubs.items():
+                    self.set_stub(tmp, name, content)
+                r = self.launch(tmp, [])
+                self.assertEqual(r.returncode, rc)
+                self.assertEqual(self.launcher_calls(tmp)[-1].name, last)
+                lines = self.log_text(tmp)
+                if label == "g":
+                    pl9 = "結果の要約: フェーズ3 の N=4 の途中で止まった。"
+                    pl9 += "最後に終えた段: フェーズ2（充足判定の終了コード 3）"
+                else:
+                    pl9 = "結果の要約: フェーズ2 の途中で止まった。最後に終えた段: なし"
+                self.assertEqual(lines[-2], pl9)
+                self.assertRegex(lines[-1], f"^終了: 終了コード {rc}、終了時刻 {TS_RE}、所要時間 \\d+\\.\\d{{3}} 秒$")
+
+    def test_ut_run_pipeline_030(self):  # trace: UT-run_pipeline-030
+        tmp = self.make_tree(previous=True)
+        self.set_stub(tmp, "check_cols.rcs", "3\n0")
+        self.set_stub(tmp, "analyze_terrain.say", "stub-say\n")
+        r = self.launch(tmp, [])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = cfg_of(tmp)
+        listing = f"{tmp}/src/params/mesh_list_japan.txt"
+        data = f"{tmp}/data"
+
+        def child(name, *args):
+            joined = " ".join(["--config", cfg, *args])
+            return [f"起動: {name} {joined}", f"起動口の終了: {name} 終了コード " + "{rc}"]
+
+        def run(name, rc, *args):
+            a, b = child(name, *args)
+            return [a, b.format(rc=rc)]
+
+        expected = run("merge_peaks", 0, "--check-land-peaks")
+        expected += ["段の始まり: フェーズ2", "前回の出力を 19 件消した"]
+        expected += run("analyze_terrain", 0, "--mode", "normal", "--japan-mesh-list", listing)
+        expected += run("merge_peaks", 0) + run("merge_zones", 0) + run("check_cols", 3, "--n", "3")
+        expected += ["段の終わり: フェーズ2（充足判定の終了コード 3）"]
+        expected += ["段の始まり: フェーズ3 の N=4", "前回の出力を 0 件消した"]
+        unresolved3 = f"{data}/results/key_col_unresolved_peaks-3.csv"
+        wide_args = ("--mode", "wide", "--japan-mesh-list", listing, "--n", "4", "--unresolved", unresolved3)
+        expected += run("analyze_terrain", 0, *wide_args)
+        expected += run("merge_peaks", 0) + run("merge_zones", 0) + run("check_cols", 0, "--n", "4")
+        expected += ["段の終わり: フェーズ3 の N=4（充足判定の終了コード 0）"]
+        expected += ["段の始まり: フェーズ4", "前回の出力を 0 件消した"]
+        expected += run("match_summits", 0) + run("generate_viewer", 0)
+        result = "突合の終了コード 0、ビューア生成の終了コード 0"
+        expected += [f"段の終わり: フェーズ4（{result}）", f"結果の要約: 最後に終えた段: フェーズ4（{result}）"]
+        lines = self.log_text(tmp)
+        start = lines.index(expected[0])
+        self.assertEqual(lines[start:-1], expected)
+        self.assertRegex(lines[-1], f"^終了: 終了コード 0、終了時刻 {TS_RE}、所要時間 \\d+\\.\\d{{3}} 秒$")
+        self.assertNotIn("stub-say", "\n".join(lines))
+        self.assertEqual(r.stdout.decode().count("stub-say\n"), 2)
+        self.assertEqual(r.stderr.count("stub-say\n"), 2)
+
+    def _wait_started(self, tmp, proc):
+        started = tmp / "stub" / "analyze_terrain.started"
+        deadline = time.monotonic() + STATE_LIMIT
+        while not started.exists():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                self.stop_child(proc, "スタブが起動の印を作らなかった")
+            time.sleep(0.05)
+        return int(started.read_text())
+
+    def test_ut_run_pipeline_031(self):  # trace: UT-run_pipeline-031
+        for label in ("a", "b"):
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                self.set_stub(tmp, "analyze_terrain.wait", "")
+                proc, deadline = self.spawn(tmp, ["--phase", "2"], new_session=True)
+                stub_pid = self._wait_started(tmp, proc)
+                if label == "a":
+                    os.kill(proc.pid, signal.SIGTERM)
+                    time.sleep(1)
+                    self.assertIsNone(proc.poll(), "run_pipeline が起動口の終わりを待たずに止まった")
+                    stat = Path(f"/proc/{stub_pid}/stat").read_text()
+                    fields = stat[stat.rindex(")") + 2 :].split()
+                    self.assertNotEqual(fields[0], "Z")
+                    self.assertEqual(int(fields[1]), proc.pid)
+                    (tmp / "stub" / "release").write_text("")
+                else:
+                    os.killpg(proc.pid, signal.SIGINT)
+                r = self.collect(proc, deadline)
+                code, how = (143, "SIGTERM") if label == "a" else (130, "SIGINT")
+                self.assertEqual(r.returncode, code)
+                lines = self.log_text(tmp)
+                self.assertEqual(lines[-2], "結果の要約: フェーズ2 の途中で止まった。最後に終えた段: なし")
+                pattern = f"^終了: 終了コード {code}（{how} を受けて止まった）、終了時刻 {TS_RE}、"
+                pattern += "所要時間 \\d+\\.\\d{3} 秒$"
+                self.assertRegex(lines[-1], pattern)
+
+    def test_ut_run_pipeline_032(self):  # trace: UT-run_pipeline-032
+        tmp = self.make_tree(previous=True)
+        (tmp / "bin").mkdir()
+        os.symlink(tmp / "src" / "scripts" / "run_pipeline.sh", tmp / "bin" / "rp")
+        r = self.launch(tmp, argv=[str(tmp / "bin" / "rp"), "--phase", "2"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.launcher_calls(tmp)
+        self.assertGreaterEqual(len(calls), 2)
+        analyze = [c for c in calls if c.name == "analyze_terrain"][0]
+        index = analyze.args.index("--japan-mesh-list")
+        self.assertEqual(analyze.args[index + 1], f"{tmp}/src/params/mesh_list_japan.txt")
+
+    def test_ut_run_pipeline_033(self):  # trace: UT-run_pipeline-033
+        phase2_gone = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2 + SUMMIT4
+        for label, args, rcs in (("a", ["--phase", "2"], None), ("b", [], "0")):
+            with self.subTest(label):
+                probe = self.make_tree()
+                tmp = self.make_tree(data_dir=f"{probe}/d a[t]a*", previous=True)
+                for decoy in ("d", "a[t]a"):
+                    (probe / decoy).mkdir()
+                    (probe / decoy / "x").write_text("")
+                if rcs:
+                    self.set_stub(tmp, "check_cols.rcs", rcs)
+                self.data_of[tmp] = Path(f"{probe}/d a[t]a*")
+                self.set_stub(tmp, "resolve_config.out", f"data_dir={probe}/d a[t]a*\nlog_dir={tmp}/logs\n")
+                r = self.launch(tmp, args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                if label == "a":
+                    self.assert_files(self.launcher_calls(tmp)[1], NORMAL3, phase2_gone, tmp)
+                else:
+                    self.assertNotIn("山岳データ登録変更リストが無い", r.stderr)
+                for decoy in ("d", "a[t]a"):
+                    self.assertTrue((probe / decoy / "x").exists())
+
+    def test_ut_run_pipeline_036(self):  # trace: UT-run_pipeline-036
+        tmp = self.make_tree(phase34=True, previous=True)
+        xlsx = self.data(tmp) / "results" / "merged_summit.xlsx"
+        xlsx.unlink()
+        xlsx.mkdir()
+        (xlsx / "x").write_text("")
+        r = self.launch(tmp, ["--phase", "4"])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, co1(str(xlsx), "Is a directory"))
+        self.assertEqual(self.launcher_calls(tmp), [])
+        lines = self.log_text(tmp)
+        self.assertEqual(lines[-2], "結果の要約: フェーズ4 の途中で止まった。最後に終えた段: なし")
+        self.assertRegex(lines[-1], f"^終了: 終了コード 1、終了時刻 {TS_RE}、所要時間 \\d+\\.\\d{{3}} 秒$")
+        self.assertTrue((xlsx / "x").exists())
 
 
 if __name__ == "__main__":

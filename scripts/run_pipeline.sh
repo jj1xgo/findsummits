@@ -9,6 +9,8 @@ trap '' PIPE
 readonly EXIT_OK=0
 readonly EXIT_ERROR=1
 readonly EXIT_USAGE=2
+readonly EXIT_UNRESOLVED=3
+readonly EXIT_DEFECT=4
 readonly LOCK_NAME=findsummits.lock
 readonly FETCH_RECORD_NAME=fetch_complete.txt
 SOURCE_ROOT=$(dirname "$(dirname "$(readlink -f -- "${BASH_SOURCE[0]}")")")
@@ -38,6 +40,7 @@ declare -a PRECOND_WHAT=()
 declare -a PRECOND_ACTION=()
 FETCH_RECORD_PATH=''
 CHILD_RC=0
+SATISFY_RC=0
 PROBE=''
 PROBE_OUT=''
 DATA_DIR=''
@@ -778,6 +781,169 @@ check_preconditions() {
   fi
 }
 
+# --- 段の進行 ---
+
+# 前回の出力を消す（LLD 5.1.3 の clear_outputs）。$1 は段（2・3・4）、$2 は段 3 の N。消した数を PL5 に出す。
+clear_outputs() {
+  local stage=$1 from=${2:-4} n f err count=0
+  local -a targets=()
+  if [[ $stage == 2 ]]; then
+    from=4
+  fi
+  if [[ $stage != 4 ]]; then
+    n=$from
+    while ((n <= 6)); do
+      targets+=("$DATA_DIR"/results/csv/"$n"-[0123456789][0123456789][0123456789][0123456789]-[NS][EW].csv)
+      targets+=("$DATA_DIR"/results/csv/"$n"-[0123456789][0123456789][0123456789][0123456789]-[NS][EW].meshset)
+      targets+=("$DATA_DIR"/images/"$n"-[0123456789][0123456789][0123456789][0123456789]-[NS][EW]_terrain.png)
+      n=$((n + 1))
+    done
+    if [[ $stage == 2 ]]; then
+      from=3
+    fi
+    n=$from
+    while ((n <= 6)); do
+      targets+=("$DATA_DIR/results/key_col_unresolved_peaks-$n.csv")
+      n=$((n + 1))
+    done
+  fi
+  if [[ $stage == 2 ]]; then
+    targets+=("$DATA_DIR/results/merged_peak.csv" "$DATA_DIR/results/merged_peak.geojson")
+  fi
+  targets+=("$DATA_DIR/results/merged_summit.geojson" "$DATA_DIR/results/merged_summit.xlsx")
+  targets+=("$DATA_DIR/results/merged_viewer.html" "$DATA_DIR/results/merged_viewer_data.js")
+  for f in "${targets[@]}"; do
+    if [[ -e $f || -L $f ]]; then
+      if ! err=$(LC_ALL=C rm -f -- "$f" 2>&1); then
+        _reason "$err"
+        _co1 "$f"
+      fi
+      count=$((count + 1))
+    fi
+  done
+  log_info "前回の出力を $count 件消した"
+}
+
+_co1() {
+  log_error "前回の出力を消せない: $1: $REASON" "$1 とそのディレクトリの権限を確かめてから、もう一度起動する"
+  exit "$EXIT_ERROR"
+}
+
+# 統合と充足判定（LLD 5.1.3 の run_merge）。$1 は N、$2 は --mesh の値（無ければ渡さない）。
+run_merge() {
+  local n=$1 f err
+  local -a mesh=()
+  if (($# > 1)); then
+    mesh=(--mesh "$2")
+  fi
+  if ((n >= 4)); then
+    f="$DATA_DIR/results/merged_peak.geojson"
+    if [[ -e $f || -L $f ]]; then
+      if ! err=$(LC_ALL=C rm -f -- "$f" 2>&1); then
+        _reason "$err"
+        _co1 "$f"
+      fi
+      log_info "統合の前に $f を消した"
+    fi
+  fi
+  _run_child merge_peaks "${mesh[@]}"
+  if ((CHILD_RC != 0)); then
+    exit "$CHILD_RC"
+  fi
+  _run_child merge_zones "${mesh[@]}"
+  if ((CHILD_RC != 0)); then
+    exit "$CHILD_RC"
+  fi
+  _run_child check_cols --n "$n"
+  if ((CHILD_RC == 0 || CHILD_RC == 3)); then
+    SATISFY_RC=$CHILD_RC
+  else
+    exit "$CHILD_RC"
+  fi
+  LAST_STAGE=$CURRENT_STAGE
+  LAST_RESULT="充足判定の終了コード $SATISFY_RC"
+  log_info "段の終わり: $LAST_STAGE（$LAST_RESULT）"
+}
+
+run_normal_stage() {
+  local -a mesh=()
+  if ((MESH_GIVEN)); then
+    mesh=(--mesh "$MESH_VALUE")
+  fi
+  _run_child analyze_terrain --mode normal --japan-mesh-list "$JAPAN_MESH_LIST" "${mesh[@]}"
+  if ((CHILD_RC != 0)); then
+    exit "$CHILD_RC"
+  fi
+  if ((MESH_GIVEN)); then
+    run_merge 3 "$MESH_VALUE"
+  else
+    run_merge 3
+  fi
+}
+
+run_wide_stage() {
+  local n=$1
+  _run_child analyze_terrain --mode wide --japan-mesh-list "$JAPAN_MESH_LIST" --n "$n" \
+    --unresolved "$DATA_DIR/results/key_col_unresolved_peaks-$((n - 1)).csv"
+  if ((CHILD_RC != 0)); then
+    exit "$CHILD_RC"
+  fi
+  run_merge "$n"
+}
+
+run_phase4() {
+  _run_child match_summits
+  if ((CHILD_RC == 4)); then
+    LAST_STAGE=$CURRENT_STAGE
+    LAST_RESULT='突合の終了コード 4、ビューア生成は起動しない'
+    log_info "段の終わり: $LAST_STAGE（$LAST_RESULT）"
+    local f="$DATA_DIR/results/key_col_unresolved_peaks-6.csv"
+    if [[ -e $f ]]; then
+      log_warning "N=6 でも未確定のピークが残っている: $f" "merged_summit.xlsx の is_key_col_unresolved の行でピークを確かめる。島の最高峰で Key コルが海面にあたるなら、緯度経度を merged_summit.xlsx から桁を落とさずに写して、陸地最高峰リストの保守として足し、足した版を params/land_highest_peaks.csv に取り込んでから、scripts/run_pipeline.sh --phase 3 --n 6${CONFIG_OPT}、scripts/run_pipeline.sh --phase 4${CONFIG_OPT} の順に起動する。島の最高峰でなければ解析の欠陥として起票し、リストに足さない"
+    fi
+    exit "$EXIT_DEFECT"
+  elif ((CHILD_RC != 0)); then
+    exit "$CHILD_RC"
+  fi
+  _run_child generate_viewer
+  LAST_STAGE=$CURRENT_STAGE
+  LAST_RESULT="突合の終了コード 0、ビューア生成の終了コード $CHILD_RC"
+  log_info "段の終わり: $LAST_STAGE（$LAST_RESULT）"
+  if ((CHILD_RC != 0)); then
+    exit "$CHILD_RC"
+  fi
+}
+
+# 段を始める（段の名前と PL4、前回の出力を消す）。$1 は段の名前、残りは clear_outputs の引数。
+begin_stage() {
+  CURRENT_STAGE=$1
+  shift
+  log_info "段の始まり: $CURRENT_STAGE"
+  clear_outputs "$@"
+}
+
+# 単独起動の案内（PG1・PG2）。$1 は N。
+report_single() {
+  local n=$1 path="$DATA_DIR/results/key_col_unresolved_peaks-$1.csv" action note=''
+  if ((SATISFY_RC == 3)); then
+    if ((n < 6)); then
+      action="次に scripts/run_pipeline.sh --phase 3 --n $((n + 1))${CONFIG_OPT} を起動する"
+    else
+      action="次に scripts/run_pipeline.sh --phase 4${CONFIG_OPT} を起動する"
+    fi
+    if [[ $PHASE == 2 ]] && ((MESH_GIVEN)); then
+      action+='。--phase 3 には日本全土の取得完了が要る（範囲を絞った確認は通しの実行で行う）'
+    fi
+    log_warning "未確定のピークが残った: $path" "$action"
+    exit "$EXIT_UNRESOLVED"
+  fi
+  if [[ $PHASE == 2 ]] && ((MESH_GIVEN)); then
+    note='。--phase 4 には日本全土の取得完了が要る（範囲を絞った確認は通しの実行で行う）'
+  fi
+  log_info "未確定のピークは無い。次に scripts/run_pipeline.sh --phase 4${CONFIG_OPT} を起動する$note"
+  exit "$EXIT_OK"
+}
+
 # --- 本体 ---
 
 parse_args "$@"
@@ -788,3 +954,27 @@ read_mesh_list_file "$JAPAN_MESH_LIST" '' JAPAN_CODES
 read_mesh_list_file "$DATA_DIR/boundaries/nt_excluded_meshes.txt" "権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、もう一度起動する。無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、venv/bin/python3 scripts/preprocess_boundaries.py${CONFIG_OPT} --rebuild を起動して正常に終えてから、もう一度起動する（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）" EXCLUDED_CODES
 list_required_meshes
 check_preconditions
+
+if [[ -z $PHASE ]]; then
+  begin_stage フェーズ2 2
+  run_normal_stage
+  n=3
+  while ((SATISFY_RC == 3 && n < 6)); do
+    n=$((n + 1))
+    begin_stage "フェーズ3 の N=$n" 3 "$n"
+    run_wide_stage "$n"
+  done
+  begin_stage フェーズ4 4
+  run_phase4
+elif [[ $PHASE == 2 ]]; then
+  begin_stage フェーズ2 2
+  run_normal_stage
+  report_single 3
+elif [[ $PHASE == 3 ]]; then
+  begin_stage "フェーズ3 の N=$STAGE_N" 3 "$STAGE_N"
+  run_wide_stage "$STAGE_N"
+  report_single "$STAGE_N"
+else
+  begin_stage フェーズ4 4
+  run_phase4
+fi
