@@ -19,6 +19,7 @@ readonly DEFAULT_CONFIG_PATH="$SOURCE_ROOT/params/config.ini"
 readonly JAPAN_MESH_LIST="$SOURCE_ROOT/params/mesh_list_japan.txt"
 readonly PYTHON="$SOURCE_ROOT/venv/bin/python3"
 readonly SCRIPTS_DIR="$SOURCE_ROOT/scripts"
+readonly ANALYZE_TERRAIN="$SOURCE_ROOT/build/analyze_terrain"
 START_STAMP=$(date +%Y%m%dT%H%M%S)
 readonly START_STAMP
 read -r START_UP _ </proc/uptime
@@ -545,6 +546,7 @@ _on_exit() {
   buf="$stamp $text"$'\n'
   if ! err=$( { LC_ALL=C; printf '%s' "$buf" >&8; } 2>&1); then
     _reason "$err"
+    LOG_BROKEN=1
     log_error "ログファイルに終わりの行を書けなかった: $LOG_PATH: $REASON" 'ディスクの空きとログファイルの権限を確かめる。終了コード 1 はログが欠けたことを示し、書き終えた成果物は消していない'
     exit "$EXIT_ERROR"
   fi
@@ -712,7 +714,11 @@ _run_child() {
   local name=$1 a args=''
   shift
   local -a cmd
-  cmd=("$PYTHON" "$SCRIPTS_DIR/$name.py" --config "$CONFIG_PATH" "$@")
+  if [[ $name == analyze_terrain ]]; then
+    cmd=("$ANALYZE_TERRAIN" --config "$CONFIG_PATH" "$@")
+  else
+    cmd=("$PYTHON" "$SCRIPTS_DIR/$name.py" --config "$CONFIG_PATH" "$@")
+  fi
   for a in --config "$CONFIG_PATH" "$@"; do
     _quote "$a"
     args+=" $QUOTED"

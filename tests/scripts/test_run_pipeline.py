@@ -1078,7 +1078,8 @@ class RunPipelineTest(PipelineCase):
                 before = self.previous_files(tmp)
                 (tmp / "work" / "v.txt").write_bytes(content)
                 path = f"{tmp}/work/v.txt"
-                self.put(tmp, "tiles/fetch_complete.txt", "")  # 空の記録（読んだ集合を外から見る）
+                if result:
+                    self.put(tmp, "tiles/fetch_complete.txt", "")  # 空の記録（読んだ集合を外から見る）
                 r = self.launch(tmp, ["--phase", "2", "--mesh", "v.txt"])
                 if isinstance(result, set) and result:
                     expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", sorted(result), record_exists=True)
@@ -1360,6 +1361,7 @@ class RunPipelineTest(PipelineCase):
                 r = self.launch(tmp, args)
                 if args == ["--phase", "4"]:
                     self.assert_passes(tmp, r, phase4=True)  # merge_peaks を起動しない
+                    self.assertNotIn("merge_peaks", [c.name for c in self.launcher_calls(tmp)])
                 else:
                     self.assert_passes(tmp, r)  # 最初の起動口の記録が merge_peaks --config <パス> --check-land-peaks
         for rc in (1, 2):
@@ -1442,10 +1444,15 @@ class RunPipelineTest(PipelineCase):
         script = f'trap "" XFSZ; ulimit -f 1; exec {tmp}/src/scripts/run_pipeline.sh'
         r = self.launch(tmp, [], argv=["bash", "-c", script])
         self.assertEqual(r.returncode, 1)
-        first = "ERROR: ログファイルに書けなくなった: "
-        self.assertEqual(sum(1 for ln in r.stderr.split("\n") if ln.startswith(first)), 1)
-        last = self.log_file(tmp).read_text(encoding="utf-8").rstrip("\n").split("\n")[-1]
-        self.assertNotRegex(last, "^[^ ]+ 終了: ")
+        log_path = self.log_file(tmp)
+        g5 = (
+            f"ERROR: ログファイルに書けなくなった: {log_path}: File too large\n"
+            "対処: ディスクの空きとログファイルの権限を確かめてから起動し直す\n"
+        )
+        self.assertEqual(r.stderr.count("ログファイルに書けなくなった"), 1)
+        self.assertEqual(r.stderr.count(g5), 1)
+        last = log_path.read_bytes().rstrip(b"\n").split(b"\n")[-1]
+        self.assertNotIn("終了: ".encode(), last)  # 途中まで書けたログでも、最後の行は L3 でない
 
     def test_ut_run_pipeline_024(self):  # trace: UT-run_pipeline-024
         phase2_gone = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2 + SUMMIT4
@@ -1509,9 +1516,8 @@ class RunPipelineTest(PipelineCase):
                 data = f"{tmp}/data"
                 if rc == 0:
                     self.assertIn("統合の前に " + f"{data}/results/merged_peak.geojson を消した", self.log_text(tmp))
-                    self.assertIn(
-                        "未確定のピークは無い。次に scripts/run_pipeline.sh --phase 4 を起動する", r.stdout.decode()
-                    )
+                    pg2 = "未確定のピークは無い。次に scripts/run_pipeline.sh --phase 4 を起動する"
+                    self.assertIn(pg2, r.stdout.decode().split("\n"))
                 elif n == 6:
                     action = "次に scripts/run_pipeline.sh --phase 4 を起動する"
                     self.assertEqual(r.stderr, pg1(f"{data}/results/key_col_unresolved_peaks-6.csv", action))
@@ -1533,6 +1539,9 @@ class RunPipelineTest(PipelineCase):
                     self.set_stub(tmp, f"check_cols.make{k}", "".join(f"{rel}\n" for rel in LATER_OUTPUTS))
                 for k in (2, 3, 4, 5):
                     self.set_stub(tmp, f"merge_peaks.make{k}", "".join(f"{rel}\n" for rel in MERGED_PEAK2))
+                corner3 = ["results/csv/3-5339-NW.csv", "results/csv/3-5339-SE.meshset", "images/3-5339-NE_terrain.png"]
+                for rel in corner3:
+                    self.put(tmp, rel)  # 通常（N=3）の広域の形のファイルも置く（通しの段の始まりで消えない）
                 r = self.launch(tmp, ["--mesh", mesh] if mesh else [])
                 self.assertEqual(r.returncode, 0, r.stderr)
                 cfg = cfg_of(tmp)
@@ -1547,22 +1556,22 @@ class RunPipelineTest(PipelineCase):
                 for c in calls:
                     by.setdefault(c.name, []).append(c)
                 for c in calls:
-                    self.assert_files(c, NORMAL3, [], tmp)  # 通常の出力は通しの段の始まりで消えない
+                    self.assert_files(c, NORMAL3 + corner3, [], tmp)  # 通常の出力は通しの段の始まりで消えない
                 phase2_start = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2 + SUMMIT4
                 self.assert_files(by["analyze_terrain"][0], NORMAL3, phase2_start, tmp)
-                made = by["check_cols"][0].made
-                self.assertIsNotNone(made)
+                self.assertIsNotNone(by["check_cols"][0].made)
+                for j, n in enumerate(ns):
+                    a = by["analyze_terrain"][j + 1]
+                    gone = wide(*range(n, 7)) + unresolved(*range(n, 7)) + SUMMIT4
+                    kept = wide(*range(4, n)) + unresolved(*range(3, n)) + MERGED_PEAK2
+                    self.assert_files(a, kept, gone, tmp)  # フェーズ3 の段の始まりは merged_peak を消さない
                 if label in ("a", "d"):
                     for k in range(len(ns) + 1):
                         for rel in LATER_OUTPUTS:
                             self.assertIn(rel, by["check_cols"][k].made)
                     self.assertNotIn("results/merged_peak.csv", by["merge_peaks"][1].files)  # フェーズ2 の統合
                     self.assertNotIn("results/merged_peak.geojson", by["merge_peaks"][1].files)
-                    for j, n in enumerate(ns):
-                        a = by["analyze_terrain"][j + 1]
-                        gone = wide(*range(n, 7)) + unresolved(*range(n, 7)) + SUMMIT4
-                        kept = wide(*range(4, n)) + unresolved(*range(3, n)) + MERGED_PEAK2
-                        self.assert_files(a, kept, gone, tmp)  # フェーズ3 の段の始まりは merged_peak を消さない
+                    for j in range(len(ns)):
                         mp = by["merge_peaks"][j + 2]  # N の統合: csv はあり geojson は統合の直前に消える
                         self.assertIn("results/merged_peak.csv", mp.files)
                         self.assertNotIn("results/merged_peak.geojson", mp.files)
@@ -1623,7 +1632,22 @@ class RunPipelineTest(PipelineCase):
                     self.set_stub(tmp, name, content)
                 r = self.launch(tmp, [])
                 self.assertEqual(r.returncode, rc)
-                self.assertEqual(self.launcher_calls(tmp)[-1].name, last)
+                names = [c.name for c in self.launcher_calls(tmp)]
+                self.assertEqual(names[-1], last)
+                stage2 = ["merge_peaks", "analyze_terrain", "merge_peaks", "merge_zones", "check_cols"]
+                upto = {
+                    "a": 2,
+                    "b": 3,
+                    "c": 5,
+                    "d": 5,
+                    "e": 2,
+                    "f": 4,
+                    "g": 5,
+                }[label]
+                expected = stage2[:upto]
+                if label == "g":
+                    expected = [*stage2, "analyze_terrain"]
+                self.assertEqual(names, expected)
                 lines = self.log_text(tmp)
                 if label == "g":
                     pl9 = "結果の要約: フェーズ3 の N=4 の途中で止まった。"
@@ -1726,23 +1750,25 @@ class RunPipelineTest(PipelineCase):
         phase2_gone = wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2 + SUMMIT4
         for label, args, rcs in (("a", ["--phase", "2"], None), ("b", [], "0")):
             with self.subTest(label):
-                probe = self.make_tree()
-                tmp = self.make_tree(data_dir=f"{probe}/d a[t]a*", previous=True)
+                tmp = self.make_tree(previous=True)
+                data = tmp / "d a[t]a*"
+                shutil.move(tmp / "data", data)
+                self.data_of[tmp] = data
+                self.set_stub(tmp, "resolve_config.out", f"data_dir={data}\nlog_dir={tmp}/logs\n")
                 for decoy in ("d", "a[t]a"):
-                    (probe / decoy).mkdir()
-                    (probe / decoy / "x").write_text("")
+                    (tmp / decoy).mkdir()
+                    (tmp / decoy / "x").write_text("")
                 if rcs:
                     self.set_stub(tmp, "check_cols.rcs", rcs)
-                self.data_of[tmp] = Path(f"{probe}/d a[t]a*")
-                self.set_stub(tmp, "resolve_config.out", f"data_dir={probe}/d a[t]a*\nlog_dir={tmp}/logs\n")
                 r = self.launch(tmp, args)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 if label == "a":
                     self.assert_files(self.launcher_calls(tmp)[1], NORMAL3, phase2_gone, tmp)
                 else:
                     self.assertNotIn("山岳データ登録変更リストが無い", r.stderr)
+                    self.assert_passes(tmp, r)
                 for decoy in ("d", "a[t]a"):
-                    self.assertTrue((probe / decoy / "x").exists())
+                    self.assertTrue((tmp / decoy / "x").exists())
 
     def test_ut_run_pipeline_036(self):  # trace: UT-run_pipeline-036
         tmp = self.make_tree(phase34=True, previous=True)
