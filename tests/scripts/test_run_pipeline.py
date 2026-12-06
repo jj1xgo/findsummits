@@ -985,14 +985,9 @@ class RunPipelineTest(PipelineCase):
             tmp = self.make_tree(previous=True)
             before = self.previous_files(tmp)
             (tmp / "logs").write_text("x")
-            # {reason}: 同じ通常ファイルに独立に動かした mkdir の標準エラー出力から、LLD 規約 6 の取り方で求める
-            probe = subprocess.run(
-                ["mkdir", "-p", "--", f"{tmp}/logs"],
-                env={**os.environ, "LC_ALL": "C"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            # {reason}: 起動と同じ環境・作業ディレクトリで独立に動かした mkdir の出力から、LLD 規約 6 の取り方で求める
+            proc, deadline = self.spawn(tmp, argv=["mkdir", "-p", "--", f"{tmp}/logs"], env_add={"LC_ALL": "C"})
+            probe = self.collect(proc, deadline)
             self.assertNotEqual(probe.returncode, 0)
             self.assertNotEqual(probe.stderr, "")
             reason = probe.stderr.rstrip("\n").split("\n")[-1].rpartition(": ")[2]
