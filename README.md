@@ -68,7 +68,7 @@ venv/bin/python3 scripts/merge.py ...
 
 ## データディレクトリ設定
 
-試作は `params/proto_config.ini.example` を複製して `params/config.ini` を作り、`DATA_DIR` を記入する。製品のコマンド（今は `scripts/preprocess_boundaries.py`・`scripts/fetch_tiles.py`）の設定は、`params/config.ini.example` を `params/product_config.ini` に複製して、`data_dir` と `user_agent_email` を書く。試作を除くまで（取りまとめまで）は、試作が `params/config.ini` を読むので、製品のコマンドには `--config params/product_config.ini` を付ける。取りまとめで試作を除くときに、`params/config.ini` へ移す。製品のコマンドは、データ置き場への同時起動の排他に `flock` のロックを使うので、データ置き場はローカルのファイルシステムに置く（`flock` はネットワークのファイルシステムでは確実に働かないため。今の試作はロックを掛けない）。
+試作は `params/proto_config.ini.example` を複製して `params/config.ini` を作り、`DATA_DIR` を記入する。製品のコマンド（今は `scripts/preprocess_boundaries.py`・`scripts/fetch_tiles.py`・`scripts/run_pipeline.sh`）の設定は、`params/config.ini.example` を `params/product_config.ini` に複製して、`data_dir` と `user_agent_email` を書く。試作を除くまで（取りまとめまで）は、試作が `params/config.ini` を読むので、製品のコマンドには `--config params/product_config.ini` を付ける。取りまとめで試作を除くときに、`params/config.ini` へ移す。製品のコマンドは、データ置き場への同時起動の排他に `flock` のロックを使うので、データ置き場はローカルのファイルシステムに置く（`flock` はネットワークのファイルシステムでは確実に働かないため。今の試作はロックを掛けない）。`scripts/run_pipeline.sh` は、設定解決の `scripts/resolve_config.py` を起動して設定を読む（`resolve_config.py` は `run_pipeline.sh` が起動する内部の起動口で、`--config` に絶対パスだけを受け、利用者は直接起動しない）。`run_pipeline.sh` は、CMP4〜CMP6 の製品のプログラム（地形解析エンジン・統合・突合・可視化生成）がそろうまで、通しでは動かない（起動前提条件の検査で起動する統合の陸地最高峰リストの検査から先が、まだ無い製品のプログラムを起動するため）。
 
 取りまとめで試作を除くまでは、製品の `fetch_tiles` を、試作の `DATA_DIR` と別のデータ置き場（`params/product_config.ini` の `data_dir`）で動かす。製品は、DEM5a のある位置の DEM5b・5c のキャッシュと、北方領土除外のタイルのキャッシュを消すので、同じ置き場で動かすと試作の入力（DEM5a の値の無い画素を DEM5b・5c で埋めて読む）が変わり、取りまとめで試作と比べる土台が崩れるため。
 
