@@ -6,11 +6,14 @@ fetch_tiles や common の定数・出力から写していない。
 
 import contextlib
 import email.utils
+import fcntl
 import importlib
 import io
 import json
 import math
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -150,12 +153,13 @@ class MockServer:
                 "received": received,
                 "done": None,
                 "sent": None,
+                "status": None,  # 応答を全部返し終えたときだけ、その状態コード
             }
             self._records.append(rec)
             self._cond.notify_all()
         sent = 0
         try:
-            sent = self._respond(h, resp)
+            sent = self._respond(h, resp, rec)
         except OSError:
             h.close_connection = True
         if self.close_after_each:
@@ -165,7 +169,7 @@ class MockServer:
             rec["sent"] = sent
             self._cond.notify_all()
 
-    def _respond(self, h, resp):
+    def _respond(self, h, resp, rec):
         """応答を送り、送った本文のバイト数を返す。応答を返さずに切るときは接続を切る印を立てる。"""
         if "delay" in resp:
             time.sleep(resp["delay"])
@@ -193,6 +197,7 @@ class MockServer:
             h.send_header("Content-Length", str(len(body)))
         h.end_headers()
         if status == 304:
+            rec["status"] = status
             return 0
         if "body_hold" in resp:
             time.sleep(resp["body_hold"])
@@ -205,6 +210,7 @@ class MockServer:
             return resp["body_cut"]
         h.wfile.write(body)
         h.wfile.flush()
+        rec["status"] = status
         return len(body)
 
 
@@ -1711,6 +1717,638 @@ class Dem5Test(FetchCase):
         self.assertEqual(ft._tally["DEM5a"], {**ZERO5, "未整備": 1, "削除": 1})
         self.assertEqual((ft._tally["DEM5b"], ft._tally["DEM5c"]), (ZERO5, ZERO5))
         self.assertEqual(out, "")
+
+
+# LLD 4.1.4 の使い方の文（最後の行の後にも LF）
+HELP_TEXT = (
+    "使い方: venv/bin/python3 scripts/fetch_tiles.py [--config <パス>] [--mesh <メッシュコードかファイル>]\n"
+    "       venv/bin/python3 scripts/fetch_tiles.py --help\n"
+    "\n"
+    "国土地理院のタイルサーバーから標高タイル（DEM10b と DEM5a〜5c）を取得してキャッシュに置き、"
+    "取得を終えたメッシュを取得完了の記録に残す。\n"
+    "\n"
+    "  --config <パス>  設定ファイル（省くとソースツリーの params/config.ini）\n"
+    "  --mesh <値>      取得するメッシュ。4 桁のメッシュコードか、1 行 1 件で書いたファイルのパス（省くと日本全土）\n"
+    "  --help           この使い方を出して終わる\n"
+)
+STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} ")
+UA = "findsummits/v0-test (mailto:test@example.com)"
+TL6_KEPT = "今回の対象のメッシュは取得完了の記録から外したまま（起動し直して正常に終えると記録に戻る）"
+TL6_REMOVING = (
+    "今回の対象のメッシュを取得完了の記録から外す段に入った後に止まった"
+    "（外れていても、起動し直して正常に終えると記録に戻る）"
+)
+MESH_ACTION = "--mesh に、4 桁のメッシュコードか、メッシュコードを 1 行 1 件で書いたファイルのパスを渡す"
+
+
+def l3(code, how=""):
+    """L3 の行の形（終了時刻と所要時間は形で照らす）。"""
+    return re.compile(
+        rf"^終了: 終了コード {code}{re.escape(how)}、終了時刻 "
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}、所要時間 \d+\.\d{3} 秒$"
+    )
+
+
+L3_TERM = l3(143, "（SIGTERM を受けて止まった）")
+
+
+def kind_lines(values=None):
+    """TL4〜TL6 の種別ごとの 4 行。values は種別 → (取得, 変更なし, 未整備, 削除)。書かない種別は 0。"""
+    values = values or {}
+    return [
+        "{}: 取得 {}、変更なし {}、未整備 {}、削除 {}".format(k, *values.get(k, (0, 0, 0, 0))) for k in KIND_ORDER
+    ]
+
+
+def tl6(stage, values=None, last=None):
+    return [f"結果の要約: 途中で止まった（{stage}）。終えた分:", *kind_lines(values), *([last] if last else [])]
+
+
+class MainTest(FetchCase):
+    """main のケース（UT 4.1 の「子のプロセス」）。"""
+
+    def make_tree(self, label="t"):
+        """UT 4.1 の「子のプロセス」の準備（入力ごとに作り直す）。<tmp> を返す。"""
+        root = self.fresh_dir(label)
+        scripts = os.path.join(root, "src", "scripts")
+        os.makedirs(scripts)
+        for name in ("fetch_tiles.py", "common.py"):
+            shutil.copy(ROOT / "scripts" / name, scripts)
+        self.write(os.path.join(root, "src", "params", "mesh_list_japan.txt"), b"5339\n5340\n6848\n")
+        self.write(
+            os.path.join(root, "c.ini"),
+            (
+                f"[paths]\ndata_dir = {root}/data\nlog_dir = {root}/logs\n"
+                "[fetch]\nuser_agent_email = test@example.com\nmax_parallel = 2\ninterval_ms = 0\n"
+            ).encode(),
+        )
+        boundaries = os.path.join(root, "data", "boundaries")
+        self.write(os.path.join(boundaries, "nt_excluded_tiles.txt"), b"207 403\n209 403\n")
+        self.write(os.path.join(boundaries, "nt_excluded_meshes.txt"), b"6848\n")
+        self.write(os.path.join(boundaries, "n03_version.txt"), b"20250101\n")
+        os.mkdir(os.path.join(root, "work"))
+        return root
+
+    def child_program(self, root, server, args, extra=""):
+        """試験用の短いプログラム。引数の前に --config ../c.ini を付ける（ケースが --config を書いたときを除く）。"""
+        argv = list(args) if "--config" in args else ["--config", "../c.ini", *args]
+        return (
+            "import sys\n"
+            f"sys.path.insert(0, {os.path.join(root, 'src', 'scripts')!r})\n"
+            "import fetch_tiles\n"
+            f"fetch_tiles._BASE_URL = {server.url()!r}\n"
+            "fetch_tiles._FIRST_WAIT_S = 0.05\n"
+            "fetch_tiles._WAIT_CAP_S = 0.4\n"
+            "fetch_tiles._TIMEOUT_S = 1.0\n"
+            f"_RANGES = {SMALL_RANGES!r}\n"
+            "def _small_mesh_tile_range(mesh, z):\n"
+            "    return _RANGES[(mesh, z)]\n"
+            "fetch_tiles.mesh_tile_range = _small_mesh_tile_range\n"
+            "fetch_tiles._software_version = lambda: ('v0-test', None)\n"
+            f"{extra}\n"
+            f"sys.argv = ['fetch_tiles.py', *{argv!r}]\n"
+            "fetch_tiles.main()\n"
+        )
+
+    def spawn_program(self, root, program):
+        """子を cwd=<tmp>/work・自分のプロセスグループで起こす。(Popen, 期限) を返す。"""
+        deadline = time.monotonic() + CHILD_LIMIT
+        proc = subprocess.Popen(
+            [sys.executable, "-c", program],
+            cwd=os.path.join(root, "work"),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            process_group=0,
+        )
+        self.addCleanup(self._reap, proc)
+        return proc, deadline
+
+    def run_program(self, root, program):
+        return self.run_child_code(program, cwd=os.path.join(root, "work"))
+
+    def log_names(self, log_dir):
+        return set(os.listdir(log_dir)) if os.path.isdir(log_dir) else set()
+
+    def new_log_lines(self, log_dir, before=frozenset()):
+        """新しくできたログファイル 1 つの行を、先頭の時刻と空白を除いて返す。"""
+        new = self.log_names(log_dir) - set(before)
+        self.assertEqual(len(new), 1, new)
+        with open(os.path.join(log_dir, new.pop()), encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        self.assertEqual(lines[-1], "")
+        stripped = []
+        for line in lines[:-1]:
+            self.assertRegex(line, STAMP)
+            stripped.append(STAMP.sub("", line, count=1))
+        return stripped
+
+    def logs(self, root):
+        return self.new_log_lines(os.path.join(root, "logs"))
+
+    def record(self, root):
+        return os.path.join(root, "data", "tiles", "fetch_complete.txt")
+
+    def cache(self, root, kind, tile):
+        return ft._cache_path(os.path.join(root, "data", "tiles"), kind, tile)
+
+    def rerun(self, root, mesh=None):
+        return f"{RERUN_BASE} --config {root}/c.ini" + (f" --mesh {mesh}" if mesh is not None else "")
+
+    def tmp_leftovers(self, root):
+        tiles = os.path.join(root, "data", "tiles")
+        return [n for _, _, names in os.walk(tiles) for n in names if n.endswith(".tmp")]
+
+    def snapshot(self, *paths):
+        return {p: (read_bytes(p), os.stat(p).st_mtime_ns) for p in paths}
+
+    def assert_tail(self, lines, summary, l3_pattern):
+        """ログの最後が L3 で、その前が要約の行（summary）であること。"""
+        self.assertRegex(lines[-1], l3_pattern)
+        self.assertEqual(lines[-1 - len(summary) : -1], summary)
+
+    def test_ut_fetch_tiles_003(self):  # trace: UT-fetch_tiles-003
+        helps = [("a", ["--mesh", "5339", "--help", "--foo"]), ("c", ["--config", "", "--help"]),
+                 ("d", ["--mesh", "", "--help"])]
+        for label, args in helps:
+            with self.subTest(label):
+                root = self.make_tree(label)
+                server = self.start_server()
+                r = self.run_program(root, self.child_program(root, server, args))
+                self.assertEqual((r.returncode, r.stdout.decode(), r.stderr), (0, HELP_TEXT, b""))
+                self.assertFalse(os.path.lexists(os.path.join(root, "data", "findsummits.lock")))
+                self.assertFalse(os.path.lexists(os.path.join(root, "logs")))
+                self.assertEqual(server.requests(), [])
+        with self.subTest("b"):
+            root = self.make_tree("b")
+            server = self.start_server()
+            r = self.run_program(root, self.child_program(root, server, ["--foo", "--help"]))
+            expected = err(
+                "fetch_tiles の知らない引数: --foo",
+                f"使える引数は --config・--mesh・--help（{HELP_CMD} で使い方を出す）",
+            )
+            self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (2, b"", expected))
+        with self.subTest("e"):
+            root = self.make_tree("e")
+            server = self.start_server()
+            r = self.run_program(root, self.child_program(root, server, ["--mesh", ""]))
+            self.assertEqual(
+                (r.returncode, r.stdout, r.stderr.decode()), (2, b"", err("--mesh の値が空", MESH_ACTION))
+            )
+            self.assertFalse(os.path.lexists(os.path.join(root, "data", "findsummits.lock")))
+            self.assertFalse(os.path.lexists(os.path.join(root, "logs")))
+            self.assertEqual(server.requests(), [])
+
+    def test_ut_fetch_tiles_034(self):  # trace: UT-fetch_tiles-034
+        root = self.make_tree()
+        server = self.start_server()
+        r = self.run_program(root, self.child_program(root, server, ["--mesh", "5339"]))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual(read_bytes(self.record(root)), b"5339\n")
+        reqs = server.requests()
+        dem10b = [q for q in reqs if q["path"].startswith("/xyz/dem_png/")]
+        dem5a = [q for q in reqs if q["path"].startswith("/xyz/dem5a_png/")]
+        self.assertEqual(sorted(q["path"] for q in dem10b), sorted(tile_path(x, y) for x, y in A_TILES))
+        self.assertEqual(
+            sorted(q["path"] for q in dem5a),
+            sorted(dem5_path("DEM5a", p) for p in grid(range(200, 204), range(400, 404))),
+        )
+        self.assertEqual(len(reqs), 20)
+        self.assertTrue(all(q["user_agent"] == UA and q["if_modified_since"] is None for q in reqs))
+        self.assertLessEqual(max(q["done"] for q in dem10b), min(q["received"] for q in dem5a))
+        pngs = [os.path.join(d, n) for d, _, names in os.walk(os.path.join(root, "data", "tiles"))
+                for n in names if n.endswith(".png")]
+        self.assertEqual(len(pngs), 20)
+        self.assertTrue(all(os.stat(p).st_mtime == DEFAULT_LM_TS for p in pngs))
+        expected = [
+            "開始: fetch_tiles --config ../c.ini --mesh 5339",
+            f"設定ファイル: {root}/c.ini",
+            f"設定: [paths] data_dir = {root}/data（ファイル）",
+            f"設定: [paths] log_dir = {root}/logs（ファイル）",
+            "設定: [fetch] max_parallel = 2（ファイル）",
+            "設定: [fetch] interval_ms = 0（ファイル）",
+            "設定: [fetch] user_agent_email = test@example.com（ファイル）",
+            "対象のメッシュ 1 件: 5339",
+            f"User-Agent: {UA}",
+            *(f"途中経過: DEM10b のタイル {n}/4（{n * 25}%）" for n in range(1, 5)),
+            *(f"途中経過: DEM5 の位置 {n}/16（{n * 100 // 16}%）" for n in range(1, 17)),
+            "結果の要約: タイルの取得を終えた（取得完了の記録はこの後に書く）。対象のメッシュ 1 件",
+            *kind_lines({"DEM10b": (4, 0, 0, 0), "DEM5a": (16, 0, 0, 0)}),
+            "海として DEM5 を要求しなかった位置: 0",
+            "海の位置: 5339 判定対象 16、海 0、割合 0.0%",
+        ]
+        lines = self.logs(root)
+        self.assertEqual(lines[:-1], expected)
+        self.assertRegex(lines[-1], l3(0))
+        out = r.stdout.decode().split("\n")
+        self.assertEqual(out[-1], "")
+        self.assertEqual(out[:-2], expected)
+        self.assertRegex(out[-2], l3(0))
+
+    def test_ut_fetch_tiles_035(self):  # trace: UT-fetch_tiles-035
+        with self.subTest("a"):
+            root = self.make_tree("a")
+            self.write(self.record(root), b"5339\n")
+            server = self.start_server()
+            r = self.run_program(root, self.child_program(root, server, ["--mesh", "5340"]))
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(read_bytes(self.record(root)), b"5339\n5340\n")
+            reqs = [q["path"] for q in server.requests()]
+            self.assertEqual(
+                sorted(p for p in reqs if p.startswith("/xyz/dem_png/")),
+                sorted(tile_path(x, y) for x, y in ((102, 200), (102, 201), (103, 200))),
+            )
+            b16 = grid(range(204, 208), range(400, 404)) - {(207, 403)}
+            self.assertEqual(
+                sorted(p for p in reqs if p.startswith("/xyz/dem5a_png/")),
+                sorted(dem5_path("DEM5a", p) for p in b16),
+            )
+            self.assertEqual(len(b16), 15)
+        with self.subTest("b"):
+            root = self.make_tree("b")
+            self.write(self.record(root), b"5339\n9999\n")
+            server = self.start_server()
+            r = self.run_program(root, self.child_program(root, server, []))
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(read_bytes(self.record(root)), b"5339\n5340\n")
+
+    def test_ut_fetch_tiles_036(self):  # trace: UT-fetch_tiles-036
+        root = self.make_tree()
+        record = self.record(root)
+        self.write(record, b"5339\n")
+        before = self.snapshot(record)
+        stale = [self.cache(root, "DEM10b", (104, 200)), self.cache(root, "DEM5a", (208, 400)),
+                 self.cache(root, "DEM5b", (207, 403))]
+        kept = self.cache(root, "DEM5a", (205, 400))
+        for p in (*stale, kept):
+            self.write(p, b"old")
+        self.write(os.path.join(root, "work", "m.txt"), b"9999\n6848\n")
+        server = self.start_server()
+        r = self.run_program(root, self.child_program(root, server, ["--mesh", "m.txt"]))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        list_path = f"{root}/src/params/mesh_list_japan.txt"
+        expected_err = warn(
+            "--mesh のメッシュコードを飛ばした（北方領土除外メッシュ）: 6848",
+            "北方領土除外メッシュは取得しない（隣のメッシュと共有する境目のタイルは、隣のメッシュの取得で取る）",
+        ) + warn(
+            "--mesh のメッシュコードを飛ばした（日本全土1次メッシュコードリストに無い）: 9999",
+            f"日本全土1次メッシュコードリスト {list_path} にあるコードを渡す（残りのメッシュは続けて取得する）",
+        )
+        self.assertEqual(r.stderr.decode(), expected_err)
+        self.assertEqual(server.requests(), [])
+        self.assertEqual(self.snapshot(record), before)
+        for p in stale:
+            self.assertFalse(os.path.lexists(p), p)
+        self.assertTrue(os.path.exists(kept))
+        lines = self.logs(root)
+        self.assertIn("対象のメッシュ 0 件", lines)
+        summary = [
+            "結果の要約: 対象のメッシュが 0 件なので取得しなかった（取得完了の記録は変えていない）",
+            *kind_lines({"DEM10b": (0, 0, 0, 1), "DEM5a": (0, 0, 0, 1), "DEM5b": (0, 0, 0, 1)}),
+        ]
+        self.assert_tail(lines, summary, l3(0))
+
+    def test_ut_fetch_tiles_037(self):  # trace: UT-fetch_tiles-037
+        def boundaries(root, name):
+            return os.path.join(root, "data", "boundaries", name)
+
+        def opt(root):
+            return f" --config {root}/c.ini"
+
+        cmp1 = "{pb}{opt} を起動して正常に終えてから、もう一度起動する"
+
+        def case_a(root):
+            path = boundaries(root, "nt_excluded_tiles.txt")
+            os.remove(path)
+            return err(f"北方領土除外タイルリストが無い: {path}", cmp1.format(pb=PB, opt=opt(root)))
+
+        def case_b(root):
+            path = boundaries(root, "nt_excluded_meshes.txt")
+            os.remove(path)
+            os.mkdir(path)
+            return err(
+                f"メッシュコードのリストを読めない: {path}: Is a directory",
+                "権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、もう一度起動する。"
+                "無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、"
+                f"{PB}{opt(root)} --rebuild を起動して正常に終えてから、もう一度起動する"
+                "（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）",
+            )
+
+        def case_c(root):
+            path = boundaries(root, "n03_version.txt")
+            os.remove(path)
+            return err(
+                f"行政区域前処理の版の記録が無い（行政区域前処理が正常に終わっていない）: {path}",
+                cmp1.format(pb=PB, opt=opt(root)),
+            )
+
+        def case_d(root):
+            path = self.record(root)
+            self.write(path, b"52a9\n")
+            return err(
+                f"取得完了の記録が読めないか、書式が違う: {path}: 1 行目が 4 桁の数字でない: 52a9",
+                f"{path} を消してから、{RERUN_BASE}{opt(root)} を --mesh なしで起動し直す"
+                "（--mesh を付けると、記録はそのメッシュだけになる）",
+            )
+
+        def case_e(root):
+            path = os.path.join(root, "src", "params", "mesh_list_japan.txt")
+            os.remove(path)
+            return err(f"メッシュコードのリストが無い: {path}", f"ファイル {path} があり、読み取れることを確かめる")
+
+        def case_f(root):
+            path = boundaries(root, "n03_version.txt")
+            os.remove(path)
+            os.symlink(path, path)
+            return tp5(path, "Too many levels of symbolic links")
+
+        for label, prepare in (("a", case_a), ("b", case_b), ("c", case_c), ("d", case_d), ("e", case_e),
+                               ("f", case_f)):
+            with self.subTest(label):
+                root = self.make_tree(label)
+                record = self.record(root)
+                self.write(record, b"5339\n")
+                cache = self.cache(root, "DEM10b", (100, 200))
+                self.write(cache, b"old")
+                expected = prepare(root)
+                before = self.snapshot(record, cache)
+                server = self.start_server()
+                r = self.run_program(root, self.child_program(root, server, ["--mesh", "5339"]))
+                self.assertEqual((r.returncode, r.stderr.decode()), (1, expected))
+                self.assertEqual(server.requests(), [])
+                self.assertEqual(self.snapshot(record, cache), before)
+                self.assert_tail(self.logs(root), tl6("入力の読み込み"), l3(1))
+
+    def test_ut_fetch_tiles_038(self):  # trace: UT-fetch_tiles-038
+        for label, mesh_arg, shown in (("a", "5339", "5339"), ("b", "m.txt", None)):
+            with self.subTest(label):
+                root = self.make_tree(label)
+                shown = shown or f"{root}/work/m.txt"
+                self.write(self.record(root), b"5339\n5340\n")
+                cache = self.cache(root, "DEM10b", (100, 200))
+                self.write(cache, b"old")
+                self.write(os.path.join(root, "work", "m.txt"), b"5339\n")
+                server = self.start_server()
+                for x, y in A_TILES:
+                    server.script(tile_path(x, y), [{"status": 404}])
+                r = self.run_program(root, self.child_program(root, server, ["--mesh", mesh_arg]))
+                self.assertEqual(
+                    (r.returncode, r.stderr.decode()), (1, td1("5339（4 枚）", rerun=self.rerun(root, shown)))
+                )
+                self.assertEqual([q for q in server.requests() if "/dem5" in q["path"]], [])
+                self.assertEqual(read_bytes(self.record(root)), b"5340\n")
+                self.assertTrue(os.path.exists(cache))
+                self.assert_tail(
+                    self.logs(root), tl6("DEM10b の検査", {"DEM10b": (0, 0, 4, 0)}, TL6_KEPT), l3(1)
+                )
+
+    def test_ut_fetch_tiles_039(self):  # trace: UT-fetch_tiles-039
+        root = self.make_tree()
+        self.write(self.record(root), b"5339\n")
+        server = self.start_server()
+        event = threading.Event()
+        server.script(tile_path(100, 200), [{"hold": event}])
+        program = self.child_program(root, server, ["--mesh", "5339"])
+        proc = None
+        try:
+            proc, deadline = self.spawn_program(root, program)
+            wanted = {tile_path(x, y) for x, y in A_TILES}
+            until = time.monotonic() + 10
+            while not wanted <= {q["path"] for q in server.requests()}:
+                if time.monotonic() >= until:
+                    self.fail("A の DEM10b の 4 枚の要求が 10 秒の内にそろわなかった")
+                time.sleep(0.01)
+            term_at = time.monotonic()
+            os.kill(proc.pid, signal.SIGTERM)
+            time.sleep(0.3)
+            alive_at_set = proc.poll() is None
+            event.set()
+            r = self.collect_child(proc, deadline)
+        finally:
+            try:
+                if proc is not None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            finally:
+                event.set()
+        self.assertEqual(r.returncode, 143, r.stderr.decode())
+        self.assertTrue(alive_at_set)
+        self.assertEqual([q for q in server.requests() if q["received"] > term_at + 0.1], [])
+        self.assert_tail(
+            self.logs(root), tl6("DEM10b の取得", {"DEM10b": (4, 0, 0, 0)}, TL6_KEPT), L3_TERM
+        )
+        self.assertEqual(read_bytes(self.record(root)), b"")
+        cache = self.cache(root, "DEM10b", (100, 200))
+        self.assertEqual((read_bytes(cache), os.stat(cache).st_mtime), (b"PNG", DEFAULT_LM_TS))
+        self.assertEqual(self.tmp_leftovers(root), [])
+
+    def test_ut_fetch_tiles_040(self):  # trace: UT-fetch_tiles-040
+        root = self.make_tree()
+        lock_path = os.path.join(root, "data", "findsummits.lock")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        server = self.start_server()
+        r = self.run_program(root, self.child_program(root, server, ["--mesh", "5339"]))
+        expected = err(
+            f"同じデータ置き場で別のコマンドが動いている: {lock_path}", "動いているコマンドが終わってから起動し直す"
+        )
+        self.assertEqual((r.returncode, r.stderr.decode()), (1, expected))
+        self.assertFalse(os.path.lexists(os.path.join(root, "logs")))
+        self.assertEqual(server.requests(), [])
+
+    def test_ut_fetch_tiles_041(self):  # trace: UT-fetch_tiles-041
+        root = self.make_tree()
+        self.write(self.record(root), b"5339\n")
+        server = self.start_server()
+        extra = (
+            "def _boom(*args, **kwargs):\n"
+            "    raise RuntimeError('boom')\n"
+            "fetch_tiles.save_tile = _boom\n"
+        )
+        r = self.run_program(root, self.child_program(root, server, ["--mesh", "5339"], extra))
+        self.assertEqual(r.returncode, 1)
+        stderr = r.stderr.decode().split("\n")
+        self.assertIn("ERROR: 予期しない例外で止まった: RuntimeError: boom", stderr)
+        self.assertIn("Traceback (most recent call last):", stderr)
+        self.assertIn(tl6("DEM10b の取得")[0], self.logs(root))
+        self.assertEqual(read_bytes(self.record(root)), b"")
+
+    def test_ut_fetch_tiles_043(self):  # trace: UT-fetch_tiles-043
+        root = self.make_tree()
+        record = self.record(root)
+        self.write(record, b"5339\n")
+        server = self.start_server()
+        extra = (
+            "import errno, os\n"
+            "_real_replace = os.replace\n"
+            "_calls = [0]\n"
+            "def _replace(src, dst, *args, **kwargs):\n"
+            "    if os.path.basename(dst) == 'fetch_complete.txt':\n"
+            "        _calls[0] += 1\n"
+            "        if _calls[0] == 2:\n"
+            "            raise OSError(errno.EACCES, os.strerror(errno.EACCES))\n"
+            "    return _real_replace(src, dst, *args, **kwargs)\n"
+            "os.replace = _replace\n"
+        )
+        r = self.run_program(root, self.child_program(root, server, ["--mesh", "5339"], extra))
+        self.assertEqual(r.returncode, 1, r.stderr.decode())
+        lines = self.logs(root)
+        tf1_lines = tf1(record, "Permission denied", rerun=self.rerun(root, "5339")).split("\n")[:-1]
+        self.assertEqual(lines[-3:-1], tf1_lines)
+        self.assertRegex(lines[-1], l3(1))
+        self.assertEqual(
+            lines[-10], "結果の要約: タイルの取得を終えた（取得完了の記録はこの後に書く）。対象のメッシュ 1 件"
+        )
+        self.assertEqual(read_bytes(record), b"")
+        pngs = [n for _, _, names in os.walk(os.path.join(root, "data", "tiles")) for n in names
+                if n.endswith(".png")]
+        self.assertEqual(len(pngs), 20)
+        self.assertFalse(os.path.lexists(record + ".tmp"))
+
+    def test_ut_fetch_tiles_044(self):  # trace: UT-fetch_tiles-044
+        root = self.make_tree()
+        self.write(self.record(root), b"5339\n")
+        server = self.start_server()
+        server.script(tile_path(100, 200), [{"delay": 0.5}])
+        extra = (
+            "import os, signal, threading\n"
+            "_real_start = threading.Thread.start\n"
+            "_starts = [0]\n"
+            "def _start(self):\n"
+            "    _real_start(self)\n"
+            "    _starts[0] += 1\n"
+            "    if _starts[0] == 1:\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "threading.Thread.start = _start\n"
+        )
+        r = self.run_program(root, self.child_program(root, server, ["--mesh", "5339"], extra))
+        self.assertEqual(r.returncode, 143, r.stderr.decode())
+        lines = self.logs(root)
+        self.assertRegex(lines[-1], L3_TERM)
+        self.assertEqual(lines[-7], tl6("DEM10b の取得")[0])
+        self.assertEqual(lines[-2], TL6_KEPT)
+        reqs = server.requests()
+        self.assertLessEqual(len(reqs), 1)
+        self.assertTrue(all(q["done"] is not None and q["status"] == 200 for q in reqs))
+        self.assertEqual(self.tmp_leftovers(root), [])
+
+    def test_ut_fetch_tiles_049(self):  # trace: UT-fetch_tiles-049
+        root = self.make_tree()
+        self.write(self.record(root), b"5339\n")
+        server = self.start_server()
+        event = threading.Event()
+        server.script(dem5_path("DEM5a", (200, 400)), [{"status": 404, "wait_for": dem5_path("DEM5a", (200, 401))}])
+        server.script(dem5_path("DEM5a", (200, 401)), [{"hold": event}])
+        joined = os.path.join(root, "joined")
+        target = self.cache(root, "DEM5a", (200, 400))
+        extra = (
+            "import errno, os, signal, threading\n"
+            "fetch_tiles._TIMEOUT_S = 15.0\n"
+            "_real_remove = os.remove\n"
+            "def _remove(path, *args, **kwargs):\n"
+            f"    if path == {target!r}:\n"
+            "        raise OSError(errno.EACCES, os.strerror(errno.EACCES))\n"
+            "    return _real_remove(path, *args, **kwargs)\n"
+            "fetch_tiles.os.remove = _remove\n"
+            "_real_join = threading.Thread.join\n"
+            "_joined = [False]\n"
+            "def _join(self, *args, **kwargs):\n"
+            "    if fetch_tiles._stage == 'DEM5 の取得' and not _joined[0]:\n"
+            "        _joined[0] = True\n"
+            "        try:\n"
+            "            os.kill(os.getpid(), signal.SIGTERM)\n"
+            "        finally:\n"
+            f"            open({joined!r}, 'w').close()\n"
+            "    return _real_join(self, *args, **kwargs)\n"
+            "threading.Thread.join = _join\n"
+        )
+        holder, marks = {}, {"timed_out": False, "alive_at_set": None}
+
+        def release():
+            until = time.monotonic() + 10
+            while not os.path.exists(joined):
+                if time.monotonic() >= until:
+                    marks["timed_out"] = True
+                    break
+                time.sleep(0.01)
+            proc = holder.get("proc")
+            marks["alive_at_set"] = proc is not None and proc.poll() is None
+            event.set()
+
+        releaser, _ = run_thread(release)
+        program = self.child_program(root, server, ["--mesh", "5339"], extra)
+        try:
+            proc, deadline = self.spawn_program(root, program)
+            holder["proc"] = proc
+            r = self.collect_child(proc, deadline)
+        finally:
+            event.set()
+        releaser.join(5)
+        self.assertEqual(r.returncode, 143, r.stderr.decode())
+        lines = self.logs(root)
+        tf3_lines = tf3(target, "Permission denied", rerun=self.rerun(root, "5339")).split("\n")[:-1]
+        index = lines.index(tf3_lines[0])
+        self.assertEqual(lines[index + 1], tf3_lines[1])
+        self.assertRegex(lines[-1], L3_TERM)
+        self.assertEqual(lines[-7], tl6("DEM5 の取得")[0])
+        self.assertEqual(lines[-2], TL6_KEPT)
+        served = server.requests()
+        for kind, line in (("DEM5a", lines[-5]), ("DEM5b", lines[-4])):
+            with self.subTest(kind):
+                m = re.fullmatch(rf"{kind}: 取得 (\d+)、変更なし \d+、未整備 (\d+)、削除 \d+", line)
+                self.assertIsNotNone(m, line)
+                prefix = f"/xyz/dem5{kind[-1]}_png/"
+                ok = sum(1 for q in served if q["path"].startswith(prefix) and q["status"] == 200)
+                missing = sum(1 for q in served if q["path"].startswith(prefix) and q["status"] == 404)
+                self.assertEqual((int(m.group(1)), int(m.group(2))), (ok, missing))
+        self.assertIs(marks["timed_out"], False)
+        self.assertIs(marks["alive_at_set"], True)
+        self.assertEqual(self.tmp_leftovers(root), [])
+
+    def test_ut_fetch_tiles_051(self):  # trace: UT-fetch_tiles-051
+        drivers = {
+            "a": (
+                "import errno, os\n"
+                "_real_replace = os.replace\n"
+                "def _replace(src, dst, *args, **kwargs):\n"
+                "    if os.path.basename(dst) == 'fetch_complete.txt':\n"
+                "        raise OSError(errno.EIO, 'Input/output error')\n"
+                "    return _real_replace(src, dst, *args, **kwargs)\n"
+                "os.replace = _replace\n"
+            ),
+            "b": (
+                "import os, signal\n"
+                "_real_replace = os.replace\n"
+                "def _replace(src, dst, *args, **kwargs):\n"
+                "    _real_replace(src, dst, *args, **kwargs)\n"
+                "    if os.path.basename(dst) == 'fetch_complete.txt':\n"
+                "        os.kill(os.getpid(), signal.SIGTERM)\n"
+                "os.replace = _replace\n"
+            ),
+        }
+        for label, extra in drivers.items():
+            with self.subTest(label):
+                root = self.make_tree(label)
+                record = self.record(root)
+                self.write(record, b"5339\n5340\n")
+                self.write(os.path.join(root, "work", "m.txt"), b"5339\n")
+                server = self.start_server()
+                r = self.run_program(root, self.child_program(root, server, ["--mesh", "m.txt"], extra))
+                lines = self.logs(root)
+                if label == "a":
+                    expected = tf1(record, "Input/output error", rerun=self.rerun(root, f"{root}/work/m.txt"))
+                    self.assertEqual((r.returncode, r.stderr.decode()), (1, expected))
+                    self.assertEqual(read_bytes(record), b"5339\n5340\n")
+                    self.assert_tail(lines, tl6("取得の準備", None, TL6_REMOVING), l3(1))
+                else:
+                    self.assertEqual(r.returncode, 143, r.stderr.decode())
+                    self.assertEqual(read_bytes(record), b"5340\n")
+                    self.assert_tail(lines, tl6("取得の準備", None, TL6_REMOVING), L3_TERM)
+                self.assertEqual(self.tmp_leftovers(root), [])
+                self.assertEqual(server.requests(), [])
 
 
 if __name__ == "__main__":

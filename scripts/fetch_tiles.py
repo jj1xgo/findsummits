@@ -976,8 +976,128 @@ def build_user_agent(user_agent_email: str) -> str:
     return f'{_TOOL_NAME}/{version} (mailto:{user_agent_email})'
 
 
+def _kind_lines() -> list[str]:
+    """要約の種別ごとの 4 行（_tally の値）。"""
+    return [
+        f'{kind}: 取得 {t["取得"]}、変更なし {t["変更なし"]}、未整備 {t["未整備"]}、削除 {t["削除"]}'
+        for kind in _KIND_ORDER
+        for t in (_tally[kind],)
+    ]
+
+
+def _summary(
+    completed: bool,
+    outcome: str | None,
+    targets: set[str],
+    removing: bool,
+    removed: bool,
+    sea_lines: list[tuple[str, int, int]],
+    sea_skipped: int,
+) -> str:
+    """結果の要約（LLD 4.1.4 の TL4〜TL6）。1 回の log_info に渡す文。"""
+    if completed and outcome == 'empty':
+        lines = [
+            '結果の要約: 対象のメッシュが 0 件なので取得しなかった（取得完了の記録は変えていない）',
+            *_kind_lines(),
+        ]
+    elif completed:
+        lines = [
+            f'結果の要約: タイルの取得を終えた（取得完了の記録はこの後に書く）。対象のメッシュ {len(targets)} 件',
+            *_kind_lines(),
+            f'海として DEM5 を要求しなかった位置: {sea_skipped}',
+        ]
+        for mesh, judged, sea_n in sea_lines:
+            ratio = f'{sea_n * 100 / judged:.1f}%' if judged else '-'
+            lines.append(f'海の位置: {mesh} 判定対象 {judged}、海 {sea_n}、割合 {ratio}')
+    else:
+        lines = [f'結果の要約: 途中で止まった（{_stage}）。終えた分:', *_kind_lines()]
+        if removed:
+            lines.append('今回の対象のメッシュは取得完了の記録から外したまま（起動し直して正常に終えると記録に戻る）')
+        elif removing:
+            lines.append(
+                '今回の対象のメッシュを取得完了の記録から外す段に入った後に止まった'
+                '（外れていても、起動し直して正常に終えると記録に戻る）'
+            )
+    return '\n'.join(lines)
+
+
 def main() -> None:
     """起動口（LLD 4.1.3 の main）。"""
+    global _config_opt, _rerun, _tally, _stage
+    start = common.StartTime.now()
+    args = _parse_args(sys.argv[1:])
+    mesh_arg = common.read_mesh_arg(args.mesh) if args.mesh is not None else None
+    config_path = common.DEFAULT_CONFIG_PATH if args.config is None else args.config
+    config = common.load_config(
+        config_path,
+        ('data_dir', 'log_dir', 'max_parallel', 'interval_ms', 'user_agent_email'),
+        ('data_dir', 'user_agent_email'),
+    )
+    data_dir = config.values['data_dir'].value
+    log_dir = config.values['log_dir'].value
+    max_parallel = config.values['max_parallel'].value
+    interval_ms = config.values['interval_ms'].value
+    boundaries_dir = os.path.join(data_dir, 'boundaries')
+    tiles_dir = os.path.join(data_dir, 'tiles')
+    common.acquire_lock(data_dir)
+    common.start_log(log_dir, config, 'fetch_tiles', sys.argv[1:], start)
+    _config_opt = f' --config {shlex.quote(config.path)}' if args.config is not None else ''
+    _rerun = f'venv/bin/python3 scripts/fetch_tiles.py{_config_opt}'
+    if args.mesh is not None:
+        shown = args.mesh if re.fullmatch(r'[0-9]{4}', args.mesh) else os.path.abspath(args.mesh)
+        _rerun += f' --mesh {shlex.quote(shown)}'
+    _tally = {kind: {'取得': 0, '変更なし': 0, '未整備': 0, '削除': 0} for kind in _KIND_ORDER}
+    _stage = '入力の読み込み'
+
+    completed = False
+    code = common.EXIT_OK
+    outcome: str | None = None
+    targets: set[str] = set()
+    removing = False
+    removed = False
+    sea_lines: list[tuple[str, int, int]] = []
+    sea_skipped = 0
+    record_path = ''
+    kept: set[str] = set()
+    try:
+        japan = common.read_mesh_list_file(_JAPAN_MESH_LIST_PATH, None)
+        nt_meshes = common.read_mesh_list_file(os.path.join(boundaries_dir, _NT_MESHES_NAME), _cmp1_action())
+        nt_tiles = read_excluded_tiles(os.path.join(boundaries_dir, _NT_TILES_NAME))
+        check_c1_version_record(boundaries_dir)
+        record_path = common.fetch_record_path(data_dir)
+        record = read_fetch_record(record_path)
+        targets = select_fetch_meshes(mesh_arg, japan, nt_meshes)
+        codes = ''.join(f' {code}' for code in sorted(targets))
+        common.log_info(f'対象のメッシュ {len(targets)} 件' + (f':{codes}' if targets else ''))
+        if not targets:
+            _stage = '古いキャッシュの削除'
+            delete_cached_tiles(list_stale_tiles(japan, nt_meshes, nt_tiles), tiles_dir)
+            outcome = 'empty'
+            completed = True
+        else:
+            _stage = '取得の準備'
+            dem10b, positions = list_fetch_tiles(targets, nt_tiles)
+            removing = True
+            kept = remove_from_record(record_path, record, targets, mesh_arg is not None)
+            removed = True
+            _stage = '古いキャッシュの削除'
+            delete_cached_tiles(list_stale_tiles(japan, nt_meshes, nt_tiles), tiles_dir)
+            user_agent = build_user_agent(config.values['user_agent_email'].value)
+            common.log_info(f'User-Agent: {user_agent}')
+            _stage = 'DEM10b の取得'
+            _, notfound = download_tiles(dem10b, tiles_dir, max_parallel, interval_ms, user_agent)
+            _stage = 'DEM10b の検査'
+            check_dem10b_meshes(targets, dem10b, notfound, tiles_dir)
+            sea, sea_lines = find_sea_positions(positions, dem10b, notfound, targets, nt_tiles)
+            _stage = 'DEM5 の取得'
+            _, sea_skipped = download_dem5(positions, sea, tiles_dir, max_parallel, interval_ms, user_agent)
+            outcome = 'fetched'
+            completed = True
+    finally:
+        common.log_info(_summary(completed, outcome, targets, removing, removed, sea_lines, sea_skipped))
+    if outcome == 'fetched':
+        write_fetch_record(record_path, kept | targets)
+    sys.exit(code)
 
 
 if __name__ == '__main__':
