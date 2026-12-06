@@ -1752,6 +1752,13 @@ def l3(code, how=""):
 L3_TERM = l3(143, "（SIGTERM を受けて止まった）")
 
 
+def assert_kind_forms(case, lines):
+    """TL4〜TL6 の種別ごとの 4 行が、種別の順と形に合うこと（値は問わない）。"""
+    case.assertEqual(len(lines), len(KIND_ORDER))
+    for kind, line in zip(KIND_ORDER, lines, strict=True):
+        case.assertRegex(line, rf"^{kind}: 取得 \d+、変更なし \d+、未整備 \d+、削除 \d+$")
+
+
 def kind_lines(values=None):
     """TL4〜TL6 の種別ごとの 4 行。values は種別 → (取得, 変更なし, 未整備, 削除)。書かない種別は 0。"""
     values = values or {}
@@ -1964,6 +1971,7 @@ class MainTest(FetchCase):
                 sorted(dem5_path("DEM5a", p) for p in b16),
             )
             self.assertEqual(len(b16), 15)
+            self.assertEqual(len(reqs), 18)
         with self.subTest("b"):
             root = self.make_tree("b")
             self.write(self.record(root), b"5339\n9999\n")
@@ -2173,7 +2181,11 @@ class MainTest(FetchCase):
         stderr = r.stderr.decode().split("\n")
         self.assertIn("ERROR: 予期しない例外で止まった: RuntimeError: boom", stderr)
         self.assertIn("Traceback (most recent call last):", stderr)
-        self.assertIn(tl6("DEM10b の取得")[0], self.logs(root))
+        lines = self.logs(root)
+        head = lines.index(tl6("DEM10b の取得")[0])
+        assert_kind_forms(self, lines[head + 1 : head + 5])
+        self.assertEqual(lines[head + 5], TL6_KEPT)
+        self.assertRegex(lines[-1], l3(1))
         self.assertEqual(read_bytes(self.record(root)), b"")
 
     def test_ut_fetch_tiles_043(self):  # trace: UT-fetch_tiles-043
@@ -2229,6 +2241,7 @@ class MainTest(FetchCase):
         lines = self.logs(root)
         self.assertRegex(lines[-1], L3_TERM)
         self.assertEqual(lines[-7], tl6("DEM10b の取得")[0])
+        assert_kind_forms(self, lines[-6:-2])
         self.assertEqual(lines[-2], TL6_KEPT)
         reqs = server.requests()
         self.assertLessEqual(len(reqs), 1)
@@ -2294,6 +2307,7 @@ class MainTest(FetchCase):
         self.assertEqual(lines[index + 1], tf3_lines[1])
         self.assertRegex(lines[-1], L3_TERM)
         self.assertEqual(lines[-7], tl6("DEM5 の取得")[0])
+        assert_kind_forms(self, lines[-6:-2])
         self.assertEqual(lines[-2], TL6_KEPT)
         served = server.requests()
         for kind, line in (("DEM5a", lines[-5]), ("DEM5b", lines[-4])):
