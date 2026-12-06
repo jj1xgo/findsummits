@@ -124,6 +124,37 @@ def fc2_action(path):
     )
 
 
+def tf1(path, reason, rerun=RERUN_BASE):
+    return err(
+        f"取得完了の記録を書けない: {path}: {reason}",
+        f"ディスクの空きと {os.path.dirname(path)} の権限を確かめてから {rerun} を起動し直す"
+        "（記録はこの書き換えの前の内容のまま）",
+    )
+
+
+def tf_cache_action(path, rerun=RERUN_BASE):
+    """TF2・TF3 の 2 行目。"""
+    return f"ディスクの空きと {os.path.dirname(path)} の権限を確かめてから {rerun} を起動し直す"
+
+
+def tf3(path, reason, rerun=RERUN_BASE):
+    return err(f"標高タイルのキャッシュを消せない: {path}: {reason}", tf_cache_action(path, rerun))
+
+
+def raiser(code):
+    """errno の OSError を上げる関数（差し替え用）。"""
+
+    def fail(*args, **kwargs):
+        raise OSError(code, os.strerror(code))
+
+    return fail
+
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def fc2(path, detail):
     return err(f"取得完了の記録が読めないか、書式が違う: {path}: {detail}", fc2_action(path))
 
@@ -608,6 +639,148 @@ class TileSetTest(FetchCase):
                 ft.find_sea_positions(positions, dem10b, set(dem10b), {"5439"}, nt),
                 (expected, [("5439", 99, 32)]),
             )
+
+
+class RecordCacheTest(FetchCase):
+    def test_ut_fetch_tiles_014(self):  # trace: UT-fetch_tiles-014
+        tiles = os.path.join(self.tmp, "data", "tiles")
+        path = os.path.join(tiles, "fetch_complete.txt")
+        tmp = path + ".tmp"
+        os.makedirs(tiles)
+        record = {"5339", "5340"}
+        with self.subTest("a"):
+            value = ft.remove_from_record(path, record, {"5339"}, True)
+            self.assertEqual((value, read_bytes(path)), ({"5340"}, b"5340\n"))
+            self.assertFalse(os.path.lexists(tmp))
+        with self.subTest("b"):
+            value = ft.remove_from_record(path, record, {"5339"}, False)
+            self.assertEqual((value, read_bytes(path)), (set(), b""))
+            self.assertFalse(os.path.lexists(tmp))
+        with self.subTest("c"):
+            os.remove(path)
+            value = ft.remove_from_record(path, set(), {"5339"}, True)
+            self.assertEqual((value, read_bytes(path)), (set(), b""))
+            self.assertFalse(os.path.lexists(tmp))
+        with self.subTest("d"):
+            self.write(path, b"5339\n5340\n")
+            with mock.patch.object(ft.os, "replace", raiser(13)):
+                code, out, stderr = self.call_stopping(ft.remove_from_record, path, record, {"5339"}, True)
+            self.assertEqual((code, stderr), (1, tf1(path, "Permission denied")))
+            self.assertEqual(read_bytes(path), b"5339\n5340\n")
+            self.assertFalse(os.path.lexists(tmp))
+
+    def test_ut_fetch_tiles_015(self):  # trace: UT-fetch_tiles-015
+        tiles = os.path.join(self.tmp, "data", "tiles")
+        path = os.path.join(tiles, "fetch_complete.txt")
+        tmp = path + ".tmp"
+        with self.subTest("a"):
+            ft.write_fetch_record(path, {"5340", "5339"})
+            self.assertTrue(os.path.isdir(tiles))
+            self.assertEqual(read_bytes(path), b"5339\n5340\n")
+            self.assertFalse(os.path.lexists(tmp))
+        with self.subTest("b"):
+            ft.write_fetch_record(path, set())
+            self.assertEqual(read_bytes(path), b"")
+            self.assertFalse(os.path.lexists(tmp))
+        with self.subTest("c"):
+            os.mkdir(tmp)
+            code, out, stderr = self.call_stopping(ft.write_fetch_record, path, {"5339"})
+            self.assertEqual((code, stderr), (1, tf1(tmp, "Is a directory")))
+            os.rmdir(tmp)
+        with self.subTest("d"):
+            self.write(path, b"5339\n")
+            with mock.patch.object(ft.os, "replace", raiser(13)):
+                code, out, stderr = self.call_stopping(ft.write_fetch_record, path, {"5340"})
+            self.assertEqual((code, stderr), (1, tf1(path, "Permission denied")))
+            self.assertEqual(read_bytes(path), b"5339\n")
+            self.assertFalse(os.path.lexists(tmp))
+        with self.subTest("e"):
+            self.write(path, b"5339\n")
+            with mock.patch.object(ft.os, "fsync", raiser(5)):
+                code, out, stderr = self.call_stopping(ft.write_fetch_record, path, {"5340"})
+            self.assertEqual((code, stderr), (1, tf1(tmp, "Input/output error")))
+            self.assertEqual(read_bytes(path), b"5339\n")
+            self.assertFalse(os.path.lexists(tmp))
+
+    def test_ut_fetch_tiles_016(self):  # trace: UT-fetch_tiles-016
+        tiles = os.path.join(self.tmp, "tiles")
+        dem10b = os.path.join(tiles, "dem_png", "14", "100", "200.png")
+        dem5a = os.path.join(tiles, "dem5a_png", "15", "200", "400.png")
+        self.write(dem10b, b"PNG")
+        self.write(dem5a, b"PNG")
+        with self.subTest("a"):
+            value = ft.delete_cached_tiles({"DEM10b": {(100, 200), (101, 200)}, "DEM5a": {(200, 400)}}, tiles)
+            self.assertEqual(value, {"DEM10b": 1, "DEM5a": 1, "DEM5b": 0, "DEM5c": 0})
+            self.assertFalse(os.path.lexists(dem10b))
+            self.assertFalse(os.path.lexists(dem5a))
+            self.assertEqual(ft._tally["DEM10b"]["削除"], 1)
+            self.assertEqual(ft._tally["DEM5a"]["削除"], 1)
+        with self.subTest("b"):
+            self.reset_state()
+            dem5b = os.path.join(tiles, "dem5b_png", "15", "200", "400.png")
+            os.makedirs(dem5b)
+            code, out, stderr = self.call_stopping(ft.delete_cached_tiles, {"DEM5b": {(200, 400)}}, tiles)
+            self.assertEqual((code, stderr), (1, tf3(dem5b, "Is a directory")))
+
+    def test_ut_fetch_tiles_017(self):  # trace: UT-fetch_tiles-017
+        path = os.path.join(self.tmp, "t", "dem_png", "14", "1", "2.png")
+        tmp = path + ".tmp"
+
+        def check_saved():
+            self.assertEqual(read_bytes(path), b"abc")
+            self.assertEqual(os.stat(path).st_mtime, 1445412480)
+            self.assertFalse(os.path.lexists(tmp))
+
+        with self.subTest("a"):
+            ft.save_tile(b"abc", 1445412480.0, path)
+            check_saved()
+        with self.subTest("b"):
+            self.write(path, b"old")
+            ft.save_tile(b"abc", 1445412480.0, path)
+            check_saved()
+        for label, name, code in (("c", "fsync", 5), ("d", "replace", 13), ("e", "utime", 1)):
+            with self.subTest(label):
+                self.write(path, b"old")
+                with mock.patch.object(ft.os, name, raiser(code)), self.assertRaises(OSError):
+                    ft.save_tile(b"abc", 1445412480.0, path)
+                self.assertEqual(read_bytes(path), b"old")
+                self.assertFalse(os.path.lexists(tmp))
+
+    def test_ut_fetch_tiles_018(self):  # trace: UT-fetch_tiles-018
+        with self.subTest("a"):
+            with mock.patch.object(ft, "_software_version", lambda: ("v1.2.3", None)):
+                value, out, stderr = self.call_capturing(ft.build_user_agent, "a@b")
+            self.assertEqual((value, stderr), ("findsummits/v1.2.3 (mailto:a@b)", ""))
+        with self.subTest("b"):
+            with mock.patch.object(ft, "_software_version", lambda: ("unknown", "git が無い")):
+                value, out, stderr = self.call_capturing(ft.build_user_agent, "a@b")
+            tw3 = warn(
+                "User-Agent に入れる版を git から取れない: git が無い",
+                "版を unknown にして取得を続ける。"
+                "ソースツリーが git の作業ツリーで、git のコマンドを使えるかを確かめる",
+            )
+            self.assertEqual((value, stderr), ("findsummits/unknown (mailto:a@b)", tw3))
+
+        def completed(rc, stdout):
+            return subprocess.CompletedProcess(args=[], returncode=rc, stdout=stdout, stderr="")
+
+        def not_found(*args, **kwargs):
+            raise FileNotFoundError(2, "No such file or directory", "git")
+
+        cases = [
+            ("i", not_found, ("unknown", "git が無い")),
+            ("ii", lambda *a, **k: completed(128, ""), ("unknown", "git describe の終了コード 128")),
+            ("iii", lambda *a, **k: completed(0, "v1 2\n"), ("unknown", "git describe の出力が版の形でない")),
+            ("iv", lambda *a, **k: completed(0, "v1.2.3-4-gabcdef0-dirty\n"), ("v1.2.3-4-gabcdef0-dirty", None)),
+        ]
+        for label, fake, expected in cases:
+            with self.subTest(f"c-{label}"):
+                spy = mock.Mock(side_effect=fake)
+                with mock.patch.object(ft.subprocess, "run", spy):
+                    self.assertEqual(ft._software_version(), expected)
+                self.assertEqual(
+                    spy.call_args.args[0], ["git", "-C", str(ROOT), "describe", "--tags", "--dirty", "--always"]
+                )
 
 
 if __name__ == "__main__":

@@ -9,10 +9,11 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, NoReturn
 
@@ -406,6 +407,121 @@ def _cache_path(tiles_dir: str, kind: str, tile: tuple[int, int]) -> str:
     service, z = _KINDS[kind]
     x, y = tile
     return os.path.join(tiles_dir, service, str(z), str(x), f'{y}.png')
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _tf1(path: str, e: OSError) -> NoReturn:
+    _stop_error(
+        f'取得完了の記録を書けない: {path}: {_reason(e)}',
+        f'ディスクの空きと {os.path.dirname(path)} の権限を確かめてから {_rerun} を起動し直す'
+        '（記録はこの書き換えの前の内容のまま）',
+    )
+
+
+def remove_from_record(path: str, record: set[str], meshes: set[str], mesh_given: bool) -> set[str]:
+    """取得完了の記録から今回の対象のメッシュを外して書き直す（LLD 4.1.3 の remove_from_record）。"""
+    kept = record - meshes if mesh_given else set()
+    write_fetch_record(path, kept)
+    return kept
+
+
+def write_fetch_record(path: str, codes: set[str]) -> None:
+    """取得完了の記録を一時ファイルに書いてから置き換える（LLD 4.1.3 の write_fetch_record、LLD 2.3）。"""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except OSError as e:
+        _tf1(os.path.dirname(path), e)
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(''.join(f'{c}\n' for c in sorted(codes)))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        _remove_quietly(tmp)
+        _tf1(tmp, e)
+    try:
+        os.replace(tmp, path)
+    except OSError as e:
+        _remove_quietly(tmp)
+        _tf1(path, e)
+
+
+def delete_cached_tiles(tiles_by_kind: Mapping[str, Iterable[tuple[int, int]]], tiles_dir: str) -> dict[str, int]:
+    """キャッシュのタイルを消し、消した数を返して _tally にも足す（LLD 4.1.3 の delete_cached_tiles）。"""
+    deleted = dict.fromkeys(_KIND_ORDER, 0)
+    for kind in _KIND_ORDER:
+        if kind not in tiles_by_kind:
+            continue
+        for tile in sorted(tiles_by_kind[kind]):
+            path = _cache_path(tiles_dir, kind, tile)
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                _stop_error(
+                    f'標高タイルのキャッシュを消せない: {path}: {_reason(e)}',
+                    f'ディスクの空きと {os.path.dirname(path)} の権限を確かめてから {_rerun} を起動し直す',
+                )
+            deleted[kind] += 1
+            _tally[kind]['削除'] += 1
+    return deleted
+
+
+def save_tile(body: bytes, last_modified: float, path: str) -> None:
+    """タイルを一時ファイルに書き、mtime を付けてから置き換える（LLD 4.1.3 の save_tile）。失敗は OSError のまま。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        os.utime(tmp, (last_modified, last_modified))
+        os.replace(tmp, path)
+    except OSError:
+        _remove_quietly(tmp)
+        raise
+
+
+def _software_version() -> tuple[str, str | None]:
+    """User-Agent に入れる版を git から取る（LLD 4.1.3 の build_user_agent の後の _software_version）。"""
+    try:
+        done = subprocess.run(
+            ['git', '-C', _SOURCE_ROOT, 'describe', '--tags', '--dirty', '--always'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except FileNotFoundError:
+        return 'unknown', 'git が無い'
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 'unknown', 'git describe を起動できない: ' + str(e).split('\n', 1)[0]
+    if done.returncode != 0:
+        return 'unknown', f'git describe の終了コード {done.returncode}'
+    s = done.stdout.strip()
+    if not re.fullmatch(r'[0-9A-Za-z._+-]+', s):
+        return 'unknown', 'git describe の出力が版の形でない'
+    return s, None
+
+
+def build_user_agent(user_agent_email: str) -> str:
+    """User-Agent の文字列（LLD 4.1.3 の build_user_agent）。版を取れなければ TW3 を出して unknown にする。"""
+    version, problem = _software_version()
+    if problem is not None:
+        common.log_warning(
+            f'User-Agent に入れる版を git から取れない: {problem}',
+            '版を unknown にして取得を続ける。ソースツリーが git の作業ツリーで、git のコマンドを使えるかを確かめる',
+        )
+    return f'{_TOOL_NAME}/{version} (mailto:{user_agent_email})'
 
 
 def main() -> None:
