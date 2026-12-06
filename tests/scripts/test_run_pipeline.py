@@ -985,8 +985,19 @@ class RunPipelineTest(PipelineCase):
             tmp = self.make_tree(previous=True)
             before = self.previous_files(tmp)
             (tmp / "logs").write_text("x")
+            # {reason}: 同じ通常ファイルに独立に動かした mkdir の標準エラー出力から、LLD 規約 6 の取り方で求める
+            probe = subprocess.run(
+                ["mkdir", "-p", "--", f"{tmp}/logs"],
+                env={**os.environ, "LC_ALL": "C"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(probe.returncode, 0)
+            self.assertNotEqual(probe.stderr, "")
+            reason = probe.stderr.rstrip("\n").split("\n")[-1].rpartition(": ")[2]
             r = self.launch(tmp)
-            first, second = g3(f"{tmp}/logs", "File exists", f"{tmp}/src/params/config.ini")
+            first, second = g3(f"{tmp}/logs", reason, f"{tmp}/src/params/config.ini")
             self.assertEqual(r.returncode, 1)
             self.assertEqual(r.stdout, b"")
             self.assertEqual(r.stderr, first + second)
