@@ -8,6 +8,7 @@ import functools
 import http.client
 import math
 import os
+import queue
 import re
 import select
 import shlex
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, NoReturn
 
@@ -536,6 +537,13 @@ class _Gate:
                 self.cond.wait(deadline - time.monotonic())
             return not self.stopping
 
+    def next_item[T](self, it: Iterator[T]) -> T | None:
+        """止まっていなければ次の単位を返す。止まりの確かめと取り出しを stop と同じロックの中で行う。"""
+        with self.cond:
+            if self.stopping:
+                return None
+            return next(it, None)
+
     def stop(self) -> None:
         with self.cond:
             self.stopping = True
@@ -684,6 +692,189 @@ def _last_text(resp: http.client.HTTPResponse, has_ims: bool) -> str:
         if _parse_http_date(raw) is None:
             text += f'（Last-Modified: {raw if raw is not None else "なし"}）'
     return text
+
+
+def _run_pool[T](
+    items: Sequence[T],
+    work: Callable[[T, _Gate], tuple[object | None, _Stop | None, bool]],
+    max_parallel: int,
+    interval_ms: int,
+    what: str,
+    on_done: Callable[[T, object], None],
+) -> _Stop | None:
+    """ワーカーのスレッドで items を work に掛け、結果をメインのスレッドで受け取る（LLD 4.1.3 の _run_pool）。"""
+    global _gate
+    if not items:
+        return None
+    if _gate is None:
+        _gate = _Gate(interval_ms)
+    gate = _gate
+    gate.restart()
+    results: queue.Queue[tuple] = queue.Queue(maxsize=2 * max_parallel)
+    it = iter(items)
+    threads: list[threading.Thread] = []
+    total = len(items)
+    done = 0
+    last_pct = 0
+    first_stop: _Stop | None = None
+    crash: BaseException | None = None
+
+    def worker() -> None:
+        try:
+            try:
+                while True:
+                    item = gate.next_item(it)
+                    if item is None:
+                        break
+                    res, stop, finished = work(item, gate)
+                    if stop is not None:
+                        gate.stop()  # 積む前にゲートを止める（put が待たされるあいだに新しい要求を出させない）
+                        if res is not None:
+                            results.put(('done', item, res, False))
+                        results.put(('stop', stop))
+                        break
+                    if res is not None:
+                        results.put(('done', item, res, finished))
+                    if not finished:
+                        break
+            finally:
+                _close_connection()
+        except Exception as e:
+            gate.stop()
+            results.put(('crash', e))
+
+    def receive(ev: tuple) -> None:
+        nonlocal done, last_pct, first_stop, crash
+        if ev[0] == 'done':
+            _, item, res, finished = ev
+            on_done(item, res)
+            if finished:
+                done += 1
+                pct = done * 100 // total
+                if pct > last_pct:
+                    common.log_info(f'途中経過: {what} {done}/{total}（{pct}%）')
+                    last_pct = pct
+        elif ev[0] == 'stop':
+            if first_stop is None:
+                first_stop = ev[1]
+        elif crash is None:
+            crash = ev[1]
+
+    def dead() -> bool:
+        return all(t.ident is None or not t.is_alive() for t in threads)
+
+    def collect() -> None:
+        while True:
+            was_dead = dead()
+            while True:
+                try:
+                    ev = results.get_nowait()
+                except queue.Empty:
+                    break
+                ok = False
+                try:
+                    receive(ev)
+                    ok = True
+                finally:
+                    if not ok:
+                        collect()  # 受け取りが例外で抜けたときだけ、残りの取り出しと終わりの待ちを続け直す
+            if was_dead:
+                return
+            alive = [t for t in threads if t.ident is not None and t.is_alive()]
+            if alive:
+                alive[0].join(_PROGRESS_POLL_S)
+
+    def finish() -> None:
+        gate.stop()
+        collect()
+
+    try:
+        try:
+            for _ in range(min(max_parallel, total)):
+                t = threading.Thread(target=worker, daemon=True)
+                threads.append(t)
+                t.start()
+            while True:
+                was_dead = dead()
+                try:
+                    ev = results.get(timeout=_PROGRESS_POLL_S)
+                except queue.Empty:
+                    if was_dead:
+                        break
+                    continue
+                receive(ev)
+        finally:
+            finish()
+    finally:
+        finish()
+    if crash is not None:
+        raise crash  # ワーカーの例外をメインのスレッドで上げ直す（G7 と Traceback）
+    return first_stop
+
+
+_RESULT_NAMES = {'fetched': '取得', 'unchanged': '変更なし', 'missing': '未整備'}
+
+_WHY_TEXTS = {
+    'retry_exceeded': '再試行の上限を超えた',
+    'immediate': '再試行しない応答',
+    'unexpected': '想定外の応答',
+}
+
+
+def _report_stop(stop: _Stop) -> NoReturn:
+    """止まる要因を TG1・TG2・TF2 で出して止まる（LLD 4.1.3 の download_tiles の後の _report_stop）。"""
+    service, z = _KINDS[stop.kind]
+    x, y = stop.tile
+    tile = f'{stop.kind} {z}/{x}/{y}'
+    if stop.why == 'no_last_modified':
+        _stop_error(
+            f'HTTP 200 の応答に Last-Modified が無いか読めない: {tile}（{stop.url}）: {stop.last}',
+            f'提供元の更新日を得られないので取得を止めた。時間をおいて {_rerun} を起動し直し、'
+            '続くなら提供元の応答の変化を確かめる（開発者に知らせる）',
+        )
+    if stop.why == 'file':
+        path = stop.path or ''
+        _stop_error(
+            f'標高タイルのキャッシュを読み書きできない: {path}: {stop.reason}',
+            f'ディスクの空きと {os.path.dirname(path)} の権限を確かめてから {_rerun} を起動し直す',
+        )
+    if stop.why == 'retry_after':
+        why = f'Retry-After が 1 回の待ちの上限の {int(_WAIT_CAP_S)} 秒を超えた'
+    else:
+        why = _WHY_TEXTS[stop.why]
+    _stop_error(
+        f'標高タイルの取得を止めた（{why}）: {tile}（{stop.url}）: 最後の応答 {stop.last}、再試行 {stop.retries} 回',
+        f'時間をおいて {_rerun} を起動し直す（取得済みのタイルは残っていて、'
+        '起動し直すと If-Modified-Since で更新のあったタイルだけを取り直す）',
+    )
+
+
+def download_tiles(
+    tiles: set[tuple[int, int]], tiles_dir: str, max_parallel: int, interval_ms: int, user_agent: str
+) -> tuple[dict[str, int], set[tuple[int, int]]]:
+    """DEM10b のタイルを取得する（LLD 4.1.3 の download_tiles）。404 のキャッシュはここでは消さない。"""
+    counts = {'取得': 0, '変更なし': 0, '未整備': 0}
+    notfound: set[tuple[int, int]] = set()
+
+    def work(tile: tuple[int, int], gate: _Gate) -> tuple[object | None, _Stop | None, bool]:
+        r = fetch_one_tile('DEM10b', tile, _cache_path(tiles_dir, 'DEM10b', tile), user_agent, gate)
+        if isinstance(r, str):
+            return r, None, True
+        if r is None:
+            return None, None, False
+        return None, r, False
+
+    def on_done(tile: tuple[int, int], res: object) -> None:
+        name = _RESULT_NAMES[str(res)]
+        counts[name] += 1
+        _tally['DEM10b'][name] += 1
+        if res == 'missing':
+            notfound.add(tile)
+
+    stop = _run_pool(sorted(tiles), work, max_parallel, interval_ms, 'DEM10b のタイル', on_done)
+    if stop is not None:
+        _report_stop(stop)
+    return counts, notfound
 
 
 def _software_version() -> tuple[str, str | None]:

@@ -4,9 +4,11 @@
 fetch_tiles や common の定数・出力から写していない。
 """
 
+import contextlib
 import email.utils
 import importlib
 import io
+import json
 import math
 import os
 import signal
@@ -91,7 +93,12 @@ class MockServer:
             def log_message(self, *args):
                 pass
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                # クライアントが本文を読まずに閉じたときの ConnectionResetError など。製品の出力でないので出さない
+                pass
+
+        self.httpd = Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
@@ -299,6 +306,36 @@ def raiser(code):
     return fail
 
 
+def tf2(path, reason, rerun=RERUN_BASE):
+    return err(f"標高タイルのキャッシュを読み書きできない: {path}: {reason}", tf_cache_action(path, rerun))
+
+
+TG_RERUN_ACTION = (
+    "時間をおいて {rerun} を起動し直す（取得済みのタイルは残っていて、起動し直すと If-Modified-Since で"
+    "更新のあったタイルだけを取り直す）"
+)
+
+
+def tg1(why, tile, url, last, retries, rerun=RERUN_BASE):
+    return err(
+        f"標高タイルの取得を止めた（{why}）: {tile}（{url}）: 最後の応答 {last}、再試行 {retries} 回",
+        TG_RERUN_ACTION.format(rerun=rerun),
+    )
+
+
+def tg2(tile, url, last, rerun=RERUN_BASE):
+    return err(
+        f"HTTP 200 の応答に Last-Modified が無いか読めない: {tile}（{url}）: {last}",
+        f"提供元の更新日を得られないので取得を止めた。時間をおいて {rerun} を起動し直し、"
+        "続くなら提供元の応答の変化を確かめる（開発者に知らせる）",
+    )
+
+
+def tile_path(x, y, service="dem_png", z=14):
+    """模擬サーバーが受ける要求のパス。"""
+    return f"/xyz/{service}/{z}/{x}/{y}.png"
+
+
 def read_bytes(path):
     with open(path, "rb") as f:
         return f.read()
@@ -464,6 +501,26 @@ class FetchCase(unittest.TestCase):
             f"print(repr({call}))\n"
         )
         return self.run_child_code(code)
+
+    def run_json_child(self, body):
+        """子で _run_pool を呼ぶ試験用のプログラム（UT 1.2 の「子で関数を呼ぶ形」）を動かし、JSON の 1 行を返す。
+
+        子は「同じプロセス」の準備の _tally・_gate の初期化をしてから body を動かす。終了コードが 0 で、
+        標準出力に JSON の 1 行があることを照らす（どちらかが欠ければ不合格）。
+        """
+        code = (
+            "import contextlib, io, json, sys, threading, time\n"
+            f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+            "import fetch_tiles as ft\n"
+            "ft._tally = {k: {'取得': 0, '変更なし': 0, '未整備': 0, '削除': 0} for k in ft._KIND_ORDER}\n"
+            "ft._gate = None\n"
+            f"{body}\n"
+        )
+        r = self.run_child_code(code)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        lines = r.stdout.decode("utf-8").splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        return json.loads(lines[0])
 
 
 class ArgsCalcTest(FetchCase):
@@ -1257,6 +1314,214 @@ class FetchOneTest(FetchCase):
         self.assertTrue(all(r["done"] is not None and r["sent"] == 3 for r in reqs))
         self.assertNotEqual(reqs[0]["port"], reqs[1]["port"])
         self.assertLess(elapsed, 0.5)
+
+
+A_TILES = {(100, 200), (100, 201), (101, 200), (101, 201)}  # 小さな範囲の A の DEM10b の 4 枚
+
+
+class PoolTest(FetchCase):
+    def tiles_dir(self, label=None):
+        return os.path.join(self.fresh_dir(label) if label else self.tmp, "tiles")
+
+    def test_ut_fetch_tiles_026(self):  # trace: UT-fetch_tiles-026
+        self._patch(ft, "_FIRST_WAIT_S", 0.5)
+        self._patch(ft, "_WAIT_CAP_S", 1.0)
+        for label, status in (("a", 429), ("b", 503)):
+            with self.subTest(label):
+                self.reset_state()
+                server = self.start_server()
+                server.script(tile_path(100, 200), [{"status": status, "wait_for": tile_path(100, 201)}, {}])
+                server.script(tile_path(100, 201), [{"delay": 0.3}])
+                value = ft.download_tiles(A_TILES, self.tiles_dir(label), 2, 0, "UA/1")
+                self.assertEqual(value, ({"取得": 4, "変更なし": 0, "未整備": 0}, set()))
+                reqs = server.requests()
+                first = [r for r in reqs if r["path"] == tile_path(100, 200)]
+                t = first[0]["done"]
+                self.assertEqual([r for r in reqs if t < r["received"] < t + 0.45], [])
+                self.assertGreaterEqual(first[1]["received"], t + 0.45)
+
+    def test_ut_fetch_tiles_027(self):  # trace: UT-fetch_tiles-027
+        server = self.start_server()
+        server.script(tile_path(100, 201), [{"status": 304}])
+        server.script(tile_path(101, 200), [{"status": 404}])
+        server.script(tile_path(101, 201), [{"status": 404}])
+        tiles = self.tiles_dir()
+        self.write(ft._cache_path(tiles, "DEM10b", (100, 201)), b"old")
+        kept = ft._cache_path(tiles, "DEM10b", (101, 201))
+        self.write(kept, b"old")
+        value, out, stderr = self.call_capturing(ft.download_tiles, A_TILES, tiles, 2, 0, "UA/1")
+        self.assertEqual(value, ({"取得": 1, "変更なし": 1, "未整備": 2}, {(101, 200), (101, 201)}))
+        self.assertTrue(os.path.exists(kept))
+        self.assertEqual(
+            out,
+            "途中経過: DEM10b のタイル 1/4（25%）\n途中経過: DEM10b のタイル 2/4（50%）\n"
+            "途中経過: DEM10b のタイル 3/4（75%）\n途中経過: DEM10b のタイル 4/4（100%）\n",
+        )
+        self.assertEqual(ft._tally["DEM10b"], {"取得": 1, "変更なし": 1, "未整備": 2, "削除": 0})
+
+    def test_ut_fetch_tiles_028(self):  # trace: UT-fetch_tiles-028
+        self._patch(ft, "_TIMEOUT_S", 2.0)
+        server = self.start_server()
+        server.script(tile_path(100, 200), [{"delay": 0.5}])
+        server.script(tile_path(100, 201), [{"status": 403, "wait_for": tile_path(100, 200)}])
+        tiles = self.tiles_dir()
+        code, out, stderr = self.call_stopping(ft.download_tiles, A_TILES, tiles, 2, 0, "UA/1")
+        caught = time.monotonic()
+        url = server.url() + "/dem_png/14/100/201.png"
+        self.assertEqual((code, stderr), (1, tg1("再試行しない応答", "DEM10b 14/100/201", url, "HTTP 403", 0)))
+        reqs = server.requests()
+        self.assertGreater(caught, [r for r in reqs if r["path"] == tile_path(100, 200)][0]["done"])
+        path = ft._cache_path(tiles, "DEM10b", (100, 200))
+        self.assertEqual(read_bytes(path), b"PNG")
+        self.assertEqual(os.stat(path).st_mtime, DEFAULT_LM_TS)
+        self.assertEqual([r for r in reqs if r["path"] in (tile_path(101, 200), tile_path(101, 201))], [])
+        leftovers = [n for _, _, names in os.walk(tiles) for n in names if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_ut_fetch_tiles_029(self):  # trace: UT-fetch_tiles-029
+        eight = grid(range(100, 104), (200, 201))
+        with self.subTest("a"):
+            server = self.start_server()
+            for x, y in eight:
+                server.script(tile_path(x, y), [{"delay": 0.2}])
+            ft.download_tiles(eight, self.tiles_dir("a"), 2, 0, "UA/1")
+            reqs = server.requests()
+            self.assertEqual(len(reqs), 8)
+            peak = max(sum(1 for o in reqs if o["received"] <= r["received"] < o["done"]) for r in reqs)
+            self.assertEqual(peak, 2)
+        with self.subTest("b"):
+            self.reset_state()
+            server = self.start_server()
+            ft.download_tiles(eight, self.tiles_dir("b"), 4, 100, "UA/1")
+            times = sorted(r["received"] for r in server.requests())
+            self.assertEqual(len(times), 8)
+            for a, b in zip(times, times[1:], strict=False):
+                self.assertGreaterEqual(b - a, 0.09)
+
+    def test_ut_fetch_tiles_030(self):  # trace: UT-fetch_tiles-030
+        server = self.start_server()
+        tiles = self.tiles_dir()
+        self.write(os.path.join(tiles, "dem_png", "14", "100"), b"")
+        code, out, stderr = self.call_stopping(ft.download_tiles, {(100, 200)}, tiles, 2, 0, "UA/1")
+        path = os.path.join(tiles, "dem_png", "14", "100", "200.png")
+        self.assertEqual((code, stderr), (1, tf2(path, "Not a directory")))
+        self.assertEqual(server.requests(), [])
+
+    def test_ut_fetch_tiles_047(self):  # trace: UT-fetch_tiles-047
+        with self.subTest("a"):
+            result = self.run_json_child(
+                "barrier = threading.Barrier(3, timeout=5)\n"
+                "lock, done_items, work_items, out, result = threading.Lock(), [], [], io.StringIO(), {}\n"
+                "def work(item, gate):\n"
+                "    with lock:\n"
+                "        work_items.append(item)\n"
+                "    barrier.wait()\n"
+                "    return (item, None, True)\n"
+                "def on_done(item, res):\n"
+                "    done_items.append(item)\n"
+                "    sys.exit(1)\n"
+                "try:\n"
+                "    with contextlib.redirect_stdout(out):\n"
+                "        result['returned'] = ft._run_pool(['a', 'b', 'c'], work, 3, 0, 'x', on_done)\n"
+                "except SystemExit as e:\n"
+                "    result['exit'] = e.code\n"
+                "result.update(on_done=done_items, work=work_items, broken=barrier.broken, stdout=out.getvalue())\n"
+                "print(json.dumps(result))\n"
+            )
+            self.assertEqual(result["exit"], 1)
+            self.assertNotIn("returned", result)
+            self.assertEqual(sorted(result["on_done"]), ["a", "b", "c"])
+            self.assertIs(result["broken"], False)
+        with self.subTest("b"):
+            result = self.run_json_child(
+                "done_items, work_items, out, starts = [], [], io.StringIO(), [0]\n"
+                "def work(item, gate):\n"
+                "    work_items.append(item)\n"
+                "    return (item, None, True)\n"
+                "def on_done(item, res):\n"
+                "    done_items.append(item)\n"
+                "original = threading.Thread.start\n"
+                "def counting(self):\n"
+                "    starts[0] += 1\n"
+                "    return original(self)\n"
+                "threading.Thread.start = counting\n"
+                "before = threading.active_count()\n"
+                "with contextlib.redirect_stdout(out):\n"
+                "    returned = ft._run_pool([], work, 2, 0, 'x', on_done)\n"
+                "after = threading.active_count()\n"
+                "threading.Thread.start = original\n"
+                "print(json.dumps({'returned': returned, 'on_done': done_items, 'work': work_items,\n"
+                "                  'stdout': out.getvalue(), 'before': before, 'after': after, 'starts': starts[0]}))\n"
+            )
+            self.assertEqual(
+                (result["returned"], result["work"], result["on_done"], result["stdout"]), (None, [], [], "")
+            )
+            self.assertEqual(result["before"], result["after"])
+            self.assertEqual(result["starts"], 0)
+
+    def test_ut_fetch_tiles_048(self):  # trace: UT-fetch_tiles-048
+        short = {"_FIRST_WAIT_S": 0.05, "_WAIT_CAP_S": 0.4, "_TIMEOUT_S": 0.5}
+        cases = [
+            ("a", short, [{"status": 503}] * 6,
+             lambda url: tg1("再試行の上限を超えた", "DEM10b 14/100/200", url, "HTTP 503", 5)),
+            ("b", {}, [{"status": 429, "headers": {"Retry-After": "901"}}],
+             lambda url: tg1("Retry-After が 1 回の待ちの上限の 900 秒を超えた", "DEM10b 14/100/200", url,
+                             "HTTP 429（Retry-After: 901）", 0)),
+            ("c", short, [{"status": 301, "headers": {"Location": "/xyz/x.png"}}],
+             lambda url: tg1("想定外の応答", "DEM10b 14/100/200", url, "HTTP 301（Location: /xyz/x.png）", 0)),
+            ("d", short, [{"headers": {"Last-Modified": None}}],
+             lambda url: tg2("DEM10b 14/100/200", url, "HTTP 200（Last-Modified: なし）")),
+        ]
+        for label, consts, responses, expected in cases:
+            with self.subTest(label), mock.patch.multiple(ft, **consts) if consts else contextlib.nullcontext():
+                self.reset_state()
+                server = self.start_server()
+                server.script(TILE_PATH, responses)
+                code, out, stderr = self.call_stopping(
+                    ft.download_tiles, {(100, 200)}, self.tiles_dir(label), 1, 0, "UA/1"
+                )
+                url = server.url() + "/dem_png/14/100/200.png"
+                self.assertEqual((code, out, stderr), (1, "", expected(url)))
+
+    def test_ut_fetch_tiles_052(self):  # trace: UT-fetch_tiles-052
+        result = self.run_json_child(
+            "lock, done_items, work_items, out = threading.Lock(), [], [], io.StringIO()\n"
+            "state = {'first': True, 'timed_out': False}\n"
+            "def work(item, gate):\n"
+            "    with lock:\n"
+            "        work_items.append(item)\n"
+            "    return (item, None, True)\n"
+            "def on_done(item, res):\n"
+            "    done_items.append(item)\n"
+            "    if state['first']:\n"
+            "        state['first'] = False\n"
+            "        deadline = time.monotonic() + 5\n"
+            "        while len(work_items) < 13:\n"
+            "            if time.monotonic() >= deadline:\n"
+            "                state['timed_out'] = True\n"
+            "                break\n"
+            "            time.sleep(0.01)\n"
+            "    sys.exit(1)\n"
+            "before = threading.active_count()\n"
+            "exc = None\n"
+            "try:\n"
+            "    with contextlib.redirect_stdout(out):\n"
+            "        ft._run_pool(list(range(2000)), work, 4, 0, 'x', on_done)\n"
+            "except BaseException as e:\n"
+            "    exc = e\n"
+            "after = threading.active_count()\n"
+            "print(json.dumps({'exc': type(exc).__name__ if exc is not None else None,\n"
+            "                  'code': getattr(exc, 'code', None), 'on_done': done_items, 'work': work_items,\n"
+            "                  'stdout': out.getvalue(), 'before': before, 'after': after,\n"
+            "                  'timed_out': state['timed_out']}))\n"
+        )
+        self.assertEqual((result["exc"], result["code"]), ("SystemExit", 1))
+        self.assertEqual(len(result["on_done"]), len(set(result["on_done"])))
+        self.assertEqual(set(result["on_done"]), set(result["work"]))
+        self.assertEqual(len(result["work"]), 13)
+        self.assertIs(result["timed_out"], False)
+        self.assertEqual(result["stdout"], "")
+        self.assertEqual(result["before"], result["after"])
 
 
 if __name__ == "__main__":
