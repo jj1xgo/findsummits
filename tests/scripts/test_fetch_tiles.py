@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -106,6 +107,7 @@ class MockServer:
                     # 既定の包み方は accept() の中で手順を済ませるので、タイムアウトを付けてからここで行う
                     self.request.settimeout(5)
                     self.request.do_handshake()
+                    self.request.settimeout(idle_timeout)
                 super().setup()
                 with server._cond:
                     server.connections += 1
@@ -1323,16 +1325,23 @@ class FetchOneTest(FetchCase):
         with self.subTest("f"):
             gate, called = ft._Gate(100), []
             try:
-                first, second, nexts = {}, {}, []
+                first, second, nexts, owned = {}, {}, [], []
+
+                def ready_with(value):
+                    def ready():
+                        owned.append(gate.cond._is_owned())
+                        return value
+
+                    return ready
 
                 def run_f():
                     with gate.cond:
                         nexts.append(gate.next_start)
-                    first["value"] = gate.send(lambda: called.append("first"), lambda: False)
+                    first["value"] = gate.send(lambda: called.append("first"), ready_with(False))
                     with gate.cond:
                         nexts.append(gate.next_start)
                     first["called"] = list(called)
-                    second["value"] = gate.send(lambda: called.append("second"), lambda: True)
+                    second["value"] = gate.send(lambda: called.append("second"), ready_with(True))
 
                 t, _ = run_thread(run_f)
                 t.join(5)
@@ -1342,6 +1351,7 @@ class FetchOneTest(FetchCase):
                 self.assertEqual(nexts, [0.0, 0.0])
                 self.assertIs(second["value"], True)
                 self.assertEqual(called, ["second"])
+                self.assertEqual(owned, [True, True])
             finally:
                 self.gate_cleanup(gate, [])
 
@@ -1415,6 +1425,7 @@ class FetchOneTest(FetchCase):
     def test_ut_fetch_tiles_054(self):  # trace: UT-fetch_tiles-054
         self._patch(ft, "_FIRST_WAIT_S", 2.0)
         self._patch(ft, "_WAIT_CAP_S", 2.0)
+        self._patch(ft, "_TIMEOUT_S", 0.5)
         tiles = os.path.join(self.tmp, "tiles")
         with self.subTest("a"):
             server = self.start_server()
@@ -1529,24 +1540,54 @@ class FetchOneTest(FetchCase):
                 """send の 2 回目だけ、0.3 秒眠ってから元の send を呼ぶ（張った直後の接続にチケットが届くのを待つ）。"""
 
                 calls = 0
+                seen = None
 
                 def send(self, do_send, ready=None):
                     self.calls += 1
                     if self.calls == 2:
                         time.sleep(0.3)
+                        sock = ft._local.conn.sock
+                        self.seen = (sock.version(), bool(select.select([sock], [], [], 0)[0]))
                     return super().send(do_send, ready)
 
-            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-d"), gate=SlowSecondSend(0))
+            slow = SlowSecondSend(0)
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-d"), gate=slow)
+            self.assertEqual(slow.seen, ("TLSv1.3", True))  # チケットが届いていること
             self.assertEqual(value, "fetched")
             self.assertEqual(len(server.requests()), 1)
             self.assertEqual(server.connections, 1)
             self.assertLess(elapsed, 0.6)
+            ft._close_connection()
+        with self.subTest("e"):
+            self._patch(ft, "_FIRST_WAIT_S", 0.5)
+            self._patch(ft, "_WAIT_CAP_S", 0.5)
+            server = self.start_server()
+
+            class CutBeforeSecondSend(ft._Gate):
+                """send の 2 回目（張り直した後の最初の send）の前に、サーバーの側から接続を切る。"""
+
+                calls = 0
+
+                def send(self, do_send, ready=None):
+                    self.calls += 1
+                    if self.calls == 2:
+                        time.sleep(0.1)
+                        server.close_connections()
+                        time.sleep(0.1)
+                    return super().send(do_send, ready)
+
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-e"), gate=CutBeforeSecondSend(0))
+            self.assertEqual(value, "fetched")
+            self.assertEqual(len(server.requests()), 1)
+            self.assertEqual(server.connections, 2)
+            self.assertGreaterEqual(elapsed, 0.48)
             ft._close_connection()
 
     def test_ut_fetch_tiles_055(self):  # trace: UT-fetch_tiles-055
         cert, key = self.make_cert()
         self._patch(ft, "_FIRST_WAIT_S", 1.0)
         self._patch(ft, "_WAIT_CAP_S", 1.0)
+        self._patch(ft, "_TIMEOUT_S", 0.5)
         server = self.start_server(tls=(cert, key))
         with self.subTest("a"):
             value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-a"))

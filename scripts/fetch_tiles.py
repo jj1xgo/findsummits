@@ -1,6 +1,7 @@
 """CMP2 タイル取得（LLD 4.1）。国土地理院のタイルサーバーから標高タイル（DEM10b と DEM5a〜5c）を
 取得してキャッシュに置き、取得を終えたメッシュを取得完了の記録に残す。"""
 # trace: LLD-fetch_tiles
+import contextlib
 import datetime
 import email.utils
 import errno
@@ -591,14 +592,32 @@ def _read_or_drop(resp: http.client.HTTPResponse) -> None:
         _close_connection()
 
 
-def _connection_ready(conn: http.client.HTTPConnection, fresh: bool) -> bool:
+def _connection_ready(conn: http.client.HTTPConnection) -> bool:
     """送ってよいか（LLD 4.1.3 の fetch_one_tile の 2 の 2 の ready）。
 
     接続が無いか、使っていない keep-alive の接続にサーバーが切断か想定外のデータを送ったときは偽。
-    この段で張った接続（fresh）は、まだ要求に使っていないので select で確かめない（TLS 1.3 では、
-    手順の後のセッションチケットが、切断でないのに読める状態になる）。
+    TLS 1.3 では、手順の後にサーバーが送るセッションチケットが、切断でないのに読める状態になる
+    （読むと捨てられる）ので、TLS は読める状態のときに 1 バイト読んで、切断（空）と見分ける。
     """
-    return conn.sock is not None and (fresh or not select.select([conn.sock], [], [], 0)[0])
+    sock = conn.sock
+    if sock is None:
+        return False
+    if not select.select([sock], [], [], 0)[0]:
+        return True
+    if not isinstance(sock, ssl.SSLSocket):
+        return False
+    timeout = sock.gettimeout()
+    try:
+        sock.settimeout(0.0)
+        sock.recv(1)
+    except (ssl.SSLWantReadError, BlockingIOError):
+        return True
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            sock.settimeout(timeout)
+    return False
 
 
 def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str, gate: _Gate) -> str | _Stop | None:
@@ -623,7 +642,6 @@ def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str,
     retries = 0
     while True:
         conn, base_path = _connection()
-        fresh = conn.sock is None  # この段で張った接続は、まだ要求に使っていないので select で確かめない
         reconnected = False
 
         resp: http.client.HTTPResponse | None = None
@@ -633,7 +651,7 @@ def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str,
         try:
             while True:
                 do_send = functools.partial(conn.request, 'GET', base_path + tail, headers=headers)
-                sent = gate.send(do_send, functools.partial(_connection_ready, conn, fresh))
+                sent = gate.send(do_send, functools.partial(_connection_ready, conn))
                 if sent is False:
                     return None
                 if sent is True:
@@ -645,7 +663,6 @@ def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str,
                     conn.close()
                 conn.connect()
                 reconnected = True
-                fresh = True
             if failure is None:
                 resp = conn.getresponse()
                 if resp.status == 200:
