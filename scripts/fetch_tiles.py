@@ -3,16 +3,18 @@
 # trace: LLD-fetch_tiles
 import datetime
 import email.utils
+import errno
 import math
 import os
 import re
 import shlex
+import stat
 import sys
 import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NoReturn
+from typing import IO, NoReturn
 
 import common
 
@@ -172,6 +174,144 @@ def mesh_tile_range(mesh: str, z: int) -> tuple[int, int, int, int]:
     x_e, y_max = common.latlon_to_tile(s, e, z)
     x_max = x_e - 1 if ((x_e / 2**z) * 360) - 180 == e else x_e
     return x_min, x_max, y_min, y_max
+
+
+def _reason(e: OSError) -> str:
+    """メッセージの {reason}（LLD 4.1.3 の前置き。OSError の strerror、無ければ str(e)）。"""
+    return e.strerror or str(e)
+
+
+def _cmp1(kind: str, path: str = '') -> str:
+    """CMP1 の出力が足りないか壊れているときの案内。
+
+    LLD 4.1.4 の {cmp1}（missing）・{cmp1_rebuild}（rebuild）・{cmp1_check}（check）・{cmp1_list}（list）。
+    """
+    pb = f'venv/bin/python3 scripts/preprocess_boundaries.py{_config_opt}'
+    redo = '（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）'
+    if kind == 'missing':
+        return f'{pb} を起動して正常に終えてから、もう一度起動する'
+    if kind == 'rebuild':
+        return f'{pb} --rebuild を起動して正常に終えてから、もう一度起動する{redo}'
+    if kind == 'check':
+        return (
+            f'{path} の読み取りの権限と、通常のファイルかを確かめて直してから、もう一度起動する'
+            f'（直せないときは {pb} --rebuild で作り直す。'
+            '作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）'
+        )
+    return (
+        '権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、もう一度起動する。'
+        '無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、'
+        f'{pb} --rebuild を起動して正常に終えてから、もう一度起動する{redo}'
+    )
+
+
+def _cmp1_action() -> str:
+    """北方領土除外メッシュリストの R1〜R3 の案内（LLD 4.1.4 の {cmp1_list}）。"""
+    return _cmp1('list')
+
+
+def _stop_error(what: str, action: str) -> NoReturn:
+    common.log_error(what, action)
+    sys.exit(common.EXIT_ERROR)
+
+
+def _open_input(path: str, mode: str, **kwargs) -> IO:
+    """ローカルの入力ファイルを開く（LLD 2.3「入力ファイルの開き方」の 3・4。2.1 の同名の関数と同じ形）。
+
+    名前付きパイプでも待たないよう O_NONBLOCK で開き、fstat で種類を見る。ディレクトリと通常のファイルでない
+    ものは、記述子を閉じてから IsADirectoryError・OSError(EINVAL) を上げる。呼ぶ側は with で閉じる。
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    owned = False  # ファイルオブジェクトに渡したら真。渡す前に止まったとき（シグナルを含む）だけ閉じる
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, '通常のファイルでない', path)
+        f = os.fdopen(fd, mode, **kwargs)
+        owned = True
+        return f
+    finally:
+        if not owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _split_lines(data: bytes) -> list[bytes]:
+    """最後の b'\\n' を 1 つ除いてから行に分ける（空のバイト列は呼ぶ側で扱う）。"""
+    if data.endswith(b'\n'):
+        data = data[:-1]
+    return data.split(b'\n')
+
+
+def read_excluded_tiles(path: str) -> set[tuple[int, int]]:
+    """北方領土除外タイルリストを読む（LLD 4.1.3 の read_excluded_tiles）。"""
+    try:
+        with _open_input(path, 'rb') as f:
+            data = f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        _stop_error(f'北方領土除外タイルリストが無い: {path}', _cmp1('missing'))
+    except OSError as e:
+        _stop_error(f'北方領土除外タイルリストを読めない: {path}: {_reason(e)}', _cmp1('check', path))
+    tiles: set[tuple[int, int]] = set()
+    if not data:
+        return tiles
+    for line_no, line in enumerate(_split_lines(data), 1):
+        m = re.fullmatch(rb'([0-9]{1,5}) ([0-9]{1,5})', line)
+        if m is None or int(m.group(1)) >= 2**15 or int(m.group(2)) >= 2**15:
+            shown = line.decode('utf-8', 'backslashreplace')
+            _stop_error(
+                f'北方領土除外タイルリストの書式が違う: {path}: {line_no} 行目が「x y」の形でない: {shown}',
+                _cmp1('rebuild'),
+            )
+        tiles.add((int(m.group(1)), int(m.group(2))))
+    return tiles
+
+
+def check_c1_version_record(boundaries_dir: str) -> None:
+    """CMP1 の版の記録があるかだけを見る。中身は読まない（LLD 4.1.3 の check_c1_version_record）。"""
+    path = os.path.join(boundaries_dir, _C1_VERSION_NAME)
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        st = None
+    except OSError as e:
+        _stop_error(
+            f'行政区域前処理の版の記録を確かめられない: {path}: {_reason(e)}',
+            f'{path} とその親のディレクトリの権限、シンボリックリンクならその先を確かめて直してから、もう一度起動する',
+        )
+    if st is None or not stat.S_ISREG(st.st_mode):
+        _stop_error(f'行政区域前処理の版の記録が無い（行政区域前処理が正常に終わっていない）: {path}', _cmp1('missing'))
+
+
+def _fc2(path: str, detail: str) -> NoReturn:
+    _stop_error(
+        f'取得完了の記録が読めないか、書式が違う: {path}: {detail}',
+        f'{path} を消してから、venv/bin/python3 scripts/fetch_tiles.py{_config_opt} を --mesh なしで起動し直す'
+        '（--mesh を付けると、記録はそのメッシュだけになる）',
+    )
+
+
+def read_fetch_record(path: str) -> set[str]:
+    """取得完了の記録を読む（LLD 4.1.3 の read_fetch_record、LLD 2.3 の取得完了の記録の決まり）。"""
+    try:
+        with _open_input(path, 'rb') as f:
+            data = f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        return set()
+    except OSError as e:
+        _fc2(path, _reason(e))
+    codes: set[str] = set()
+    if not data:
+        return codes
+    for line_no, line in enumerate(_split_lines(data), 1):
+        if not re.fullmatch(rb'[0-9]{4}', line):
+            _fc2(path, f'{line_no} 行目が 4 桁の数字でない: {line.decode("utf-8", "backslashreplace")}')
+        codes.add(line.decode('ascii'))
+    return codes
 
 
 def _cache_path(tiles_dir: str, kind: str, tile: tuple[int, int]) -> str:

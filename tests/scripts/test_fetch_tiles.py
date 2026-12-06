@@ -9,12 +9,15 @@ import importlib
 import io
 import math
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import NamedTuple
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +29,20 @@ ft = importlib.import_module("fetch_tiles")
 HELP_CMD = "venv/bin/python3 scripts/fetch_tiles.py --help"
 RERUN_BASE = "venv/bin/python3 scripts/fetch_tiles.py"
 KIND_ORDER = ("DEM10b", "DEM5a", "DEM5b", "DEM5c")
+CHILD_LIMIT = 60.0  # 子の終了を待つ上限（秒。UT 1.2 の待ちの上限）
+RECOVER_LIMIT = 5.0  # 止めた後の回収の上限（秒）
+PB = "venv/bin/python3 scripts/preprocess_boundaries.py"
+CMP1 = f"{PB} を起動して正常に終えてから、もう一度起動する"
+CMP1_REBUILD = (
+    f"{PB} --rebuild を起動して正常に終えてから、もう一度起動する"
+    "（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）"
+)
+
+
+class ChildResult(NamedTuple):
+    returncode: int
+    stdout: bytes
+    stderr: bytes
 
 
 def fresh_tally():
@@ -41,6 +58,49 @@ def err(what, action):
 def warn(what, action):
     """WARNING の 2 行（画面は標準エラー出力）。"""
     return f"WARNING: {what}\n対処: {action}\n"
+
+
+def cmp1_check(path):
+    """LLD 4.1.4 の {cmp1_check}（{config_opt} は空）。"""
+    return (
+        f"{path} の読み取りの権限と、通常のファイルかを確かめて直してから、もう一度起動する"
+        f"（直せないときは {PB} --rebuild で作り直す。作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）"
+    )
+
+
+def tp1(path):
+    return err(f"北方領土除外タイルリストが無い: {path}", CMP1)
+
+
+def tp2(path, reason):
+    return err(f"北方領土除外タイルリストを読めない: {path}: {reason}", cmp1_check(path))
+
+
+def tp3(path):
+    return err(f"行政区域前処理の版の記録が無い（行政区域前処理が正常に終わっていない）: {path}", CMP1)
+
+
+def tp4(path, detail):
+    return err(f"北方領土除外タイルリストの書式が違う: {path}: {detail}", CMP1_REBUILD)
+
+
+def tp5(path, reason):
+    return err(
+        f"行政区域前処理の版の記録を確かめられない: {path}: {reason}",
+        f"{path} とその親のディレクトリの権限、シンボリックリンクならその先を確かめて直してから、もう一度起動する",
+    )
+
+
+def fc2_action(path):
+    """LLD 2.2 の FC2 の 2 行目（{config_opt} は空）。"""
+    return (
+        f"{path} を消してから、{RERUN_BASE} を --mesh なしで起動し直す"
+        "（--mesh を付けると、記録はそのメッシュだけになる）"
+    )
+
+
+def fc2(path, detail):
+    return err(f"取得完了の記録が読めないか、書式が違う: {path}: {detail}", fc2_action(path))
 
 
 class FetchCase(unittest.TestCase):
@@ -85,12 +145,103 @@ class FetchCase(unittest.TestCase):
                 return e.code, out.getvalue(), err_.getvalue()
         self.fail("SystemExit が上がらなかった")
 
+    def write(self, path, data=b""):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def fresh_dir(self, label):
+        """入力ごとに作り直す一時のディレクトリ（<tmp> の下に入力の名前で作る）。"""
+        d = os.path.join(self.tmp, f"in-{label}")
+        os.mkdir(d)
+        return d
+
+    def make_unreadable(self, path, mode):
+        os.chmod(path, mode)
+        self.addCleanup(os.chmod, path, 0o755)
+
+    def skip_if_root(self):
+        if os.geteuid() == 0:
+            self.skipTest("root では権限の入力を確かめられない")
+
     def call_capturing(self, fn, *args):
         """fn(*args) が止まらずに戻ることを確かめ、(戻り値, 標準出力, 標準エラー出力) を返す。"""
         out, err_ = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err_):
             value = fn(*args)
         return value, out.getvalue(), err_.getvalue()
+
+    # --- 子のプロセス（UT 1.2「待ちの上限」「子で関数を呼ぶ形」） ---
+
+    def _reap(self, proc):
+        """テストが終わっても子が残っていたら、グループごと止めて回収する（後始末）。"""
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+        try:
+            proc.wait(timeout=RECOVER_LIMIT)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def stop_child(self, proc, reason):
+        """子のプロセスグループに SIGKILL を送って回収し、そのケースを不合格にする。"""
+        recover = time.monotonic() + RECOVER_LIMIT
+        notes = [reason]
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            notes.append(f"グループへの送信が失敗した（{e}）ので pid に送った")
+            proc.kill()
+        try:
+            proc.communicate(timeout=max(0.0, recover - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+            try:
+                proc.wait(timeout=max(0.0, recover - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                notes.append(f"子 {proc.pid} を回収できなかった")
+        self.fail("。".join(notes))
+
+    def collect_child(self, proc, deadline):
+        """子の終了を deadline まで待ち、ChildResult にする。過ぎたら stop_child。"""
+        try:
+            out, err_ = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            self.stop_child(proc, "子が上限の時間内に終わらなかった")
+        return ChildResult(proc.returncode, out, err_)
+
+    def run_child_code(self, code, cwd=None):
+        """[sys.executable, '-c', code] を自分のプロセスグループで起こし、待ちの上限の内に回収して返す。"""
+        deadline = time.monotonic() + CHILD_LIMIT
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            process_group=0,
+        )
+        self.addCleanup(self._reap, proc)
+        return self.collect_child(proc, deadline)
+
+    def call_in_child(self, call, setup=""):
+        """対象の関数を 1 つ呼ぶ式 call を子のプロセスで評価し、戻り値の repr を標準出力に書かせる。"""
+        code = (
+            f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+            f"import fetch_tiles as ft\n"
+            f"{setup}\n"
+            f"print(repr({call}))\n"
+        )
+        return self.run_child_code(code)
 
 
 class ArgsCalcTest(FetchCase):
@@ -194,6 +345,164 @@ class ArgsCalcTest(FetchCase):
         for mesh, z, expected in table4:
             with self.subTest(f"{mesh} z{z}"):
                 self.assertEqual(ft.mesh_tile_range(mesh, z), expected)
+
+
+class InputFileTest(FetchCase):
+    def test_ut_fetch_tiles_008(self):  # trace: UT-fetch_tiles-008
+        contents = [
+            ("a", b"207 403\n209 403\n207 403\n", {(207, 403), (209, 403)}),
+            ("b", b"", set()),
+            ("c", b"1 2", {(1, 2)}),
+        ]
+        for label, data, expected in contents:
+            with self.subTest(label):
+                path = os.path.join(self.fresh_dir(label), "nt_excluded_tiles.txt")
+                self.write(path, data)
+                value, out, stderr = self.call_capturing(ft.read_excluded_tiles, path)
+                self.assertEqual(value, expected)
+                self.assertEqual(stderr, "")
+        bad = [
+            ("d", b"1  2\n", "1 行目が「x y」の形でない: 1  2"),
+            ("e", b"1 2\n\n", "2 行目が「x y」の形でない: "),
+            ("f", b"1 2\r\n", "1 行目が「x y」の形でない: 1 2\r"),
+            ("g", b"32768 1\n", "1 行目が「x y」の形でない: 32768 1"),
+            ("h", b"x y\n", "1 行目が「x y」の形でない: x y"),
+        ]
+        for label, data, detail in bad:
+            with self.subTest(label):
+                path = os.path.join(self.fresh_dir(label), "nt_excluded_tiles.txt")
+                self.write(path, data)
+                code, out, stderr = self.call_stopping(ft.read_excluded_tiles, path)
+                self.assertEqual((code, stderr), (1, tp4(path, detail)))
+        with self.subTest("i"):
+            path = os.path.join(self.fresh_dir("i"), "nt_excluded_tiles.txt")
+            code, out, stderr = self.call_stopping(ft.read_excluded_tiles, path)
+            self.assertEqual((code, stderr), (1, tp1(path)))
+        with self.subTest("j"):
+            path = os.path.join(self.fresh_dir("j"), "nt_excluded_tiles.txt")
+            os.mkdir(path)
+            code, out, stderr = self.call_stopping(ft.read_excluded_tiles, path)
+            self.assertEqual((code, stderr), (1, tp2(path, "Is a directory")))
+
+    def test_ut_fetch_tiles_009(self):  # trace: UT-fetch_tiles-009
+        b = os.path.join(self.tmp, "b")
+        version = os.path.join(b, "n03_version.txt")
+        for label, data in (("a", b"20250101\n"), ("b", b"")):
+            with self.subTest(label):
+                self.write(version, data)
+                value, out, stderr = self.call_capturing(ft.check_c1_version_record, b)
+                self.assertIsNone(value)
+                self.assertEqual(stderr, "")
+                os.remove(version)
+        with self.subTest("c"):
+            code, out, stderr = self.call_stopping(ft.check_c1_version_record, b)
+            self.assertEqual((code, stderr), (1, tp3(version)))
+        with self.subTest("d"):
+            os.mkdir(version)
+            code, out, stderr = self.call_stopping(ft.check_c1_version_record, b)
+            self.assertEqual((code, stderr), (1, tp3(version)))
+
+    def test_ut_fetch_tiles_010(self):  # trace: UT-fetch_tiles-010
+        with self.subTest("a"):
+            path = os.path.join(self.fresh_dir("a"), "fetch_complete.txt")
+            value, out, stderr = self.call_capturing(ft.read_fetch_record, path)
+            self.assertEqual((value, stderr), (set(), ""))
+        good = [
+            ("b", b"", set()),
+            ("c", b"5339\n5340", {"5339", "5340"}),
+            ("d", b"5339\n5339\n", {"5339"}),
+        ]
+        for label, data, expected in good:
+            with self.subTest(label):
+                path = os.path.join(self.fresh_dir(label), "fetch_complete.txt")
+                self.write(path, data)
+                value, out, stderr = self.call_capturing(ft.read_fetch_record, path)
+                self.assertEqual((value, stderr), (expected, ""))
+        bad = [
+            ("e", b"5339\n\n", "2 行目が 4 桁の数字でない: "),
+            ("f", b"52a9\n", "1 行目が 4 桁の数字でない: 52a9"),
+        ]
+        for label, data, detail in bad:
+            with self.subTest(label):
+                path = os.path.join(self.fresh_dir(label), "fetch_complete.txt")
+                self.write(path, data)
+                code, out, stderr = self.call_stopping(ft.read_fetch_record, path)
+                self.assertEqual((code, stderr), (1, fc2(path, detail)))
+        with self.subTest("g"):
+            path = os.path.join(self.fresh_dir("g"), "fetch_complete.txt")
+            self.write(path, b"\xef\xbb\xbf5339\n")
+            code, out, stderr = self.call_stopping(ft.read_fetch_record, path)
+            self.assertEqual(code, 1)
+            lines = stderr.splitlines(keepends=True)
+            self.assertEqual(len(lines), 2)
+            # UT は (g) の {detail} を「1 行目が 4 桁の数字でない:」で始まるとだけ書く
+            head = f"ERROR: 取得完了の記録が読めないか、書式が違う: {path}: 1 行目が 4 桁の数字でない:"
+            self.assertTrue(lines[0].startswith(head), lines[0])
+            self.assertEqual(lines[1], f"対処: {fc2_action(path)}\n")
+        with self.subTest("h"):
+            path = os.path.join(self.fresh_dir("h"), "fetch_complete.txt")
+            os.mkdir(path)
+            code, out, stderr = self.call_stopping(ft.read_fetch_record, path)
+            self.assertEqual((code, stderr), (1, fc2(path, "Is a directory")))
+
+    def test_ut_fetch_tiles_050(self):  # trace: UT-fetch_tiles-050
+        nt_name, record_name = "nt_excluded_tiles.txt", "fetch_complete.txt"
+
+        def locked(label, name, data):
+            lock_dir = os.path.join(self.fresh_dir(label), "locked")
+            self.write(os.path.join(lock_dir, name), data)
+            self.make_unreadable(lock_dir, 0o000)
+            return os.path.join(lock_dir, name)
+
+        def fifo(label, name):
+            path = os.path.join(self.fresh_dir(label), name)
+            os.mkfifo(path)
+            return path
+
+        def enotdir(label, name):
+            d = self.fresh_dir(label)
+            self.write(os.path.join(d, "plain"), b"x")
+            return os.path.join(d, "plain", name)
+
+        def check(r, code, stderr, stdout=b""):
+            self.assertEqual((r.returncode, r.stdout, r.stderr.decode()), (code, stdout, stderr))
+
+        with self.subTest("a"):
+            self.skip_if_root()
+            path = locked("a", nt_name, b"1 2\n")
+            check(self.call_in_child(f"ft.read_excluded_tiles({path!r})"), 1, tp2(path, "Permission denied"))
+        with self.subTest("b"):
+            path = fifo("b", nt_name)
+            check(self.call_in_child(f"ft.read_excluded_tiles({path!r})"), 1, tp2(path, "通常のファイルでない"))
+        with self.subTest("c"):
+            path = enotdir("c", nt_name)
+            check(self.call_in_child(f"ft.read_excluded_tiles({path!r})"), 1, tp1(path))
+        with self.subTest("d"):
+            d = self.fresh_dir("d")
+            real = os.path.join(d, "real", nt_name)
+            self.write(real, b"1 2\n")
+            link = os.path.join(d, nt_name)
+            os.symlink(real, link)
+            check(self.call_in_child(f"ft.read_excluded_tiles({link!r})"), 0, "", b"{(1, 2)}\n")
+        with self.subTest("e"):
+            self.skip_if_root()
+            b = os.path.join(self.fresh_dir("e"), "b")
+            self.write(os.path.join(b, "n03_version.txt"), b"20250101\n")
+            self.make_unreadable(b, 0o000)
+            version = os.path.join(b, "n03_version.txt")
+            check(self.call_in_child(f"ft.check_c1_version_record({b!r})"), 1, tp5(version, "Permission denied"))
+        with self.subTest("f"):
+            b = os.path.join(self.fresh_dir("f"), "b")
+            os.mkdir(b)
+            version = os.path.join(b, "n03_version.txt")
+            os.mkfifo(version)
+            check(self.call_in_child(f"ft.check_c1_version_record({b!r})"), 1, tp3(version))
+        with self.subTest("g"):
+            path = enotdir("g", record_name)
+            check(self.call_in_child(f"ft.read_fetch_record({path!r})"), 0, "", b"set()\n")
+        with self.subTest("h"):
+            path = fifo("h", record_name)
+            check(self.call_in_child(f"ft.read_fetch_record({path!r})"), 1, fc2(path, "通常のファイルでない"))
 
 
 if __name__ == "__main__":
