@@ -1465,7 +1465,7 @@ TF1 の「この書き換え」は、2 つの場面のどちらかを指す。�
 
 #### 4.1.5 UT 候補
 
-ケースは単体テスト仕様書の [4.1](50_UT.md#41-fetch_tiles)（`UT-fetch_tiles-001`〜`UT-fetch_tiles-051`）にある。
+ケースは単体テスト仕様書の [4.1](50_UT.md#41-fetch_tiles)（`UT-fetch_tiles-001`〜`UT-fetch_tiles-053`）にある。
 
 ## 5. CMP3 パイプライン制御
 
