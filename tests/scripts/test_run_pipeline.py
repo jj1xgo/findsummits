@@ -986,8 +986,7 @@ class RunPipelineTest(PipelineCase):
             before = self.previous_files(tmp)
             (tmp / "logs").write_text("x")
             # {reason}: 起動と同じ環境・作業ディレクトリで独立に動かした mkdir の出力から、LLD 規約 6 の取り方で求める
-            proc, deadline = self.spawn(tmp, argv=["mkdir", "-p", "--", f"{tmp}/logs"], env_add={"LC_ALL": "C"})
-            probe = self.collect(proc, deadline)
+            probe = self.launch(tmp, argv=["mkdir", "-p", "--", f"{tmp}/logs"], env_add={"LC_ALL": "C"})
             self.assertNotEqual(probe.returncode, 0)
             self.assertNotEqual(probe.stderr, "")
             reason = probe.stderr.rstrip("\n").split("\n")[-1].rpartition(": ")[2]
