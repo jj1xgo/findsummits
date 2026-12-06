@@ -15,6 +15,8 @@ import os
 import re
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -79,16 +81,32 @@ TILE_PATH = "/xyz/dem_png/14/100/200.png"
 class MockServer:
     """UT 4.1 の「模擬サーバー」。パスごとの台本を返し、受けた要求を記録する。"""
 
-    def __init__(self):
+    def __init__(self, idle_timeout=None, tls=None):
+        """idle_timeout: 要求を待つアイドルの接続を切る秒数（None なら切らない）。
+        tls: (証明書のパス, 鍵のパス)。与えると TLS で待ち受ける。"""
         self._cond = threading.Condition()
         self._scripts = {}
         self._counts = {}
         self._records = []
+        self._sockets = []
+        self.connections = 0  # 受け入れた接続の数（TLS は手順を終えたもの）
+        self.tls = tls is not None
         self.close_after_each = False  # UT-fetch_tiles-046: どの応答の後にもハンドラの側で接続を切る
         server = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = idle_timeout
+
+            def setup(self):
+                if server.tls:
+                    # 既定の包み方は accept() の中で手順を済ませるので、タイムアウトを付けてからここで行う
+                    self.request.settimeout(5)
+                    self.request.do_handshake()
+                super().setup()
+                with server._cond:
+                    server.connections += 1
+                    server._sockets.append(self.request)
 
             def do_GET(self):
                 server._handle(self)
@@ -103,11 +121,24 @@ class MockServer:
 
         self.httpd = Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
+        if tls is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True, do_handshake_on_connect=False)
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
 
     def url(self):
-        return f"http://127.0.0.1:{self.httpd.server_address[1]}/xyz"
+        scheme = "https" if self.tls else "http"
+        return f"{scheme}://127.0.0.1:{self.httpd.server_address[1]}/xyz"
+
+    def close_connections(self):
+        """開いている受け入れた接続を、サーバーの側からすべて切る。"""
+        with self._cond:
+            sockets = list(self._sockets)
+        for sock in sockets:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
 
     def script(self, path, responses):
         with self._cond:
@@ -329,6 +360,15 @@ def tg1(why, tile, url, last, retries, rerun=RERUN_BASE):
     )
 
 
+def tg3(tile, url, last, retries, rerun=RERUN_BASE):
+    return err(
+        f"標高タイルの取得を止めた（TLS の証明書を確かめられない）: {tile}（{url}）: {last}、再試行 {retries} 回",
+        f"OS の時刻と CA 証明書（Debian では ca-certificates）を確かめてから {rerun} を起動し直す。"
+        "途中に通信を検査する装置（プロキシなど）があれば、その設定も確かめる"
+        "（取得済みのタイルは残っていて、起動し直すと If-Modified-Since で更新のあったタイルだけを取り直す）",
+    )
+
+
 def tg2(tile, url, last, rerun=RERUN_BASE):
     return err(
         f"HTTP 200 の応答に Last-Modified が無いか読めない: {tile}（{url}）: {last}",
@@ -424,9 +464,9 @@ class FetchCase(unittest.TestCase):
         """mesh_tile_range を UT 4.1 の「小さな範囲」の関数に差し替える（ケースの後に戻す）。"""
         self._patch(ft, "mesh_tile_range", small_mesh_tile_range)
 
-    def start_server(self):
+    def start_server(self, **options):
         """模擬サーバーを起こし、_BASE_URL をその URL に差し替える（ケースが途中で失敗しても止める）。"""
-        server = MockServer()
+        server = MockServer(**options)
         self.addCleanup(server.close)
         self._patch(ft, "_BASE_URL", server.url())
         return server
@@ -1265,6 +1305,30 @@ class FetchOneTest(FetchCase):
         for label in ("d", "e"):
             with self.subTest(label):
                 self.check_lock_during_send(label)
+        with self.subTest("f"):
+            gate, called = ft._Gate(100), []
+            try:
+                first, second, nexts = {}, {}, []
+
+                def run_f():
+                    with gate.cond:
+                        nexts.append(gate.next_start)
+                    first["value"] = gate.send(lambda: called.append("first"), lambda: False)
+                    with gate.cond:
+                        nexts.append(gate.next_start)
+                    first["called"] = list(called)
+                    second["value"] = gate.send(lambda: called.append("second"), lambda: True)
+
+                t, _ = run_thread(run_f)
+                t.join(5)
+                self.assertFalse(t.is_alive())
+                self.assertIsNone(first["value"])
+                self.assertEqual(first["called"], [])
+                self.assertEqual(nexts, [0.0, 0.0])
+                self.assertIs(second["value"], True)
+                self.assertEqual(called, ["second"])
+            finally:
+                self.gate_cleanup(gate, [])
 
     def check_lock_during_send(self, label):
         """025 の (d)(e): A の送信の途中に C の pause・stop が割り込まないこと。"""
@@ -1332,6 +1396,123 @@ class FetchOneTest(FetchCase):
         self.assertTrue(all(r["done"] is not None and r["sent"] == 3 for r in reqs))
         self.assertNotEqual(reqs[0]["port"], reqs[1]["port"])
         self.assertLess(elapsed, 0.5)
+
+    def test_ut_fetch_tiles_054(self):  # trace: UT-fetch_tiles-054
+        self._patch(ft, "_FIRST_WAIT_S", 2.0)
+        self._patch(ft, "_WAIT_CAP_S", 2.0)
+        tiles = os.path.join(self.tmp, "tiles")
+        with self.subTest("a"):
+            server = self.start_server()
+            gate = ft._Gate(0)
+            w, d, marks = threading.Event(), threading.Event(), {}
+
+            class WaitHook:
+                """gate.cond の包み。wait の最初の呼び出しで W を set し、D の set を待ってから元の wait に渡す。"""
+
+                def __init__(self, inner):
+                    self.inner = inner
+
+                def __enter__(self):
+                    return self.inner.__enter__()
+
+                def __exit__(self, *exc):
+                    return self.inner.__exit__(*exc)
+
+                def wait(self, timeout=None):
+                    if not w.is_set():
+                        w.set()
+                        marks["d_in_time"] = d.wait(5)
+                    return self.inner.wait(timeout)
+
+                def notify_all(self):
+                    self.inner.notify_all()
+
+            gate.cond = WaitHook(gate.cond)
+            try:
+                first, _, _ = self.fetch(tiles, (100, 200), gate)
+
+                def kill():
+                    marks["w_in_time"] = w.wait(5)
+                    server.close_connections()
+                    d.set()
+
+                k, _ = run_thread(kill)
+                gate.pause(1.0)
+                second, _, elapsed = self.fetch(tiles, (100, 201), gate)
+                k.join(5)
+                self.assertFalse(k.is_alive())
+            finally:
+                d.set()
+                self.gate_cleanup(gate, [])
+            self.assertTrue(marks.get("w_in_time") and marks.get("d_in_time"))
+            self.assertEqual((first, second), ("fetched", "fetched"))
+            self.assertTrue(server.wait_done(1, 1.0))
+            reqs = server.requests()
+            self.assertEqual(len(reqs), 2)
+            self.assertTrue(all(r["done"] is not None and r["sent"] == 3 for r in reqs))
+            self.assertNotEqual(reqs[0]["port"], reqs[1]["port"])
+            self.assertLess(elapsed, 1.8)
+            ft._close_connection()
+        with self.subTest("b"):
+            server = self.start_server(idle_timeout=0.3)
+            server.script(TILE_PATH, [{"status": 503, "headers": {"Retry-After": "1"}}, {}])
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-b"))
+            self.assertEqual(value, "fetched")
+            self.assertTrue(server.wait_done(1, 1.0))
+            reqs = server.requests()
+            self.assertEqual(len(reqs), 2)
+            self.assertTrue(all(r["done"] is not None for r in reqs))
+            self.assertEqual(server.connections, 2)
+            self.assertLess(elapsed, 3.5)
+            ft._close_connection()
+        with self.subTest("c"):
+            self._patch(ft, "_FIRST_WAIT_S", 0.5)
+            self._patch(ft, "_WAIT_CAP_S", 0.5)
+            server = self.start_server()
+
+            class FlakyGate(ft._Gate):
+                """send が 1 回目と 2 回目は ready も do_send も呼ばずに None を返し、3 回目からは元の send を呼ぶ。"""
+
+                calls = 0
+
+                def send(self, do_send, ready=None):
+                    self.calls += 1
+                    if self.calls <= 2:
+                        return None
+                    return super().send(do_send, ready)
+
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-c"), gate=FlakyGate(0))
+            self.assertEqual(value, "fetched")
+            self.assertEqual(len(server.requests()), 1)
+            self.assertGreaterEqual(elapsed, 0.48)
+            ft._close_connection()
+
+    def test_ut_fetch_tiles_055(self):  # trace: UT-fetch_tiles-055
+        cert, key = os.path.join(self.tmp, "cert.pem"), os.path.join(self.tmp, "key.pem")
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+             "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert],
+            check=True, capture_output=True, timeout=60,
+        )
+        self._patch(ft, "_FIRST_WAIT_S", 1.0)
+        self._patch(ft, "_WAIT_CAP_S", 1.0)
+        server = self.start_server(tls=(cert, key))
+        with self.subTest("a"):
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-a"))
+            self.assert_stop(value, server, "tls_verify", "TLS の証明書の検証の失敗（self-signed certificate）", 0)
+            self.assertEqual(server.requests(), [])
+            self.assertLess(elapsed, 0.9)
+        self.reset_state()
+        ft._close_connection()
+        with self.subTest("b"):
+            url = server.url() + "/dem_png/14/100/200.png"
+            code, out, stderr = self.call_stopping(
+                ft.download_tiles, {(100, 200)}, os.path.join(self.tmp, "tiles-b"), 1, 0, "UA/1"
+            )
+            self.assertEqual(
+                (code, out, stderr),
+                (1, "", tg3("DEM10b 14/100/200", url, "TLS の証明書の検証の失敗（self-signed certificate）", 0)),
+            )
 
 
 A_TILES = {(100, 200), (100, 201), (101, 200), (101, 201)}  # 小さな範囲の A の DEM10b の 4 枚

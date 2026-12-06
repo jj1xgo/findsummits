@@ -65,10 +65,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Install the build dependencies (g++, pkg-config, OpenCV, GoogleTest, libpng)
+      - name: Install the build dependencies (g++, pkg-config, OpenCV, GoogleTest, libpng, openssl)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++ pkg-config libopencv-dev libgtest-dev libpng-dev
+          sudo apt-get install -y --no-install-recommends g++ pkg-config libopencv-dev libgtest-dev libpng-dev openssl
       - name: Show the installed versions
         run: |
           g++ --version | head -1
