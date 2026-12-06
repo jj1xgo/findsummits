@@ -635,6 +635,11 @@ def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str,
             failure = f'タイムアウト（{int(_TIMEOUT_S)} 秒）'
         except (OSError, http.client.HTTPException) as e:
             failure = f'通信の失敗: {type(e).__name__}'
+        finally:
+            if resp is not None:
+                # 状態とヘッダーは閉じた後も読める。will_close の応答は接続のソケットを持っているので、
+                # これを閉じないと「接続を閉じて捨てる」が待ちのあいだ果たされない
+                resp.close()
         if failure is not None:
             _close_connection()
             resp = None
