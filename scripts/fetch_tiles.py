@@ -507,8 +507,12 @@ class _Gate:
         self.pause_until = 0.0
         self.stopping = False
 
-    def send(self, do_send: Callable[[], None]) -> bool:
-        """始めてよくなるまで待ち、cond を持ったまま do_send() を呼んで真を返す。止まるなら呼ばずに偽。"""
+    def send(self, do_send: Callable[[], None], ready: Callable[[], bool] | None = None) -> bool | None:
+        """始めてよくなるまで待ち、cond を持ったまま do_send() を呼んで真を返す。止まるなら呼ばずに偽。
+
+        始めてよくなった時点で ready() が偽なら、do_send() を呼ばず next_start も進めずに None を返す
+        （呼ぶ側は is で比べる。LLD 4.1.3 の _Gate の send）。
+        """
         with self.cond:
             while True:
                 if self.stopping:
@@ -516,6 +520,8 @@ class _Gate:
                 now = time.monotonic()
                 t = max(self.next_start, self.pause_until)
                 if now >= t:
+                    if ready is not None and not ready():
+                        return None
                     try:
                         do_send()
                     finally:
@@ -585,6 +591,16 @@ def _read_or_drop(resp: http.client.HTTPResponse) -> None:
         _close_connection()
 
 
+def _connection_ready(conn: http.client.HTTPConnection, fresh: bool) -> bool:
+    """送ってよいか（LLD 4.1.3 の fetch_one_tile の 2 の 2 の ready）。
+
+    接続が無いか、使っていない keep-alive の接続にサーバーが切断か想定外のデータを送ったときは偽。
+    この段で張った接続（fresh）は、まだ要求に使っていないので select で確かめない（TLS 1.3 では、
+    手順の後のセッションチケットが、切断でないのに読める状態になる）。
+    """
+    return conn.sock is not None and (fresh or not select.select([conn.sock], [], [], 0)[0])
+
+
 def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str, gate: _Gate) -> str | _Stop | None:
     """1 枚のタイルを要求する（LLD 4.1.3 の fetch_one_tile）。ワーカーのスレッドで動き、キャッシュは消さない。"""
     service, z = _KINDS[kind]
@@ -607,30 +623,47 @@ def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str,
     retries = 0
     while True:
         conn, base_path = _connection()
-        if conn.sock is not None and select.select([conn.sock], [], [], 0)[0]:
-            conn.close()  # 使っていない keep-alive の接続にサーバーが切断か想定外のデータを送った
+        fresh = conn.sock is None  # この段で張った接続は、まだ要求に使っていないので select で確かめない
+        reconnected = False
+
         resp: http.client.HTTPResponse | None = None
         failure = None
         lm = None
         body = b''
         try:
-            if conn.sock is None:
+            while True:
+                do_send = functools.partial(conn.request, 'GET', base_path + tail, headers=headers)
+                sent = gate.send(do_send, functools.partial(_connection_ready, conn, fresh))
+                if sent is False:
+                    return None
+                if sent is True:
+                    break
+                if reconnected:
+                    failure = '通信の失敗: 送る前に接続が切れた'
+                    break
+                if conn.sock is not None:
+                    conn.close()
                 conn.connect()
-            if not gate.send(functools.partial(conn.request, 'GET', base_path + tail, headers=headers)):
-                return None
-            resp = conn.getresponse()
-            if resp.status == 200:
-                lm = _parse_http_date(resp.getheader('Last-Modified'))
-                if lm is None:
-                    _close_connection()
-                else:
-                    body = resp.read()
-                    if resp.will_close:
+                reconnected = True
+                fresh = True
+            if failure is None:
+                resp = conn.getresponse()
+                if resp.status == 200:
+                    lm = _parse_http_date(resp.getheader('Last-Modified'))
+                    if lm is None:
                         _close_connection()
-            elif resp.status in (304, 404):
-                _read_or_drop(resp)
-            else:
-                _close_connection()
+                    else:
+                        body = resp.read()
+                        if resp.will_close:
+                            _close_connection()
+                elif resp.status in (304, 404):
+                    _read_or_drop(resp)
+                else:
+                    _close_connection()
+        except ssl.SSLCertVerificationError as e:
+            _close_connection()
+            detail = e.verify_message if e.verify_message is not None else 'SSLCertVerificationError'
+            return _Stop('tls_verify', kind, tile, url, f'TLS の証明書の検証の失敗（{detail}）', retries)
         except TimeoutError:
             failure = f'タイムアウト（{int(_TIMEOUT_S)} 秒）'
         except (OSError, http.client.HTTPException) as e:
@@ -827,7 +860,7 @@ _WHY_TEXTS = {
 
 
 def _report_stop(stop: _Stop) -> NoReturn:
-    """止まる要因を TG1・TG2・TF2 で出して止まる（LLD 4.1.3 の download_tiles の後の _report_stop）。"""
+    """止まる要因を TG1・TG2・TG3・TF2 で出して止まる（LLD 4.1.3 の download_tiles の後の _report_stop）。"""
     service, z = _KINDS[stop.kind]
     x, y = stop.tile
     tile = f'{stop.kind} {z}/{x}/{y}'
@@ -836,6 +869,15 @@ def _report_stop(stop: _Stop) -> NoReturn:
             f'HTTP 200 の応答に Last-Modified が無いか読めない: {tile}（{stop.url}）: {stop.last}',
             f'提供元の更新日を得られないので取得を止めた。時間をおいて {_rerun} を起動し直し、'
             '続くなら提供元の応答の変化を確かめる（開発者に知らせる）',
+        )
+    if stop.why == 'tls_verify':
+        _stop_error(
+            f'標高タイルの取得を止めた（TLS の証明書を確かめられない）: {tile}（{stop.url}）: {stop.last}、'
+            f'再試行 {stop.retries} 回',
+            f'OS の時刻と CA 証明書（Debian では ca-certificates）を確かめてから {_rerun} を起動し直す。'
+            '途中に通信を検査する装置（プロキシなど）があれば、その設定も確かめる'
+            '（取得済みのタイルは残っていて、起動し直すと If-Modified-Since で更新のあったタイルだけを取り直す）'
+            '。直らなければ、上の URL と失敗の理由を、通信を検査する装置の管理者か取得元に伝える',
         )
     if stop.why == 'file':
         path = stop.path or ''
