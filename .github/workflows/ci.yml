@@ -80,6 +80,8 @@ jobs:
           pkg-config --atleast-version=1.17.0 gtest_main || { echo "GoogleTest が 1.17.0 より古い"; exit 1; }
           node --version
           python3 --version
+          python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'
+          openssl version
           free -g
       # make test は Chrome と Firefox の安定版を必須にする（LLD 2.6 の 4）。ランナーの目録にはどちらもあるので、
       # ふだんは入れない。PATH で見つかるものが安定版でないとき（無い、ESR・Beta・Dev）だけ公式の APT リポジトリ

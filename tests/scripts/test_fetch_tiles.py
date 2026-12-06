@@ -90,6 +90,7 @@ class MockServer:
         self._records = []
         self._sockets = []
         self.connections = 0  # 受け入れた接続の数（TLS は手順を終えたもの）
+        self.handshakes = 0  # TLS の手順を始めた接続の数
         self.tls = tls is not None
         self.close_after_each = False  # UT-fetch_tiles-046: どの応答の後にもハンドラの側で接続を切る
         server = self
@@ -100,6 +101,8 @@ class MockServer:
 
             def setup(self):
                 if server.tls:
+                    with server._cond:
+                        server.handshakes += 1
                     # 既定の包み方は accept() の中で手順を済ませるので、タイムアウトを付けてからここで行う
                     self.request.settimeout(5)
                     self.request.do_handshake()
@@ -365,7 +368,8 @@ def tg3(tile, url, last, retries, rerun=RERUN_BASE):
         f"標高タイルの取得を止めた（TLS の証明書を確かめられない）: {tile}（{url}）: {last}、再試行 {retries} 回",
         f"OS の時刻と CA 証明書（Debian では ca-certificates）を確かめてから {rerun} を起動し直す。"
         "途中に通信を検査する装置（プロキシなど）があれば、その設定も確かめる"
-        "（取得済みのタイルは残っていて、起動し直すと If-Modified-Since で更新のあったタイルだけを取り直す）",
+        "（取得済みのタイルは残っていて、起動し直すと If-Modified-Since で更新のあったタイルだけを取り直す）"
+        "。直らなければ、上の URL と失敗の理由を、通信を検査する装置の管理者か取得元に伝える",
     )
 
 
@@ -463,6 +467,17 @@ class FetchCase(unittest.TestCase):
     def use_small_ranges(self):
         """mesh_tile_range を UT 4.1 の「小さな範囲」の関数に差し替える（ケースの後に戻す）。"""
         self._patch(ft, "mesh_tile_range", small_mesh_tile_range)
+
+    def make_cert(self):
+        """openssl で自己署名の証明書と鍵を <tmp> に作り、(証明書, 鍵) のパスを返す（UT 4.1 の前置き）。"""
+        cert, key = os.path.join(self.tmp, "cert.pem"), os.path.join(self.tmp, "key.pem")
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+             "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+             "-keyout", key, "-out", cert],
+            check=True, capture_output=True, timeout=60,
+        )
+        return cert, key
 
     def start_server(self, **options):
         """模擬サーバーを起こし、_BASE_URL をその URL に差し替える（ケースが途中で失敗しても止める）。"""
@@ -1463,6 +1478,8 @@ class FetchOneTest(FetchCase):
             self.assertEqual(len(reqs), 2)
             self.assertTrue(all(r["done"] is not None for r in reqs))
             self.assertEqual(server.connections, 2)
+            self.assertEqual([r["status"] for r in reqs], [503, 200])
+            self.assertGreaterEqual(reqs[1]["received"] - reqs[0]["done"], 1.8)
             self.assertLess(elapsed, 3.5)
             ft._close_connection()
         with self.subTest("c"):
@@ -1473,27 +1490,61 @@ class FetchOneTest(FetchCase):
             class FlakyGate(ft._Gate):
                 """send が 1 回目と 2 回目は ready も do_send も呼ばずに None を返し、3 回目からは元の send を呼ぶ。"""
 
-                calls = 0
+                def __init__(self, interval_ms):
+                    super().__init__(interval_ms)
+                    self.calls = 0
+                    self.order = []
 
                 def send(self, do_send, ready=None):
                     self.calls += 1
+                    self.order.append("send")
                     if self.calls <= 2:
                         return None
                     return super().send(do_send, ready)
 
-            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-c"), gate=FlakyGate(0))
+                def sleep(self, seconds):
+                    self.order.append("sleep")
+                    return super().sleep(seconds)
+
+            flaky = FlakyGate(0)
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-c"), gate=flaky)
+            self.assertEqual(flaky.order, ["send", "send", "sleep", "send", "send"])
             self.assertEqual(value, "fetched")
             self.assertEqual(len(server.requests()), 1)
             self.assertGreaterEqual(elapsed, 0.48)
             ft._close_connection()
+        with self.subTest("d"):
+            cert, key = self.make_cert()
+            server = self.start_server(tls=(cert, key))
+            original = ft.ssl.create_default_context
+
+            def trusting_context(*args, **kwargs):
+                context = original(*args, **kwargs)
+                context.load_verify_locations(cert)
+                return context
+
+            self._patch(ft.ssl, "create_default_context", trusting_context)
+
+            class SlowSecondSend(ft._Gate):
+                """send の 2 回目だけ、0.3 秒眠ってから元の send を呼ぶ（張った直後の接続にチケットが届くのを待つ）。"""
+
+                calls = 0
+
+                def send(self, do_send, ready=None):
+                    self.calls += 1
+                    if self.calls == 2:
+                        time.sleep(0.3)
+                    return super().send(do_send, ready)
+
+            value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-d"), gate=SlowSecondSend(0))
+            self.assertEqual(value, "fetched")
+            self.assertEqual(len(server.requests()), 1)
+            self.assertEqual(server.connections, 1)
+            self.assertLess(elapsed, 0.6)
+            ft._close_connection()
 
     def test_ut_fetch_tiles_055(self):  # trace: UT-fetch_tiles-055
-        cert, key = os.path.join(self.tmp, "cert.pem"), os.path.join(self.tmp, "key.pem")
-        subprocess.run(
-            ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-             "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert],
-            check=True, capture_output=True, timeout=60,
-        )
+        cert, key = self.make_cert()
         self._patch(ft, "_FIRST_WAIT_S", 1.0)
         self._patch(ft, "_WAIT_CAP_S", 1.0)
         server = self.start_server(tls=(cert, key))
@@ -1501,6 +1552,7 @@ class FetchOneTest(FetchCase):
             value, _, elapsed = self.fetch(os.path.join(self.tmp, "tiles-a"))
             self.assert_stop(value, server, "tls_verify", "TLS の証明書の検証の失敗（self-signed certificate）", 0)
             self.assertEqual(server.requests(), [])
+            self.assertEqual(server.handshakes, 1)
             self.assertLess(elapsed, 0.9)
         self.reset_state()
         ft._close_connection()
