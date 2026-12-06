@@ -13,9 +13,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
@@ -62,6 +64,153 @@ def small_mesh_tile_range(mesh, z):
 def grid(xs, ys):
     """x の範囲と y の範囲のすべての組の集合。"""
     return {(x, y) for x in xs for y in ys}
+
+
+DEFAULT_LM = "Wed, 21 Oct 2015 07:28:00 GMT"  # UNIX 時刻 1445412480
+DEFAULT_LM_TS = 1445412480
+TILE_PATH = "/xyz/dem_png/14/100/200.png"
+
+
+class MockServer:
+    """UT 4.1 の「模擬サーバー」。パスごとの台本を返し、受けた要求を記録する。"""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._scripts = {}
+        self._counts = {}
+        self._records = []
+        self.close_after_each = False  # UT-fetch_tiles-046: どの応答の後にもハンドラの側で接続を切る
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                server._handle(self)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def url(self):
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}/xyz"
+
+    def script(self, path, responses):
+        with self._cond:
+            self._scripts[path] = list(responses)
+
+    def requests(self):
+        with self._cond:
+            return [dict(r) for r in self._records]
+
+    def wait_done(self, index, timeout):
+        """index 番目の要求の記録が確定する（ハンドラが記録を終える）まで timeout 秒まで待つ。"""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while not (len(self._records) > index and self._records[index]["done"] is not None):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cond.wait(left)
+            return True
+
+    def close(self):
+        with self._cond:
+            for responses in self._scripts.values():
+                for r in responses:
+                    if "hold" in r:
+                        r["hold"].set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def _handle(self, h):
+        received = time.monotonic()
+        path = h.path
+        with self._cond:
+            n = self._counts.get(path, 0)
+            self._counts[path] = n + 1
+            script = self._scripts.get(path)
+            resp = script[min(n, len(script) - 1)] if script else {}
+            rec = {
+                "path": path,
+                "user_agent": h.headers.get("User-Agent"),
+                "if_modified_since": h.headers.get("If-Modified-Since"),
+                "port": h.client_address[1],
+                "received": received,
+                "done": None,
+                "sent": None,
+            }
+            self._records.append(rec)
+            self._cond.notify_all()
+        sent = 0
+        try:
+            sent = self._respond(h, resp)
+        except OSError:
+            h.close_connection = True
+        if self.close_after_each:
+            h.close_connection = True
+        with self._cond:
+            rec["done"] = time.monotonic()
+            rec["sent"] = sent
+            self._cond.notify_all()
+
+    def _respond(self, h, resp):
+        """応答を送り、送った本文のバイト数を返す。応答を返さずに切るときは接続を切る印を立てる。"""
+        if "delay" in resp:
+            time.sleep(resp["delay"])
+        if "wait_for" in resp:
+            deadline = time.monotonic() + 5
+            with self._cond:
+                while self._counts.get(resp["wait_for"], 0) == 0 and time.monotonic() < deadline:
+                    self._cond.wait(deadline - time.monotonic())
+        if "hold" in resp and not resp["hold"].wait(60):
+            h.close_connection = True
+            return 0
+        if resp.get("close"):
+            h.close_connection = True
+            return 0
+        status = resp.get("status", 200)
+        headers = dict(resp.get("headers", {}))
+        if status == 200 and "Last-Modified" not in headers:
+            headers["Last-Modified"] = DEFAULT_LM
+        body = resp.get("body", b"PNG")
+        h.send_response(status)
+        for name, value in headers.items():
+            if value is not None:
+                h.send_header(name, value)
+        if status != 304:
+            h.send_header("Content-Length", str(len(body)))
+        h.end_headers()
+        if status == 304:
+            return 0
+        if "body_hold" in resp:
+            time.sleep(resp["body_hold"])
+            h.close_connection = True
+            return 0
+        if "body_cut" in resp:
+            h.wfile.write(body[: resp["body_cut"]])
+            h.wfile.flush()
+            h.close_connection = True
+            return resp["body_cut"]
+        h.wfile.write(body)
+        h.wfile.flush()
+        return len(body)
+
+
+def run_thread(fn):
+    """fn を daemon のスレッドで動かし、(スレッド, 結果の入れ物) を返す。結果は box['value']。"""
+    box = {}
+
+    def target():
+        box["value"] = fn()
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    return t, box
 
 
 class ChildResult(NamedTuple):
@@ -219,6 +368,19 @@ class FetchCase(unittest.TestCase):
     def use_small_ranges(self):
         """mesh_tile_range を UT 4.1 の「小さな範囲」の関数に差し替える（ケースの後に戻す）。"""
         self._patch(ft, "mesh_tile_range", small_mesh_tile_range)
+
+    def start_server(self):
+        """模擬サーバーを起こし、_BASE_URL をその URL に差し替える（ケースが途中で失敗しても止める）。"""
+        server = MockServer()
+        self.addCleanup(server.close)
+        self._patch(ft, "_BASE_URL", server.url())
+        return server
+
+    def short_waits(self, first=0.05, cap=0.4, timeout=0.5):
+        """待ちを照らすケースの定数（UT 4.1 の「同じプロセス」）。"""
+        self._patch(ft, "_FIRST_WAIT_S", first)
+        self._patch(ft, "_WAIT_CAP_S", cap)
+        self._patch(ft, "_TIMEOUT_S", timeout)
 
     def skip_if_root(self):
         if os.geteuid() == 0:
@@ -781,6 +943,320 @@ class RecordCacheTest(FetchCase):
                 self.assertEqual(
                     spy.call_args.args[0], ["git", "-C", str(ROOT), "describe", "--tags", "--dirty", "--always"]
                 )
+
+
+class FetchOneTest(FetchCase):
+    def fetch(self, tiles_dir, tile=(100, 200), gate=None):
+        """fetch_one_tile を DEM10b に呼び、(戻り値, キャッシュのパス, 呼んでから返るまでの秒) を返す。"""
+        path = ft._cache_path(tiles_dir, "DEM10b", tile)
+        start = time.monotonic()
+        value = ft.fetch_one_tile("DEM10b", tile, path, "UA/1", gate if gate is not None else ft._Gate(0))
+        return value, path, time.monotonic() - start
+
+    def assert_stop(self, value, server, why, last, retries):
+        """_Stop を欄ごとに照らす（path・reason は 'file' でないので None）。"""
+        self.assertIsInstance(value, ft._Stop)
+        url = server.url() + "/dem_png/14/100/200.png"
+        self.assertEqual(
+            (value.why, value.kind, value.tile, value.url, value.last, value.retries, value.path, value.reason),
+            (why, "DEM10b", (100, 200), url, last, retries, None, None),
+        )
+
+    def test_ut_fetch_tiles_019(self):  # trace: UT-fetch_tiles-019
+        server = self.start_server()
+        value, path, _ = self.fetch(os.path.join(self.tmp, "tiles"))
+        self.assertEqual(value, "fetched")
+        self.assertEqual(path, os.path.join(self.tmp, "tiles", "dem_png", "14", "100", "200.png"))
+        self.assertEqual(read_bytes(path), b"PNG")
+        self.assertEqual(os.stat(path).st_mtime, DEFAULT_LM_TS)
+        reqs = server.requests()
+        self.assertEqual([r["path"] for r in reqs], [TILE_PATH])
+        self.assertEqual((reqs[0]["user_agent"], reqs[0]["if_modified_since"]), ("UA/1", None))
+
+    def test_ut_fetch_tiles_020(self):  # trace: UT-fetch_tiles-020
+        server = self.start_server()
+        server.script(TILE_PATH, [{"status": 304}])
+        tiles = os.path.join(self.tmp, "tiles")
+        path = ft._cache_path(tiles, "DEM10b", (100, 200))
+        self.write(path, b"old")
+        os.utime(path, (DEFAULT_LM_TS, DEFAULT_LM_TS))
+        value, _, _ = self.fetch(tiles)
+        self.assertEqual(value, "unchanged")
+        self.assertEqual([r["if_modified_since"] for r in server.requests()], [DEFAULT_LM])
+        self.assertEqual(read_bytes(path), b"old")
+        self.assertEqual(os.stat(path).st_mtime, DEFAULT_LM_TS)
+
+    def test_ut_fetch_tiles_021(self):  # trace: UT-fetch_tiles-021
+        server = self.start_server()
+        server.script(TILE_PATH, [{"status": 404}])
+        tiles = os.path.join(self.tmp, "tiles")
+        path = ft._cache_path(tiles, "DEM10b", (100, 200))
+        self.write(path, b"old")
+        value, _, _ = self.fetch(tiles)
+        self.assertEqual(value, "missing")
+        self.assertEqual(read_bytes(path), b"old")
+
+    def test_ut_fetch_tiles_022(self):  # trace: UT-fetch_tiles-022
+        cases = [
+            ("a", [{"status": 403}], "immediate", "HTTP 403"),
+            ("b", [{"status": 301, "headers": {"Location": "/xyz/x.png"}}], "unexpected",
+             "HTTP 301（Location: /xyz/x.png）"),
+            ("c", [{"status": 206}], "unexpected", "HTTP 206"),
+            ("d", [{"status": 304}], "unexpected", "HTTP 304（If-Modified-Since を付けていない要求）"),
+            ("e", [{"headers": {"Last-Modified": None}}], "no_last_modified", "HTTP 200（Last-Modified: なし）"),
+            ("f", [{"headers": {"Last-Modified": "garbage"}}], "no_last_modified",
+             "HTTP 200（Last-Modified: garbage）"),
+        ]
+        for label, responses, why, last in cases:
+            with self.subTest(label):
+                server = self.start_server()
+                server.script(TILE_PATH, responses)
+                tiles = os.path.join(self.fresh_dir(label), "tiles")
+                path = ft._cache_path(tiles, "DEM10b", (100, 200))
+                if label == "e":
+                    self.write(path, b"old")
+                    os.utime(path, (1000000000, 1000000000))
+                value, _, _ = self.fetch(tiles)
+                self.assert_stop(value, server, why, last, 0)
+                self.assertEqual([r["path"] for r in server.requests()], [TILE_PATH])
+                if label == "e":
+                    self.assertEqual(read_bytes(path), b"old")
+                    self.assertEqual(os.stat(path).st_mtime, 1000000000)
+        with self.subTest("g"):
+            server = self.start_server()
+            tiles = os.path.join(self.fresh_dir("g"), "tiles")
+            path = ft._cache_path(tiles, "DEM10b", (100, 200))
+            os.makedirs(path)
+            value, _, _ = self.fetch(tiles)
+            self.assertIsInstance(value, ft._Stop)
+            self.assertEqual((value.why, value.reason), ("file", "ファイルでない"))
+            self.assertEqual(server.requests(), [])
+        with self.subTest("h"):
+            self.short_waits()
+            server = self.start_server()
+            server.script(TILE_PATH, [{"headers": {"Last-Modified": None}, "body_hold": 2.0}])
+            value, _, elapsed = self.fetch(os.path.join(self.fresh_dir("h"), "tiles"))
+            self.assert_stop(value, server, "no_last_modified", "HTTP 200（Last-Modified: なし）", 0)
+            self.assertEqual(len(server.requests()), 1)
+            self.assertLess(elapsed, 0.3)
+
+    def test_ut_fetch_tiles_023(self):  # trace: UT-fetch_tiles-023
+        self.short_waits()
+        held = {"headers": {}, "body_hold": 2.0}
+        with self.subTest("a"):
+            server = self.start_server()
+            server.script(TILE_PATH, [{"status": 503}] * 6)
+            value, _, _ = self.fetch(os.path.join(self.fresh_dir("a"), "tiles"))
+            self.assert_stop(value, server, "retry_exceeded", "HTTP 503", 5)
+            reqs = server.requests()
+            self.assertEqual(len(reqs), 6)
+            for k, wait in enumerate((0.05, 0.1, 0.2, 0.4, 0.4)):
+                self.assertGreaterEqual(reqs[k + 1]["received"] - reqs[k]["done"], wait - 0.02, k)
+        retried = [
+            ("b", [{"status": 502}, {}]),
+            ("c", [{"delay": 1.0}, {}]),
+            ("d", [{"close": True}, {}]),
+        ]
+        for label, responses in retried:
+            with self.subTest(label):
+                server = self.start_server()
+                server.script(TILE_PATH, responses)
+                value, _, _ = self.fetch(os.path.join(self.fresh_dir(label), "tiles"))
+                self.assertEqual(value, "fetched")
+                self.assertEqual(len(server.requests()), 2)
+        with self.subTest("e"):
+            server = self.start_server()
+            server.script(TILE_PATH, [{"status": 500}] * 6)
+            value, _, _ = self.fetch(os.path.join(self.fresh_dir("e"), "tiles"))
+            self.assert_stop(value, server, "retry_exceeded", "HTTP 500", 5)
+        fast = [
+            ("f", {**held, "status": 403}, "immediate", "HTTP 403"),
+            ("g", {**held, "status": 429, "headers": {"Retry-After": "1"}}, "retry_after",
+             "HTTP 429（Retry-After: 1）"),
+        ]
+        for label, response, why, last in fast:
+            with self.subTest(label):
+                server = self.start_server()
+                server.script(TILE_PATH, [response])
+                value, _, elapsed = self.fetch(os.path.join(self.fresh_dir(label), "tiles"))
+                self.assert_stop(value, server, why, last, 0)
+                self.assertEqual(len(server.requests()), 1)
+                self.assertLess(elapsed, 0.3)
+        with self.subTest("h"):
+            self._patch(ft, "_TIMEOUT_S", 5.0)
+            server = self.start_server()
+            server.script(TILE_PATH, [{"body": b"ABCDEFGHIJ", "body_cut": 3}, {}])
+            tiles = os.path.join(self.fresh_dir("h"), "tiles")
+            value, path, elapsed = self.fetch(tiles)
+            self.assertEqual(value, "fetched")
+            self.assertTrue(server.wait_done(0, 1.0))
+            reqs = server.requests()
+            self.assertEqual(len(reqs), 2)
+            self.assertEqual(reqs[0]["sent"], 3)
+            self.assertLess(elapsed, 2.0)
+            self.assertEqual(read_bytes(path), b"PNG")
+
+    def test_ut_fetch_tiles_024(self):  # trace: UT-fetch_tiles-024
+        self.short_waits()
+        with self.subTest("a"):
+            server = self.start_server()
+            server.script(TILE_PATH, [{"status": 429, "headers": {"Retry-After": "1"}}])
+            value, _, elapsed = self.fetch(os.path.join(self.fresh_dir("a"), "tiles"))
+            self.assert_stop(value, server, "retry_after", "HTTP 429（Retry-After: 1）", 0)
+            self.assertEqual(len(server.requests()), 1)
+            self.assertLess(elapsed, 0.3)
+        with self.subTest("b"):
+            server = self.start_server()
+            server.script(TILE_PATH, [{"status": 503, "headers": {"Retry-After": "0"}}, {}])
+            value, _, _ = self.fetch(os.path.join(self.fresh_dir("b"), "tiles"))
+            self.assertEqual(value, "fetched")
+            reqs = server.requests()
+            self.assertGreaterEqual(reqs[1]["received"] - reqs[0]["done"], 0.03)
+
+    def gate_cleanup(self, gate, events):
+        """025 の後始末: 待たせている Event を set し、_Gate の stop() を別のスレッドで呼んで 5 秒まで待つ。"""
+        for e in events:
+            e.set()
+        t, _ = run_thread(gate.stop)
+        t.join(5)
+
+    def test_ut_fetch_tiles_025(self):  # trace: UT-fetch_tiles-025
+        with self.subTest("a"):
+            gate, times = ft._Gate(100), []
+            try:
+                workers = [run_thread(lambda: [gate.send(lambda: times.append(time.monotonic())) for _ in range(2)])
+                           for _ in range(2)]
+                for t, _ in workers:
+                    t.join(5)
+                    self.assertFalse(t.is_alive())
+                self.assertEqual([box["value"] for _, box in workers], [[True, True], [True, True]])
+                times.sort()
+                self.assertEqual(len(times), 4)
+                for a, b in zip(times, times[1:], strict=False):
+                    self.assertGreaterEqual(b - a, 0.09)
+            finally:
+                self.gate_cleanup(gate, [])
+        with self.subTest("b"):
+            gate, times, marks = ft._Gate(0), [], {}
+            try:
+
+                def pause():
+                    marks["pause"] = time.monotonic()
+                    gate.pause(0.3)
+
+                p, _ = run_thread(pause)
+                p.join(5)
+                self.assertFalse(p.is_alive())
+                s, box = run_thread(lambda: gate.send(lambda: times.append(time.monotonic())))
+                s.join(5)
+                self.assertFalse(s.is_alive())
+                self.assertIs(box["value"], True)
+                self.assertGreaterEqual(times[0] - marks["pause"], 0.28)
+            finally:
+                self.gate_cleanup(gate, [])
+        with self.subTest("c"):
+            gate, times, marks = ft._Gate(0), [], {}
+            try:
+                p, _ = run_thread(lambda: gate.pause(10))
+                p.join(5)
+                self.assertFalse(p.is_alive())
+
+                def send():
+                    value = gate.send(lambda: times.append(time.monotonic()))
+                    marks["send_returned"] = time.monotonic()
+                    return value
+
+                s, box = run_thread(send)
+                time.sleep(0.1)
+
+                def stop():
+                    marks["stop"] = time.monotonic()
+                    gate.stop()
+
+                st, _ = run_thread(stop)
+                st.join(5)
+                self.assertFalse(st.is_alive())
+                s.join(5)
+                self.assertFalse(s.is_alive())
+                self.assertIs(box["value"], False)
+                self.assertLess(marks["send_returned"] - marks["stop"], 0.3)
+                self.assertEqual(times, [])
+                sl, sbox = run_thread(lambda: gate.sleep(10))
+                sl.join(5)
+                self.assertFalse(sl.is_alive())
+                self.assertIs(sbox["value"], False)
+            finally:
+                self.gate_cleanup(gate, [])
+        for label in ("d", "e"):
+            with self.subTest(label):
+                self.check_lock_during_send(label)
+
+    def check_lock_during_send(self, label):
+        """025 の (d)(e): A の送信の途中に C の pause・stop が割り込まないこと。"""
+        gate, marks = ft._Gate(0), {}
+        go, entered, c_ready = threading.Event(), threading.Event(), threading.Event()
+        try:
+
+            def do_send_a():
+                entered.set()
+                go.wait(5)
+                marks["a_end"] = time.monotonic()
+
+            a, _ = run_thread(lambda: gate.send(do_send_a))
+            self.assertTrue(entered.wait(5))
+
+            def call_c():
+                c_ready.set()
+                marks["c_call"] = time.monotonic()
+                if label == "d":
+                    gate.pause(0.5)
+                else:
+                    gate.stop()
+                marks["c_returned"] = time.monotonic()
+
+            c, _ = run_thread(call_c)
+            self.assertTrue(c_ready.wait(5))
+
+            def set_go():
+                marks["set"] = time.monotonic()
+                go.set()
+
+            timer = threading.Timer(0.2, set_go)
+            timer.daemon = True
+            timer.start()
+            c.join(5)
+            self.assertFalse(c.is_alive())
+            self.assertLess(marks["c_call"], marks["set"])
+            self.assertGreaterEqual(marks["c_returned"], marks["a_end"])
+            self.assertGreaterEqual(marks["c_returned"], marks["set"])
+            a.join(5)
+            if label == "e":
+                called = []
+                b, box = run_thread(lambda: gate.send(lambda: called.append(True)))
+                b.join(5)
+                self.assertFalse(b.is_alive())
+                self.assertIs(box["value"], False)
+                self.assertEqual(called, [])
+        finally:
+            self.gate_cleanup(gate, [go])
+
+    def test_ut_fetch_tiles_046(self):  # trace: UT-fetch_tiles-046
+        self._patch(ft, "_FIRST_WAIT_S", 1.0)
+        self._patch(ft, "_WAIT_CAP_S", 1.0)
+        server = self.start_server()
+        server.close_after_each = True
+        gate = ft._Gate(0)
+        tiles = os.path.join(self.tmp, "tiles")
+        first, _, _ = self.fetch(tiles, (100, 200), gate)
+        time.sleep(0.1)
+        second, _, elapsed = self.fetch(tiles, (100, 201), gate)
+        self.assertEqual((first, second), ("fetched", "fetched"))
+        self.assertTrue(server.wait_done(1, 1.0))
+        reqs = server.requests()
+        self.assertEqual(len(reqs), 2)
+        self.assertTrue(all(r["done"] is not None and r["sent"] == 3 for r in reqs))
+        self.assertNotEqual(reqs[0]["port"], reqs[1]["port"])
+        self.assertLess(elapsed, 0.5)
 
 
 if __name__ == "__main__":

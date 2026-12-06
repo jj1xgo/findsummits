@@ -4,16 +4,21 @@
 import datetime
 import email.utils
 import errno
+import functools
+import http.client
 import math
 import os
 import re
+import select
 import shlex
+import ssl
 import stat
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+import urllib.parse
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, NoReturn
 
@@ -489,6 +494,196 @@ def save_tile(body: bytes, last_modified: float, path: str) -> None:
     except OSError:
         _remove_quietly(tmp)
         raise
+
+
+class _Gate:
+    """ワーカーの間で共有する待ちと間隔の状態（LLD 4.1.2・4.1.3 の _Gate）。属性は cond を持って読み書きする。"""
+
+    def __init__(self, interval_ms: int) -> None:
+        self.cond = threading.Condition()
+        self.interval_s = interval_ms / 1000
+        self.next_start = 0.0
+        self.pause_until = 0.0
+        self.stopping = False
+
+    def send(self, do_send: Callable[[], None]) -> bool:
+        """始めてよくなるまで待ち、cond を持ったまま do_send() を呼んで真を返す。止まるなら呼ばずに偽。"""
+        with self.cond:
+            while True:
+                if self.stopping:
+                    return False
+                now = time.monotonic()
+                t = max(self.next_start, self.pause_until)
+                if now >= t:
+                    try:
+                        do_send()
+                    finally:
+                        self.next_start = time.monotonic() + self.interval_s
+                    return True
+                self.cond.wait(t - now)
+
+    def pause(self, seconds: float) -> None:
+        """429・503 の待ちのあいだ、全ワーカーに新しい要求を出させない。"""
+        with self.cond:
+            self.pause_until = max(self.pause_until, time.monotonic() + seconds)
+            self.cond.notify_all()
+
+    def sleep(self, seconds: float) -> bool:
+        """そのワーカーだけが待つ。止まるなら待ちを切り上げて偽を返す。"""
+        deadline = time.monotonic() + seconds
+        with self.cond:
+            while not self.stopping and time.monotonic() < deadline:
+                self.cond.wait(deadline - time.monotonic())
+            return not self.stopping
+
+    def stop(self) -> None:
+        with self.cond:
+            self.stopping = True
+            self.cond.notify_all()
+
+    def restart(self) -> None:
+        """段の始めに止まりを解く（next_start と pause_until は引き継ぐ）。"""
+        with self.cond:
+            self.stopping = False
+
+
+def _connection() -> tuple[http.client.HTTPConnection, str]:
+    """スレッドの接続と、_BASE_URL のパスの部分（LLD 4.1.3 の fetch_one_tile の「接続」）。"""
+    parts = urllib.parse.urlsplit(_BASE_URL)
+    key = (parts.scheme, parts.hostname, parts.port)
+    if getattr(_local, 'conn', None) is not None and getattr(_local, 'key', None) != key:
+        _close_connection()
+    conn = getattr(_local, 'conn', None)
+    if conn is None:
+        if parts.scheme == 'https':
+            conn = http.client.HTTPSConnection(
+                parts.hostname, parts.port, timeout=_TIMEOUT_S, context=ssl.create_default_context()
+            )
+        else:
+            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=_TIMEOUT_S)
+        _local.conn = conn
+        _local.key = key
+    return conn, parts.path
+
+
+def _read_or_drop(resp: http.client.HTTPResponse) -> None:
+    """304・404 の本文を読み捨てる。失敗は無視して接続を捨てる。"""
+    try:
+        resp.read()
+    except (OSError, http.client.HTTPException):
+        _close_connection()
+        return
+    if resp.will_close:
+        _close_connection()
+
+
+def fetch_one_tile(kind: str, tile: tuple[int, int], path: str, user_agent: str, gate: _Gate) -> str | _Stop | None:
+    """1 枚のタイルを要求する（LLD 4.1.3 の fetch_one_tile）。ワーカーのスレッドで動き、キャッシュは消さない。"""
+    service, z = _KINDS[kind]
+    x, y = tile
+    tail = f'/{service}/{z}/{x}/{y}.png'
+    url = f'{_BASE_URL}{tail}'
+    headers = {'User-Agent': user_agent}
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        st = None
+    except OSError as e:
+        return _Stop('file', kind, tile, url, '', 0, path, _reason(e))
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        return _Stop('file', kind, tile, url, '', 0, path, 'ファイルでない')
+    has_ims = st is not None
+    if has_ims:
+        headers['If-Modified-Since'] = email.utils.formatdate(st.st_mtime, usegmt=True)
+
+    retries = 0
+    while True:
+        conn, base_path = _connection()
+        if conn.sock is not None and select.select([conn.sock], [], [], 0)[0]:
+            conn.close()  # 使っていない keep-alive の接続にサーバーが切断か想定外のデータを送った
+        resp: http.client.HTTPResponse | None = None
+        failure = None
+        lm = None
+        body = b''
+        try:
+            if conn.sock is None:
+                conn.connect()
+            if not gate.send(functools.partial(conn.request, 'GET', base_path + tail, headers=headers)):
+                return None
+            resp = conn.getresponse()
+            if resp.status == 200:
+                lm = _parse_http_date(resp.getheader('Last-Modified'))
+                if lm is None:
+                    _close_connection()
+                else:
+                    body = resp.read()
+                    if resp.will_close:
+                        _close_connection()
+            elif resp.status in (304, 404):
+                _read_or_drop(resp)
+            else:
+                _close_connection()
+        except TimeoutError:
+            failure = f'タイムアウト（{int(_TIMEOUT_S)} 秒）'
+        except (OSError, http.client.HTTPException) as e:
+            failure = f'通信の失敗: {type(e).__name__}'
+        if failure is not None:
+            _close_connection()
+            resp = None
+            last = failure
+        else:
+            assert resp is not None
+            s = resp.status
+            last = _last_text(resp, has_ims)
+
+            def stop(why: str, n: int = retries, last: str = last) -> _Stop:
+                return _Stop(why, kind, tile, url, last, n)
+
+            if s == 200:
+                if lm is None:
+                    return stop('no_last_modified')
+                try:
+                    save_tile(body, lm, path)
+                except OSError as e:
+                    return _Stop('file', kind, tile, url, last, retries, e.filename or path, _reason(e))
+                return 'fetched'
+            if s == 304:
+                return 'unchanged' if has_ims else stop('unexpected')
+            if s == 404:
+                return 'missing'
+            if not 500 <= s <= 599 and s != 429:
+                return stop('immediate') if 400 <= s <= 499 else stop('unexpected')
+
+        retries += 1
+        if retries > _MAX_RETRIES:
+            return _Stop('retry_exceeded', kind, tile, url, last, _MAX_RETRIES)
+        ra = _parse_retry_after(resp.getheader('Retry-After')) if resp is not None else None
+        wait = _retry_wait(retries, ra)
+        if wait is None:
+            return _Stop('retry_after', kind, tile, url, last, retries - 1)
+        if resp is not None and resp.status in (429, 503):
+            gate.pause(wait)
+        elif not gate.sleep(wait):
+            return None
+
+
+def _last_text(resp: http.client.HTTPResponse, has_ims: bool) -> str:
+    """_Stop.last の文（LLD 4.1.3 の fetch_one_tile の「last の文」）。応答があるとき。"""
+    s = resp.status
+    text = f'HTTP {s}'
+    retry_after = resp.getheader('Retry-After')
+    if retry_after is not None:
+        text += f'（Retry-After: {retry_after}）'
+    location = resp.getheader('Location')
+    if 300 <= s <= 399 and location is not None:
+        text += f'（Location: {location}）'
+    if s == 304 and not has_ims:
+        text += '（If-Modified-Since を付けていない要求）'
+    if s == 200:
+        raw = resp.getheader('Last-Modified')
+        if _parse_http_date(raw) is None:
+            text += f'（Last-Modified: {raw if raw is not None else "なし"}）'
+    return text
 
 
 def _software_version() -> tuple[str, str | None]:
