@@ -243,6 +243,146 @@ def g4(path):
     return err(f"同じ名前のログファイルが既にある: {path}", "1 秒以上おいて起動し直す")
 
 
+def config_opt(path):
+    """{config_opt}。--config を渡したときは空白 1 つと --config と空白 1 つと設定ファイルのパス（引用）。"""
+    return f" --config {quote(path)}" if path else ""
+
+
+def fc1(path, codes, *, record_exists, opt=""):
+    """FC1。codes は記録に無いコード（昇順）か、記録が無いときは要るメッシュ。"""
+    joined = " ".join(codes)
+    if record_exists:
+        what = f"取得完了の記録に無いメッシュがある: {path}（{len(codes)} 件: {joined}）"
+    elif codes:
+        what = f"取得完了の記録が無い: {path}（要るメッシュ {len(codes)} 件: {joined}）"
+    else:
+        what = f"取得完了の記録が無い: {path}"
+    return err(
+        what,
+        f"venv/bin/python3 scripts/fetch_tiles.py{opt} を --mesh なしで起動して取得を終えてから、"
+        "もう一度起動する（足りないメッシュだけを取るなら、それらを --mesh で指定する）",
+    )
+
+
+def fc2(path, detail, opt=""):
+    return err(
+        f"取得完了の記録が読めないか、書式が違う: {path}: {detail}",
+        f"{path} を消してから、venv/bin/python3 scripts/fetch_tiles.py{opt} を --mesh なしで起動し直す"
+        "（--mesh を付けると、記録はそのメッシュだけになる）",
+    )
+
+
+def pc1(path, action):
+    return err(f"起動前提条件のファイルが無い: {path}", action)
+
+
+def pc1_key_col(path, n_minus_1, opt=""):
+    """PC1 の未確定リスト。n_minus_1 が 3 なら --phase 2、4 以上なら --phase 3 --n {n_minus_1}。"""
+    first = f"--phase 2{opt}" if n_minus_1 == 3 else f"--phase 3 --n {n_minus_1}{opt}"
+    return pc1(
+        path,
+        f"先に scripts/run_pipeline.sh {first} を起動する。前の段で未確定のピークが無ければ、このファイルは作られない。"
+        f"そのときは --phase 3 は要らず、scripts/run_pipeline.sh --phase 4{opt} を起動する",
+    )
+
+
+def pc1_merged(path, opt=""):
+    return pc1(path, f"先に scripts/run_pipeline.sh --phase 2{opt} を起動する（通しの実行でもよい）")
+
+
+def pc1_summits(path):
+    return pc1(
+        path,
+        "SOTA サミットリスト CSV を https://www.sotadata.org.uk/summitslist.csv から入手して "
+        f"{path} に置いてから、もう一度起動する",
+    )
+
+
+def pc2(ref_dir):
+    return err(
+        f"山岳データ登録変更リストが無い: {ref_dir}/sota_updatelist_YYYY.xhtml（YYYY は半角の数字 4 桁）",
+        f"入手の入口のページ（https://little-ctc.com/sota_hp/）から年のページをブラウザで保存し、{ref_dir} の直下に "
+        "sota_updatelist_YYYY.xhtml の名前で置いてから、もう一度起動する"
+        "（保存のときに「ウェブページ、完全」などで別の名前にならないようにする）",
+    )
+
+
+def pc3(path, reason):
+    return err(
+        f"起動前提条件のファイルか置き場を確かめられない: {path}: {reason}",
+        f"{path} とその親のディレクトリの権限、シンボリックリンクならその先を確かめて直してから、もう一度起動する",
+    )
+
+
+def excluded_guide(opt=""):
+    return (
+        "権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、もう一度起動する。"
+        "無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、"
+        f"venv/bin/python3 scripts/preprocess_boundaries.py{opt} --rebuild を起動して正常に終えてから、もう一度起動する"
+        "（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）"
+    )
+
+
+def default_guide(path):
+    return f"ファイル {path} があり、読み取れることを確かめる"
+
+
+def r1(path, guide):
+    return err(f"メッシュコードのリストが無い: {path}", guide)
+
+
+def r2(path, reason, guide):
+    return err(f"メッシュコードのリストを読めない: {path}: {reason}", guide)
+
+
+def r3(path, line_no, line, guide):
+    return err(f"メッシュコードのリストの {line_no} 行目が 4 桁の数字でない: {path}: {line}", guide)
+
+
+def a4(path, line_no, line):
+    """A4。line が None のときは {line} を比べない（NUL を含む行）ので、正規表現を返す。"""
+    action = "1 行に 4 桁のメッシュコードを 1 つずつ書く。空行と # で始まる行は読まない"
+    if line is None:
+        head = re.escape(f"ERROR: --mesh のファイルの {line_no} 行目が 4 桁の数字でない: {path}: ")
+        return re.compile(f"^{head}[^\n]*\n{re.escape(f'対処: {action}')}\n$")
+    return err(f"--mesh のファイルの {line_no} 行目が 4 桁の数字でない: {path}: {line}", action)
+
+
+def a5(path):
+    return err(
+        f"--mesh のファイルにメッシュコードが 1 つも無い: {path}",
+        "1 行に 4 桁のメッシュコードを 1 つずつ書く。空行と # で始まる行は読まない",
+    )
+
+
+# メッシュの読み方のテストベクトル（LLD 2.1.3。ID・ファイルの中身・結果）。
+# 結果: コードの集合、(誤りの行の番号, {line}。None は比べない)、"utf8"（UTF-8 として読めない）
+BOM = b"\xef\xbb\xbf"
+MESH_VECTORS = [
+    ("MV-01", b"5339\n", {"5339"}),
+    ("MV-02", b" 5339 \r\n\t5340\n", {"5339", "5340"}),
+    ("MV-03", BOM + b"5339\n", {"5339"}),
+    ("MV-04", b"# c\n\n5339\n5339\n", {"5339"}),
+    ("MV-05", b"5339", {"5339"}),
+    ("MV-06", b"#only\n  \n", set()),
+    ("MV-07", b"", set()),
+    ("MV-08", b"#a\x00b\n5339\n", {"5339"}),
+    ("MV-09", b"5339\n53a9\n5340\n12\n", (2, "53a9")),
+    ("MV-10", b"5339\n" + BOM + b"5340\n", (2, "\ufeff5340")),
+    ("MV-11", BOM + BOM + b"5339\n", (1, "\ufeff5339")),
+    ("MV-12", b"53\x0039\n", (1, None)),
+    ("MV-13", "５３３９\n".encode(), (1, "５３３９")),
+    ("MV-14", b"5339\r5340\n", (1, "5339\r5340")),
+    ("MV-15", b"\x0b5339\n", (1, "\x0b5339")),
+    ("MV-16", b"\xff\xfe", "utf8"),
+    ("MV-17", b"\xed\xa0\x80\n", "utf8"),
+    ("MV-18", b"#\xf4\x90\x80\x80\n5339\n", "utf8"),
+    ("MV-19", b"#\xf8\x88\x80\x80\x80\n5339\n", "utf8"),
+    ("MV-20", b"#\xc0\x80\n5339\n", "utf8"),
+    ("MV-21", b" # c\n5339\n", {"5339"}),
+]
+
+
 class PipelineCase(unittest.TestCase):
     """各テストのクラスの基底。UT 5.1 の共通の準備（一時のソースツリー・スタブ・一時の設定・前回の出力・起動）。"""
 
@@ -395,6 +535,50 @@ class PipelineCase(unittest.TestCase):
     def assert_nothing_removed(self, tmp, before):
         self.assertEqual(before - self.previous_files(tmp), set(), "前回の出力が消えている")
 
+    def data(self, tmp):
+        return self.data_of[tmp]
+
+    def put(self, tmp, rel, content=""):
+        """<data>/<rel> を書く（親のディレクトリも作る。bytes ならそのまま）。"""
+        path = self.data(tmp) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return path
+
+    def remove(self, tmp, rel):
+        (self.data(tmp) / rel).unlink()
+
+    def assert_msg(self, actual, expected):
+        """メッセージの照らし。expected は文字列（完全一致）か、{line} を比べないときの正規表現。"""
+        if isinstance(expected, re.Pattern):
+            self.assertRegex(actual, expected)
+        else:
+            self.assertEqual(actual, expected)
+
+    def assert_stops(self, tmp, r, rc, expected, before):
+        """起動前提条件で止まるケースの共通の照らし: 終了コード、標準エラー出力、起動口の記録が無い、何も消さない。"""
+        self.assertEqual(r.returncode, rc)
+        self.assert_msg(r.stderr, expected)
+        self.assertEqual(self.launcher_calls(tmp), [])
+        self.assert_nothing_removed(tmp, before)
+
+    def assert_passes(self, tmp, r, phase4=False):
+        """「前提を通る」の照らし（UT が照らし方を書いていない入力）。"""
+        if phase4:
+            for text in (
+                "起動前提条件のファイル",
+                "山岳データ登録変更リスト",
+                "取得完了の記録",
+                "メッシュコードのリスト",
+            ):
+                self.assertNotIn(text, r.stderr)
+            self.assertEqual(self.launcher_calls(tmp), [])
+        else:
+            calls = self.launcher_calls(tmp)
+            self.assertGreaterEqual(len(calls), 1, f"起動口が起動されていない: {r.stderr!r}")
+            self.assertEqual(calls[0].name, "merge_peaks")
+            self.assertEqual(calls[0].args, ["--config", f"{tmp}/src/params/config.ini", "--check-land-peaks"])
+
     def assert_no_run(self, tmp, before):
         """設定解決より前に止まったケースの共通の照らし: スタブの記録が無い、ロックファイルが無い、何も消さない。"""
         self.assertEqual(self.calls(tmp), [])
@@ -529,6 +713,24 @@ class RunPipelineTest(PipelineCase):
             r = self.collect(proc, deadline)
             self.assertEqual(r.returncode, 2)
 
+        for label, make_stderr in (("i", "pipe"), ("ii", "closed")):
+            with self.subTest(f"{label} --phase 2"):
+                tmp = self.make_tree()
+                self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+                if make_stderr == "pipe":
+                    r_fd, w_fd = os.pipe()
+                    os.close(r_fd)
+                    try:
+                        proc, deadline = self.spawn(tmp, ["--phase", "2"], stdout=subprocess.PIPE, stderr=w_fd)
+                    finally:
+                        os.close(w_fd)
+                else:
+                    proc, deadline = self.spawn(
+                        tmp, ["--phase", "2"], stdout=subprocess.PIPE, stderr=None, preexec_fn=lambda: os.close(2)
+                    )
+                r = self.collect(proc, deadline)
+                self.assertEqual(r.returncode, 1)  # 141 でない
+
     # --- 入力ファイルの開き方（037 の (a)(b)(c)(e)。(f)(g)(h)(i) は Task 4、(d) は Task 5 で足す） ---
 
     def _check_mesh_stops(self, tmp, before, args, expected):
@@ -573,6 +775,62 @@ class RunPipelineTest(PipelineCase):
                 self._check_mesh_stops(tmp, self.previous_files(tmp), ["--phase", "2", "--mesh", path], a2(path))
                 readable, _, _ = select.select([listener], [], [], 0)
                 self.assertEqual(readable, [], "待ち受けのソケットへ接続が来た")
+        with self.subTest("f 記録がパイプ"):
+            tmp = self.make_tree(previous=True)
+            self.remove(tmp, "tiles/fetch_complete.txt")
+            before = self.previous_files(tmp)
+            os.mkfifo(self.data(tmp) / "tiles" / "fetch_complete.txt")
+            r = self.launch(tmp, ["--phase", "2"])
+            path = f"{tmp}/data/tiles/fetch_complete.txt"
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr, fc2(path, "通常のファイルでない"))
+            self.assertEqual([c.name for c in self.calls(tmp)], ["resolve_config"])
+            self.assert_nothing_removed(tmp, before)
+        with self.subTest("g ref の権限が 0o000"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限 0o000 のディレクトリも探索できる")
+            tmp = self.make_tree(phase34=True, previous=True)
+            before = self.previous_files(tmp)
+            ref = self.data(tmp) / "ref"
+            ref.chmod(0o000)
+            self.addCleanup(ref.chmod, 0o755)
+            r = self.launch(tmp, ["--phase", "4"])
+            expected = pc3(f"{tmp}/data/ref/summitslist.csv", "Permission denied") + pc3(
+                f"{tmp}/data/ref", "Permission denied"
+            )
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr, expected)
+            self.assertEqual([c.name for c in self.calls(tmp)], ["resolve_config"])
+            self.assert_nothing_removed(tmp, before)
+        with self.subTest("h tiles が通常のファイル"):
+            tmp = self.make_tree(previous=True)
+            before = self.previous_files(tmp)
+            shutil.rmtree(self.data(tmp) / "tiles")
+            (self.data(tmp) / "tiles").write_text("x")
+            r = self.launch(tmp, ["--phase", "2"])
+            expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", ["5339", "5340"], record_exists=False)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr, expected)
+            self.assertEqual([c.name for c in self.calls(tmp)], ["resolve_config"])
+            self.assert_nothing_removed(tmp, before)
+        with self.subTest("i 登録変更リストが読めないリンク"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限 0o000 のディレクトリも探索できる")
+            tmp = self.make_tree(phase34=True, previous=True)
+            before = self.previous_files(tmp)
+            locked = tmp / "locked"
+            locked.mkdir()
+            (locked / "x").write_text("x")
+            locked.chmod(0o000)
+            self.addCleanup(locked.chmod, 0o755)
+            self.put(tmp, "ref/sota_updatelist_2025.xhtml")
+            self.remove(tmp, "ref/sota_updatelist_2026.xhtml")
+            os.symlink(locked / "x", self.data(tmp) / "ref" / "sota_updatelist_2026.xhtml")
+            r = self.launch(tmp, ["--phase", "4"])
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stderr, pc3(f"{tmp}/data/ref/sota_updatelist_2026.xhtml", "Permission denied"))
+            self.assertEqual([c.name for c in self.calls(tmp)], ["resolve_config"])
+            self.assert_nothing_removed(tmp, before)
 
     def test_ut_run_pipeline_003(self):  # trace: UT-run_pipeline-003
         inputs = [
@@ -745,6 +1003,324 @@ class RunPipelineTest(PipelineCase):
         r = self.collect(proc, deadline)
         self.assertEqual(r.returncode, 1)  # 141 でない
         self.assert_log_end(self.log_lines(self.log_file(tmp)), 1)
+
+    # --- 起動前提条件 ---
+
+    def test_ut_run_pipeline_005(self):  # trace: UT-run_pipeline-005
+        for vid, content, result in MESH_VECTORS:
+            with self.subTest(f"a {vid}"):  # --mesh として読む
+                tmp = self.make_tree(previous=True)
+                before = self.previous_files(tmp)
+                (tmp / "work" / "v.txt").write_bytes(content)
+                path = f"{tmp}/work/v.txt"
+                self.put(tmp, "tiles/fetch_complete.txt", "")  # 空の記録（読んだ集合を外から見る）
+                r = self.launch(tmp, ["--phase", "2", "--mesh", "v.txt"])
+                if isinstance(result, set) and result:
+                    expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", sorted(result), record_exists=True)
+                    self.assert_stops(tmp, r, 1, expected, before)
+                elif isinstance(result, set):
+                    self.assert_stops(tmp, r, 2, a5(path), before)
+                    self.assertEqual(r.stdout, b"")
+                elif result == "utf8":
+                    self.assert_stops(tmp, r, 2, a3(path, "UTF-8 として読めない"), before)
+                    self.assertEqual(r.stdout, b"")
+                else:
+                    self.assert_stops(tmp, r, 2, a4(path, *result), before)
+                    self.assertEqual(r.stdout, b"")
+            with self.subTest(f"b {vid}"):  # 日本全土のリストとして読む
+                tmp = self.make_tree(previous=True)
+                before = self.previous_files(tmp)
+                list_path = tmp / "src" / "params" / "mesh_list_japan.txt"
+                list_path.write_bytes(content)
+                self.put(tmp, "tiles/fetch_complete.txt", "")
+                r = self.launch(tmp, [])
+                guide = default_guide(str(list_path))
+                if isinstance(result, set) and result:
+                    expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", sorted(result), record_exists=True)
+                    self.assert_stops(tmp, r, 1, expected, before)
+                elif isinstance(result, set):
+                    self.assertNotIn("メッシュコードのリスト", r.stderr)  # 空の集合は止まらない（要るメッシュが 0 件）
+                    self.assert_passes(tmp, r)
+                elif result == "utf8":
+                    self.assert_stops(tmp, r, 1, r2(str(list_path), "UTF-8 として読めない", guide), before)
+                elif result[1] is None:
+                    head = re.escape(
+                        f"ERROR: メッシュコードのリストの {result[0]} 行目が 4 桁の数字でない: {list_path}: "
+                    )
+                    expected = re.compile(f"^{head}[^\\n]*\\n{re.escape(f'対処: {guide}')}\\n$")
+                    self.assert_stops(tmp, r, 1, expected, before)
+                else:
+                    self.assert_stops(tmp, r, 1, r3(str(list_path), *result, guide), before)
+
+    def test_ut_run_pipeline_009(self):  # trace: UT-run_pipeline-009
+        probe = self.make_tree()
+        data = f"{probe}/a b/$(touch {probe}/evil)/x=y"
+        tmp = self.make_tree(data_dir=data, phase34=True)
+        self.remove(tmp, "results/merged_peak.csv")
+        self.set_stub(tmp, "resolve_config.out", f"log_dir={tmp}/l g\ndata_dir={data}\n")
+        r = self.launch(tmp, ["--phase", "4"])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, pc1_merged(f"{data}/results/merged_peak.csv"))  # PC2 は出ない
+        self.assertFalse((tmp / "evil").exists())
+        self.assertFalse((probe / "evil").exists())
+        self.assertTrue((Path(data) / "findsummits.lock").exists())
+        self.assertEqual(len(list((tmp / "l g").glob("run_pipeline_*.log"))), 1)
+
+    def test_ut_run_pipeline_017(self):  # trace: UT-run_pipeline-017
+        with self.subTest("i"):
+            tmp = self.make_tree(previous=True)
+            r = self.launch(tmp, ["--phase", "2"])
+            self.assert_passes(tmp, r)
+        with self.subTest("ii"):
+            tmp = self.make_tree(previous=True)
+            self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "2"])
+            expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", ["5340"], record_exists=True)
+            self.assert_stops(tmp, r, 1, expected, before)
+        with self.subTest("iii"):
+            tmp = self.make_tree(previous=True)
+            self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+            (tmp / "work" / "m.txt").write_text("5339\n1234\n6841\n")
+            r = self.launch(tmp, ["--phase", "2", "--mesh", "m.txt"])
+            self.assert_passes(tmp, r)
+        with self.subTest("iv"):
+            tmp = self.make_tree(previous=True)
+            self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+            r = self.launch(tmp, ["--phase", "2", "--mesh", "1234"])
+            self.assert_passes(tmp, r)
+        with self.subTest("v"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "4"])
+            expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", ["5340"], record_exists=True)
+            self.assert_stops(tmp, r, 1, expected, before)
+        with self.subTest("vi"):
+            tmp = self.make_tree(previous=True)
+            self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "2", "--config", f"{tmp}/c.ini"])
+            opt = config_opt(f"{tmp}/c.ini")
+            expected = fc1(f"{tmp}/data/tiles/fetch_complete.txt", ["5340"], record_exists=True, opt=opt)
+            self.assert_stops(tmp, r, 1, expected, before)
+
+    def test_ut_run_pipeline_018(self):  # trace: UT-run_pipeline-018
+        two = ["5339", "5340"]
+        inputs = [
+            ("a", None, ["--phase", "2"], "fc1", (two, False)),
+            ("b", "dir", ["--phase", "2"], "fc2", "Is a directory"),
+            ("c", "5339\n53a9\n", ["--phase", "2"], "fc2", "2 行目が 4 桁の数字でない: 53a9"),
+            ("d", "5339\n\n", ["--phase", "2"], "fc2", "2 行目が 4 桁の数字でない: "),
+            ("e", "5339\r\n", ["--phase", "2"], "fc2", "1 行目が 4 桁の数字でない: 5339\r"),
+            ("f", "5339\n5340", ["--phase", "2"], "pass", None),
+            ("g", "", ["--phase", "2", "--mesh", "1234"], "pass", None),
+            ("h", None, ["--phase", "2", "--mesh", "1234"], "fc1", ([], False)),
+            ("i", "dir", ["--phase", "2", "--mesh", "1234"], "fc2", "Is a directory"),
+            ("j", "dir", ["--phase", "2", "--config", "@c.ini"], "fc2", "Is a directory"),
+        ]
+        for label, record, args, kind, expect in inputs:
+            with self.subTest(label):
+                tmp = self.make_tree(previous=True)
+                before = self.previous_files(tmp)
+                path = f"{tmp}/data/tiles/fetch_complete.txt"
+                self.remove(tmp, "tiles/fetch_complete.txt")
+                if record == "dir":
+                    Path(path).mkdir()
+                elif record is not None:
+                    self.put(tmp, "tiles/fetch_complete.txt", record)
+                args = [a.replace("@", f"{tmp}/") for a in args]
+                opt = config_opt(f"{tmp}/c.ini") if "--config" in args else ""
+                r = self.launch(tmp, args)
+                if kind == "pass":
+                    self.assert_passes(tmp, r)
+                elif kind == "fc1":
+                    self.assert_stops(tmp, r, 1, fc1(path, expect[0], record_exists=expect[1], opt=opt), before)
+                else:
+                    self.assert_stops(tmp, r, 1, fc2(path, expect, opt), before)
+
+    def test_ut_run_pipeline_019(self):  # trace: UT-run_pipeline-019
+        excluded = "boundaries/nt_excluded_meshes.txt"
+        with self.subTest("a"):
+            tmp = self.make_tree(previous=True)
+            self.remove(tmp, excluded)
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "2"])
+            self.assert_stops(tmp, r, 1, r1(f"{tmp}/data/{excluded}", excluded_guide()), before)
+        with self.subTest("b"):
+            tmp = self.make_tree(previous=True)
+            before = self.previous_files(tmp)
+            list_path = f"{tmp}/src/params/mesh_list_japan.txt"
+            Path(list_path).unlink()
+            r = self.launch(tmp, ["--phase", "2"])
+            self.assert_stops(tmp, r, 1, r1(list_path, default_guide(list_path)), before)
+        with self.subTest("c"):
+            tmp = self.make_tree(previous=True)
+            self.put(tmp, excluded, "68x1\n")
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "2"])
+            self.assert_stops(tmp, r, 1, r3(f"{tmp}/data/{excluded}", 1, "68x1", excluded_guide()), before)
+        for label in ("d", "e"):
+            with self.subTest(label):
+                probe = self.make_tree()
+                tmp = self.make_tree(data_dir=str(probe / "real"), previous=True)  # 設定のファイルは real の下に置く
+                real = self.data(tmp)
+                (real / "x").mkdir()
+                os.symlink(real / "x", tmp / "link")
+                linked = f"{tmp}/link/.."
+                self.data_of[tmp] = Path(linked)
+                self.set_stub(tmp, "resolve_config.out", f"data_dir={linked}\nlog_dir={tmp}/logs\n")
+                before = self.previous_files(tmp)
+                if label == "e":
+                    (real / excluded).unlink()
+                r = self.launch(tmp, ["--phase", "2"])
+                if label == "d":
+                    self.assert_passes(tmp, r)
+                else:
+                    # {path} は字の上で .. を除いた値（<tmp>/link/.. → <tmp>）
+                    self.assert_stops(tmp, r, 1, r1(f"{tmp}/{excluded}", excluded_guide()), before)
+        with self.subTest("f"):
+            tmp = self.make_tree(previous=True)
+            self.remove(tmp, excluded)
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "2", "--config", f"{tmp}/c.ini"])
+            expected = r1(f"{tmp}/data/{excluded}", excluded_guide(config_opt(f"{tmp}/c.ini")))
+            self.assert_stops(tmp, r, 1, expected, before)
+
+    def test_ut_run_pipeline_020(self):  # trace: UT-run_pipeline-020
+        key3, key4 = "results/key_col_unresolved_peaks-3.csv", "results/key_col_unresolved_peaks-4.csv"
+        with self.subTest("a"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.remove(tmp, key3)
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "3", "--n", "4"])
+            self.assert_stops(tmp, r, 1, pc1_key_col(f"{tmp}/data/{key3}", 3), before)
+        with self.subTest("b"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.remove(tmp, key4)
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "3", "--n", "5"])
+            self.assert_stops(tmp, r, 1, pc1_key_col(f"{tmp}/data/{key4}", 4), before)
+        with self.subTest("c"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.remove(tmp, "results/merged_peak.csv")
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "3", "--n", "4"])
+            self.assert_stops(tmp, r, 1, pc1_merged(f"{tmp}/data/results/merged_peak.csv"), before)
+        with self.subTest("d"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.remove(tmp, "results/merged_peak.geojson")
+            r = self.launch(tmp, ["--phase", "3", "--n", "4"])
+            self.assert_passes(tmp, r)
+        with self.subTest("e"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.remove(tmp, "ref/summitslist.csv")
+            self.remove(tmp, "ref/sota_updatelist_2026.xhtml")
+            r = self.launch(tmp, ["--phase", "3", "--n", "4"])
+            self.assert_passes(tmp, r)
+        with self.subTest("f"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            self.remove(tmp, key3)
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, ["--phase", "3", "--n", "4", "--config", f"{tmp}/c.ini"])
+            expected = pc1_key_col(f"{tmp}/data/{key3}", 3, config_opt(f"{tmp}/c.ini"))
+            self.assert_stops(tmp, r, 1, expected, before)
+
+    def test_ut_run_pipeline_021(self):  # trace: UT-run_pipeline-021
+        def decoys(tmp):
+            self.remove(tmp, "ref/sota_updatelist_2026.xhtml")
+            for name in (
+                "sota_updatelist_２０２６.xhtml",
+                "sota_updatelist_2026.xhtml.html",
+                "sota_updatelist_2026Xxhtml",
+                "sota_updatelist_202.xhtml",
+            ):
+                self.put(tmp, f"ref/{name}")
+
+        def dir_named(tmp):
+            self.remove(tmp, "ref/sota_updatelist_2026.xhtml")
+            (self.data(tmp) / "ref" / "sota_updatelist_2026.xhtml").mkdir()
+
+        inputs = [
+            ("a", ["--phase", "4"], lambda t: self.remove(t, "results/merged_peak.geojson"), "geojson"),
+            ("b", ["--phase", "4"], lambda t: self.remove(t, "ref/summitslist.csv"), "summits"),
+            ("c", [], lambda t: self.remove(t, "ref/summitslist.csv"), "summits"),
+            ("d", ["--phase", "4"], decoys, "pc2"),
+            ("e", [], decoys, "pc2"),
+            ("f", ["--phase", "4"], lambda t: self.put(t, "ref/sota_updatelist_2025.xhtml"), "pass"),
+            ("g", ["--phase", "4"], dir_named, "pc2"),
+            ("h", [], dir_named, "pc2"),
+        ]
+        for label, args, prep, kind in inputs:
+            with self.subTest(label):
+                tmp = self.make_tree(phase34=True, previous=True)
+                prep(tmp)
+                before = self.previous_files(tmp)
+                r = self.launch(tmp, args)
+                data = f"{tmp}/data"
+                if kind == "pass":
+                    self.assert_passes(tmp, r, phase4=True)
+                    continue
+                expected = {
+                    "geojson": pc1_merged(f"{data}/results/merged_peak.geojson"),
+                    "summits": pc1_summits(f"{data}/ref/summitslist.csv"),
+                    "pc2": pc2(f"{data}/ref"),
+                }[kind]
+                self.assert_stops(tmp, r, 1, expected, before)
+
+    def test_ut_run_pipeline_022(self):  # trace: UT-run_pipeline-022
+        tmp = self.make_tree(phase34=True, previous=True)
+        for rel in ("results/merged_peak.csv", "ref/summitslist.csv", "ref/sota_updatelist_2026.xhtml"):
+            self.remove(tmp, rel)
+        self.put(tmp, "tiles/fetch_complete.txt", "5339\n")
+        before = self.previous_files(tmp)
+        r = self.launch(tmp, ["--phase", "4"])
+        data = f"{tmp}/data"
+        expected = (
+            pc1_merged(f"{data}/results/merged_peak.csv")
+            + pc1_summits(f"{data}/ref/summitslist.csv")
+            + pc2(f"{data}/ref")
+            + fc1(f"{data}/tiles/fetch_complete.txt", ["5340"], record_exists=True)
+        )
+        self.assert_stops(tmp, r, 1, expected, before)  # 1 回だけ止まり、merge_peaks を起動しない
+        lines = self.log_lines(self.log_file(tmp))
+        self.assertEqual(lines[-2], "結果の要約: 段を始める前に止まった")
+        self.assert_log_end(lines, 1)
+
+    def test_ut_run_pipeline_023(self):  # trace: UT-run_pipeline-023
+        for args in ([], ["--phase", "2"], ["--phase", "3", "--n", "4"], ["--phase", "4"]):
+            with self.subTest(f"a {args}"):
+                tmp = self.make_tree(phase34=True, previous=True)
+                self.set_stub(tmp, "merge_peaks.rcs", "0\n")
+                r = self.launch(tmp, args)
+                if args == ["--phase", "4"]:
+                    self.assert_passes(tmp, r, phase4=True)  # merge_peaks を起動しない
+                else:
+                    self.assert_passes(tmp, r)  # 最初の起動口の記録が merge_peaks --config <パス> --check-land-peaks
+        for rc in (1, 2):
+            with self.subTest(f"b/c rc={rc}"):
+                tmp = self.make_tree(previous=True)
+                before = self.previous_files(tmp)
+                self.set_stub(tmp, "merge_peaks.rcs", f"{rc}\n")
+                r = self.launch(tmp, ["--phase", "2"])
+                self.assertEqual(r.returncode, rc)
+                self.assertEqual(len(self.launcher_calls(tmp)), 1)  # その後の起動口の記録が無い
+                self.assert_nothing_removed(tmp, before)
+
+    def test_ut_run_pipeline_029(self):  # trace: UT-run_pipeline-029
+        tmp = self.make_tree()
+        r = self.launch(tmp, ["--phase", "2"])
+        calls = self.calls(tmp)
+        self.assertEqual(calls[0].name, "resolve_config")
+        self.assertEqual(calls[0].lock, "nofile")
+        launcher = self.launcher_calls(tmp)
+        self.assertGreaterEqual(len(launcher), 1, r.stderr)  # 起動口が起動されている（空の照らしにしない）
+        for c in launcher:
+            self.assertEqual((c.lock, c.fd8), ("locked", "fd8-closed"))
+        lock_path = tmp / "data" / "findsummits.lock"
+        self.assertTrue(lock_path.exists())
+        with open(lock_path, "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # 終わった後は待たずに掛けられる
 
 
 if __name__ == "__main__":

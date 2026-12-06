@@ -10,9 +10,11 @@ readonly EXIT_OK=0
 readonly EXIT_ERROR=1
 readonly EXIT_USAGE=2
 readonly LOCK_NAME=findsummits.lock
+readonly FETCH_RECORD_NAME=fetch_complete.txt
 SOURCE_ROOT=$(dirname "$(dirname "$(readlink -f -- "${BASH_SOURCE[0]}")")")
 readonly SOURCE_ROOT
 readonly DEFAULT_CONFIG_PATH="$SOURCE_ROOT/params/config.ini"
+readonly JAPAN_MESH_LIST="$SOURCE_ROOT/params/mesh_list_japan.txt"
 readonly PYTHON="$SOURCE_ROOT/venv/bin/python3"
 readonly SCRIPTS_DIR="$SOURCE_ROOT/scripts"
 START_STAMP=$(date +%Y%m%dT%H%M%S)
@@ -22,11 +24,22 @@ readonly START_UP
 
 # グローバル変数（LLD 5.1.2）
 CONFIG_PATH=''
+CONFIG_GIVEN=0
+CONFIG_OPT=''
 PHASE=''
 STAGE_N=''
 MESH_GIVEN=0
 MESH_VALUE=''
 declare -a MESH_ARG_CODES=()
+declare -a JAPAN_CODES=()
+declare -a EXCLUDED_CODES=()
+declare -a REQUIRED_CODES=()
+declare -a PRECOND_WHAT=()
+declare -a PRECOND_ACTION=()
+FETCH_RECORD_PATH=''
+CHILD_RC=0
+PROBE=''
+PROBE_OUT=''
 DATA_DIR=''
 LOG_DIR=''
 LOG_PATH=''
@@ -129,20 +142,47 @@ _trim() {
   TRIMMED=$s
 }
 
-# --mesh のファイルを読み、コードを MESH_ARG_CODES に入れる（LLD 5.1.3 の _read_mesh_file の arg の形）。
-# 誤りは A2〜A4 を出して終了コード 2 で止まる。
+# メッシュのファイルの誤りを出して止まる。mode は arg（A2〜A4、終了コード 2）か list（R1〜R3、終了コード 1）。
+# kind は missing・unreadable・line。unreadable は $4 が理由、line は $4 が行番号で $5 が行の中身。$6 は list の案内。
+_mesh_stop() {
+  local mode=$1 kind=$2 path=$3 guide=$6
+  if [[ $mode == arg ]]; then
+    case $kind in
+      missing) log_error "--mesh のファイルが無い: $path" "$_MESH_ACTION" ;;
+      unreadable) log_error "--mesh のファイルを読めない: $path: $4" "$_MESH_READ_ACTION" ;;
+      line) log_error "--mesh のファイルの $4 行目が 4 桁の数字でない: $path: $5" "$_MESH_LINE_ACTION" ;;
+    esac
+    exit "$EXIT_USAGE"
+  fi
+  if [[ -z $guide ]]; then
+    guide="ファイル $path があり、読み取れることを確かめる"
+  fi
+  case $kind in
+    missing) log_error "メッシュコードのリストが無い: $path" "$guide" ;;
+    unreadable) log_error "メッシュコードのリストを読めない: $path: $4" "$guide" ;;
+    line) log_error "メッシュコードのリストの $4 行目が 4 桁の数字でない: $path: $5" "$guide" ;;
+  esac
+  exit "$EXIT_ERROR"
+}
+
+# メッシュのファイルを読み、コードを名前 $3 の配列に入れる（LLD 5.1.3 の _read_mesh_file）。
+# $1 パス、$2 は arg か list、$4 は list のときの案内（空なら既定の対処）。
+# 表示するパスは字の上で . と .. を畳んだもの。list は畳む前のパスで開く（link/.. の先を物理的にたどるため）。
 _read_mesh_file() {
-  local path rc=0 out err reason
-  path=$(realpath -s -m -- "$1")
+  local mode=$2 guide=${4:-} rc=0 out err reason shown path
+  shown=$(realpath -s -m -- "$1")
+  if [[ $mode == arg ]]; then
+    path=$shown
+  else
+    path=$1
+  fi
   out=$(LC_ALL=C stat -L -c %F -- "$path" 2>&1) || rc=$?
   if ((rc != 0)); then
     _reason "$out"
     if [[ $REASON == 'No such file or directory' || $REASON == 'Not a directory' ]]; then
-      log_error "--mesh のファイルが無い: $path" "$_MESH_ACTION"
-    else
-      log_error "--mesh のファイルを読めない: $path: $REASON" "$_MESH_READ_ACTION"
+      _mesh_stop "$mode" missing "$shown" '' '' "$guide"
     fi
-    exit "$EXIT_USAGE"
+    _mesh_stop "$mode" unreadable "$shown" "$REASON" '' "$guide"
   fi
   if [[ $out == directory ]]; then
     reason='Is a directory'
@@ -157,8 +197,7 @@ _read_mesh_file() {
     reason=''
   fi
   if [[ -n $reason ]]; then
-    log_error "--mesh のファイルを読めない: $path: $reason" "$_MESH_READ_ACTION"
-    exit "$EXIT_USAGE"
+    _mesh_stop "$mode" unreadable "$shown" "$reason" '' "$guide"
   fi
 
   # 誤りの行を探す（4 桁の数字・空行・# の行・行頭の BOM だけが正しい）
@@ -168,8 +207,7 @@ _read_mesh_file() {
   out=$(LC_ALL=C grep -n -a -x -v -E -m 1 "$re" -- "$path" 2>&1 | tr -d '\000') || rc=$?
   if ((rc >= 2)); then
     _reason "$out"
-    log_error "--mesh のファイルを読めない: $path: $REASON" "$_MESH_READ_ACTION"
-    exit "$EXIT_USAGE"
+    _mesh_stop "$mode" unreadable "$shown" "$REASON" '' "$guide"
   elif ((rc == 0)); then
     bad_no=${out%%:*}
     bad_line=${out#*:}
@@ -180,8 +218,7 @@ _read_mesh_file() {
   out=$(LC_ALL=C grep -n -a -m 2 $'^\xef\xbb\xbf' -- "$path" 2>&1 | tr -d '\000') || rc=$?
   if ((rc >= 2)); then
     _reason "$out"
-    log_error "--mesh のファイルを読めない: $path: $REASON" "$_MESH_READ_ACTION"
-    exit "$EXIT_USAGE"
+    _mesh_stop "$mode" unreadable "$shown" "$REASON" '' "$guide"
   elif ((rc == 0)); then
     while IFS= read -r item; do
       n=${item%%:*}
@@ -200,8 +237,7 @@ _read_mesh_file() {
       bad_line=${bad_line#$'\xef\xbb\xbf'}
     fi
     _trim "$bad_line"
-    log_error "--mesh のファイルの $bad_no 行目が 4 桁の数字でない: $path: $TRIMMED" "$_MESH_LINE_ACTION"
-    exit "$EXIT_USAGE"
+    _mesh_stop "$mode" line "$shown" "$bad_no" "$TRIMMED" "$guide"
   fi
 
   # コードを読む（最後の行が LF で終わらなくても落とさない）
@@ -216,8 +252,13 @@ _read_mesh_file() {
     if [[ -z $line || $line == '#'* ]]; then
       continue
     fi
-    MESH_ARG_CODES[10#$line]=$line
+    printf -v "$3[10#$line]" %s "$line"
   done <"$path"
+}
+
+# メッシュコードのリストを読む（R1〜R3 は終了コード 1）。$1 パス、$2 案内（空なら既定）、$3 配列の名前。
+read_mesh_list_file() {
+  _read_mesh_file "$1" list "$3" "$2"
 }
 
 # --mesh の値（4 桁のコードかファイルのパス）を MESH_ARG_CODES に読む。
@@ -231,7 +272,7 @@ read_mesh_arg() {
     MESH_ARG_CODES[10#$value]=$value
     return
   fi
-  _read_mesh_file "$value"
+  _read_mesh_file "$value" arg MESH_ARG_CODES
   if ((${#MESH_ARG_CODES[@]} == 0)); then
     path=$(realpath -s -m -- "$value")
     log_error "--mesh のファイルにメッシュコードが 1 つも無い: $path" "$_MESH_LINE_ACTION"
@@ -314,6 +355,7 @@ parse_args() {
   fi
 
   if [[ $seen == *' --config '* ]]; then
+    CONFIG_GIVEN=1
     if [[ $config_value == /* ]]; then
       CONFIG_PATH=$config_value
     else
@@ -321,6 +363,10 @@ parse_args() {
     fi
   else
     CONFIG_PATH=$DEFAULT_CONFIG_PATH
+  fi
+  if ((CONFIG_GIVEN)); then
+    _quote "$CONFIG_PATH"
+    CONFIG_OPT=" --config $QUOTED"
   fi
 
   if ((MESH_GIVEN)); then
@@ -503,9 +549,242 @@ _on_exit() {
   exit "$code"
 }
 
+# --- 起動前提条件 ---
+
+# 要るメッシュを REQUIRED_CODES に入れる（HLD 4.23.2 の取得完了の記録の検査の表）。
+list_required_meshes() {
+  local i
+  REQUIRED_CODES=()
+  if [[ -z $PHASE || $PHASE == 2 ]] && ((MESH_GIVEN)); then
+    for i in "${!MESH_ARG_CODES[@]}"; do
+      if [[ -n ${JAPAN_CODES[i]+x} && -z ${EXCLUDED_CODES[i]+x} ]]; then
+        REQUIRED_CODES[i]=${MESH_ARG_CODES[i]}
+      fi
+    done
+  else
+    for i in "${!JAPAN_CODES[@]}"; do
+      if [[ -z ${EXCLUDED_CODES[i]+x} ]]; then
+        REQUIRED_CODES[i]=${JAPAN_CODES[i]}
+      fi
+    done
+  fi
+}
+
+fetch_record_path() {
+  FETCH_RECORD_PATH="$DATA_DIR/tiles/$FETCH_RECORD_NAME"
+}
+
+# パスの種類を見る（LLD 2.3 の入力ファイルの開き方の 7）。
+# PROBE は present・absent・error、PROBE_OUT は種類、error のとき REASON が理由。
+_probe() {
+  local out rc=0
+  out=$(LC_ALL=C stat -L -c %F -- "$1" 2>&1) || rc=$?
+  if ((rc == 0)); then
+    PROBE=present
+    PROBE_OUT=$out
+    return
+  fi
+  _reason "$out"
+  if [[ $REASON == 'No such file or directory' || $REASON == 'Not a directory' ]]; then
+    PROBE=absent
+  else
+    PROBE=error
+  fi
+}
+
+_add_pre() {
+  PRECOND_WHAT+=("$1")
+  PRECOND_ACTION+=("$2")
+}
+
+_add_pc3() {
+  _add_pre "起動前提条件のファイルか置き場を確かめられない: $1: $2" "$1 とその親のディレクトリの権限、シンボリックリンクならその先を確かめて直してから、もう一度起動する"
+}
+
+# FC1 を足す。$1 は記録の有無（0 か 1）。要るメッシュは REQUIRED_CODES の添字の昇順。
+_add_fc1() {
+  local exists=$1 count=${#REQUIRED_CODES[@]} joined='' i what
+  for i in "${!REQUIRED_CODES[@]}"; do
+    joined+="${joined:+ }${REQUIRED_CODES[i]}"
+  done
+  if ((exists)); then
+    what="取得完了の記録に無いメッシュがある: $FETCH_RECORD_PATH（$count 件: $joined）"
+  elif ((count > 0)); then
+    what="取得完了の記録が無い: $FETCH_RECORD_PATH（要るメッシュ $count 件: $joined）"
+  else
+    what="取得完了の記録が無い: $FETCH_RECORD_PATH"
+  fi
+  _add_pre "$what" "venv/bin/python3 scripts/fetch_tiles.py${CONFIG_OPT} を --mesh なしで起動して取得を終えてから、もう一度起動する（足りないメッシュだけを取るなら、それらを --mesh で指定する）"
+}
+
+_add_fc2() {
+  _add_pre "取得完了の記録が読めないか、書式が違う: $FETCH_RECORD_PATH: $1" "$FETCH_RECORD_PATH を消してから、venv/bin/python3 scripts/fetch_tiles.py${CONFIG_OPT} を --mesh なしで起動し直す（--mesh を付けると、記録はそのメッシュだけになる）"
+}
+
+check_fetch_record() {
+  local path=$FETCH_RECORD_PATH out err rc=0 detail='' line i
+  local -a have=() missing=() all=()
+  _probe "$path"
+  if [[ $PROBE == absent ]]; then
+    _add_fc1 0
+    return
+  fi
+  if [[ $PROBE == error ]]; then
+    _add_fc2 "$REASON"
+    return
+  fi
+  if [[ $PROBE_OUT == directory ]]; then
+    detail='Is a directory'
+  elif [[ $PROBE_OUT != 'regular file' && $PROBE_OUT != 'regular empty file' ]]; then
+    detail='通常のファイルでない'
+  elif ! err=$( { LC_ALL=C; : <"$path"; } 2>&1); then
+    _reason "$err"
+    detail=$REASON
+  fi
+  if [[ -n $detail ]]; then
+    _add_fc2 "$detail"
+    return
+  fi
+  out=$(LC_ALL=C grep -n -a -x -v -E -m 1 '[0123456789]{4}' -- "$path" 2>&1 | tr -d '\000') || rc=$?
+  if ((rc == 0)); then
+    _add_fc2 "${out%%:*} 行目が 4 桁の数字でない: ${out#*:}"
+    return
+  elif ((rc >= 2)); then
+    _reason "$out"
+    _add_fc2 "$REASON"
+    return
+  fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    have[10#$line]=$line
+  done <"$path"
+  for i in "${!REQUIRED_CODES[@]}"; do
+    if [[ -z ${have[i]+x} ]]; then
+      missing[i]=${REQUIRED_CODES[i]}
+    fi
+  done
+  if ((${#missing[@]} > 0)); then
+    all=("${REQUIRED_CODES[@]}")
+    REQUIRED_CODES=("${missing[@]}")
+    _add_fc1 1
+    REQUIRED_CODES=("${all[@]}")
+  fi
+}
+
+# 山岳データ登録変更リストの有無を見る（PC2・PC3）。
+_check_updatelist() {
+  local ref=$DATA_DIR/ref f found=0 err before=${#PRECOND_WHAT[@]}
+  _probe "$ref"
+  if [[ $PROBE == error ]]; then
+    _add_pc3 "$ref" "$REASON"
+    return
+  fi
+  if [[ $PROBE == present && $PROBE_OUT == directory ]]; then
+    if ! [[ -x $ref ]]; then
+      _add_pc3 "$ref" 'Permission denied'
+      return
+    fi
+    if ! err=$( { LC_ALL=C; ls -A -- "$ref" >/dev/null; } 2>&1); then
+      _reason "$err"
+      _add_pc3 "$ref" "$REASON"
+      return
+    fi
+  fi
+  for f in "$DATA_DIR"/ref/sota_updatelist_[0123456789][0123456789][0123456789][0123456789].xhtml; do
+    _probe "$f"
+    if [[ $PROBE == present ]]; then
+      if [[ $PROBE_OUT == 'regular file' || $PROBE_OUT == 'regular empty file' ]]; then
+        found=1
+      fi
+    elif [[ $PROBE == error ]]; then
+      _add_pc3 "$f" "$REASON"
+    fi
+  done
+  if ((found == 0 && ${#PRECOND_WHAT[@]} == before)); then
+    _add_pre "山岳データ登録変更リストが無い: $ref/sota_updatelist_YYYY.xhtml（YYYY は半角の数字 4 桁）" "入手の入口のページ（https://little-ctc.com/sota_hp/）から年のページをブラウザで保存し、$ref の直下に sota_updatelist_YYYY.xhtml の名前で置いてから、もう一度起動する（保存のときに「ウェブページ、完全」などで別の名前にならないようにする）"
+  fi
+}
+
+# 内部の起動口を前で動かし、終了状態を CHILD_RC に入れる（LLD 5.1.3 の _run_child）。
+_run_child() {
+  local name=$1 a args=''
+  shift
+  local -a cmd
+  cmd=("$PYTHON" "$SCRIPTS_DIR/$name.py" --config "$CONFIG_PATH" "$@")
+  for a in --config "$CONFIG_PATH" "$@"; do
+    _quote "$a"
+    args+=" $QUOTED"
+  done
+  log_info "起動: $name$args"
+  CHILD_RC=0
+  (
+    trap - PIPE
+    exec "${cmd[@]}"
+  ) 8>&- || CHILD_RC=$?
+  log_info "起動口の終了: $name 終了コード $CHILD_RC"
+}
+
+check_preconditions() {
+  local f i prev
+  local -a files=() actions=()
+  if [[ $PHASE == 3 ]]; then
+    files+=("$DATA_DIR/results/key_col_unresolved_peaks-$((STAGE_N - 1)).csv")
+    if ((STAGE_N - 1 == 3)); then
+      prev="先に scripts/run_pipeline.sh --phase 2${CONFIG_OPT} を起動する。"
+    else
+      prev="先に scripts/run_pipeline.sh --phase 3 --n $((STAGE_N - 1))${CONFIG_OPT} を起動する。"
+    fi
+    actions+=("${prev}前の段で未確定のピークが無ければ、このファイルは作られない。そのときは --phase 3 は要らず、scripts/run_pipeline.sh --phase 4${CONFIG_OPT} を起動する")
+  fi
+  if [[ $PHASE == 3 || $PHASE == 4 ]]; then
+    files+=("$DATA_DIR/results/merged_peak.csv")
+    actions+=("先に scripts/run_pipeline.sh --phase 2${CONFIG_OPT} を起動する（通しの実行でもよい）")
+  fi
+  if [[ $PHASE == 4 ]]; then
+    files+=("$DATA_DIR/results/merged_peak.geojson")
+    actions+=("先に scripts/run_pipeline.sh --phase 2${CONFIG_OPT} を起動する（通しの実行でもよい）")
+  fi
+  if [[ -z $PHASE || $PHASE == 4 ]]; then
+    f="$DATA_DIR/ref/summitslist.csv"
+    files+=("$f")
+    actions+=("SOTA サミットリスト CSV を https://www.sotadata.org.uk/summitslist.csv から入手して $f に置いてから、もう一度起動する")
+  fi
+  for i in "${!files[@]}"; do
+    _probe "${files[i]}"
+    if [[ $PROBE == absent ]]; then
+      _add_pre "起動前提条件のファイルが無い: ${files[i]}" "${actions[i]}"
+    elif [[ $PROBE == error ]]; then
+      _add_pc3 "${files[i]}" "$REASON"
+    fi
+  done
+
+  if [[ -z $PHASE || $PHASE == 4 ]]; then
+    _check_updatelist
+  fi
+
+  fetch_record_path
+  check_fetch_record
+
+  if ((${#PRECOND_WHAT[@]} > 0)); then
+    for i in "${!PRECOND_WHAT[@]}"; do
+      log_error "${PRECOND_WHAT[i]}" "${PRECOND_ACTION[i]}"
+    done
+    exit "$EXIT_ERROR"
+  fi
+  if [[ -z $PHASE || $PHASE == 2 || $PHASE == 3 ]]; then
+    _run_child merge_peaks --check-land-peaks
+    if ((CHILD_RC != 0)); then
+      exit "$CHILD_RC"
+    fi
+  fi
+}
+
 # --- 本体 ---
 
 parse_args "$@"
 resolve_paths
 acquire_lock
 open_log "$@"
+read_mesh_list_file "$JAPAN_MESH_LIST" '' JAPAN_CODES
+read_mesh_list_file "$DATA_DIR/boundaries/nt_excluded_meshes.txt" "権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、もう一度起動する。無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、venv/bin/python3 scripts/preprocess_boundaries.py${CONFIG_OPT} --rebuild を起動して正常に終えてから、もう一度起動する（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）" EXCLUDED_CODES
+list_required_meshes
+check_preconditions
