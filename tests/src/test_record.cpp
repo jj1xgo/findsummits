@@ -178,7 +178,7 @@ bool reap_until(pid_t pid, int& status, std::chrono::steady_clock::time_point de
     close(err_pipe[0]);
     close(err_pipe[1]);
     rlimit limit{};
-    if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || getrlimit(RLIMIT_FSIZE, &limit) != 0) {
+    if (getrlimit(RLIMIT_FSIZE, &limit) != 0) {
         std::_Exit(124);
     }
     limit.rlim_cur = limit_bytes;

@@ -627,7 +627,7 @@ void limit_file_size(rlim_t bytes) {
         std::_Exit(123);
     }
     limit.rlim_cur = bytes;
-    if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+    if (setrlimit(RLIMIT_FSIZE, &limit) != 0) {
         std::_Exit(123);
     }
 }
@@ -1565,7 +1565,7 @@ TEST(AnalyzeTerrainCommon, Ut025) {  // trace: UT-analyze_terrain_common-025
 TEST(AnalyzeTerrainCommon, Ut026) {  // trace: UT-analyze_terrain_common-026
     const LogChild child;
     const ChildResult got = run_child(started_spec(child, [] {
-        if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || std::atexit(limit_file_size_to_zero) != 0) {
+        if (std::atexit(limit_file_size_to_zero) != 0) {
             std::_Exit(123);
         }
     }));

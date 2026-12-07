@@ -243,6 +243,7 @@ void _on_terminate() {
 struct Startup {
     Startup() {
         std::signal(SIGPIPE, SIG_IGN);  // 切れたパイプへの書き込みを EPIPE の失敗にする
+        std::signal(SIGXFSZ, SIG_IGN);  // 上限を超える書き込みを部分書き込みか EFBIG の失敗にする（Python と同じ）
         std::set_terminate(_on_terminate);
     }
 };
