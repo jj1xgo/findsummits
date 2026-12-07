@@ -3151,7 +3151,7 @@ GeoJSON の書き方（[HLD 4.16.1](30_HLD.md#4161-目的と範囲) の対象外
 
 #### 6.8.5 UT 候補
 
-ケースは単体テスト仕様書の [6.8](50_UT.md#68-analyze_terrain_zone)（`UT-analyze_terrain_zone-001`〜`UT-analyze_terrain_zone-033`）にある。
+ケースは単体テスト仕様書の [6.8](50_UT.md#68-analyze_terrain_zone)（`UT-analyze_terrain_zone-001`〜`UT-analyze_terrain_zone-034`）にある。
 
 ### 6.9 `analyze_terrain_record`
 
