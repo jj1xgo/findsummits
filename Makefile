@@ -90,12 +90,13 @@ LAUNCH_MAIN_BIN = $(if $(wildcard tests/src/stub_stage.cpp),$(BUILDDIR)/test_lau
 PY_TESTS := $(shell find tests/scripts -maxdepth 1 -type f -name 'test*.py' 2>/dev/null | sort)
 JS_TESTS := $(shell find tests/public -maxdepth 1 -type f -name 'test_*.js' 2>/dev/null | sort)
 
+# SIGXFSZ は既定の扱いに戻して起動する（UT 6.12 の子の準備の前提。起動元が無視にしていると、製品が無視にしなくてもテストが通る）
 test: $(FLOW_BIN) $(TEST_BINS) $(LAUNCH_MAIN_BIN) $(if $(PY_TESTS),venv)
 	@failed=''; \
 	if [ -n '$(strip $(FLOW_BIN) $(TEST_BINS))' ]; then \
 		for t in $(FLOW_BIN) $(TEST_BINS); do \
 			echo "make test: $$t"; \
-			GTEST_FAIL_IF_NO_TEST_LINKED=1 ./$$t || failed="$$failed $$t"; \
+			GTEST_FAIL_IF_NO_TEST_LINKED=1 env --default-signal=XFSZ ./$$t ||failed="$$failed $$t"; \
 		done; \
 	else echo 'make test: tests/src のテストが無いので飛ばした'; fi; \
 	if [ -n '$(PY_TESTS)' ]; then \
