@@ -2015,7 +2015,7 @@ Args parse_args(const std::vector<std::string>& args);   // args は argv[1] か
 #### 6.2.1 ファイル割付
 
 - 公開の宣言は `src/target.hpp`、定義と内部の関数は `src/target.cpp` に置く。どちらも先頭のコメントに `// trace: LLD-analyze_terrain_target` を書き、ヘッダーは次の行を `#pragma once` にする。
-- `src/target.hpp` は `"convert.hpp"`（`Z15Pixel`）・`<map>`・`<set>`・`<string>`・`<vector>` を読む。`src/target.cpp` は `"target.hpp"`・`"common.hpp"`・`"convert.hpp"`・`<cerrno>`・`<charconv>`・`<cstring>`・`<fcntl.h>`・`<stdexcept>`・`<string>`・`<system_error>`・`<unistd.h>`・`<utility>` を読む。OpenCV のヘッダーは読まない。
+- `src/target.hpp` は `"convert.hpp"`（`Z15Pixel`）・`<map>`・`<set>`・`<string>`・`<vector>` を読む。`src/target.cpp` は `"target.hpp"`・`"common.hpp"`・`"convert.hpp"`・`<cerrno>`・`<charconv>`・`<cstring>`・`<fcntl.h>`・`<stdexcept>`・`<string>`・`<sys/stat.h>`・`<system_error>`・`<unistd.h>`・`<utility>` を読む。OpenCV のヘッダーは読まない。
 - UT のコードは `tests/src/test_target.cpp` に置き、`build/test_target` にビルドする（[2.5](#25-ビルドとテストの名前)。`src/` の `main` を持たない `.cpp` をすべてリンクするので、`common.cpp`・`convert.cpp` も入る）。各テストに `// trace: UT-analyze_terrain_target-NNN`（確かめる UT 候補の ID）のコメントを付ける。2.4 の表の行を写したテストには、写した表の名前（`2.4 の表 6` など）もコメントに書く（[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠)）。テストの枠組みは GoogleTest（[テスト方針書 3.4](02_test_policy.md#34-テストを先に書く進め方)）。
 
 #### 6.2.2 型とデータ
@@ -2792,7 +2792,7 @@ std::vector<PeakColRow> build_col_list(const std::vector<Component>& components,
 #### 6.7.1 ファイル割付
 
 - 公開の宣言は `src/csv.hpp`、定義と内部の関数は `src/csv.cpp` に置く。どちらも先頭のコメントに `// trace: LLD-analyze_terrain_csv` を書き、ヘッダーは次の行を `#pragma once` にする。
-- `src/csv.hpp` は `"convert.hpp"`（`Z15Pixel`）・`"grid.hpp"`（`GridRange`）・`"scan.hpp"`（`PeakColRow`）・`"target.hpp"`（`TargetPeak`）・`<set>`・`<string>`・`<vector>` を読む。`src/csv.cpp` は `"csv.hpp"`・`"common.hpp"`・`"convert.hpp"`・`<cerrno>`・`<charconv>`・`<cmath>`・`<cstdint>`・`<cstdio>`・`<cstring>`・`<fcntl.h>`・`<stdexcept>`・`<string>`・`<system_error>`・`<unistd.h>` を読む。OpenCV のヘッダーは直接読まない（`grid.hpp` が core を読む）。
+- `src/csv.hpp` は `"convert.hpp"`（`Z15Pixel`）・`"grid.hpp"`（`GridRange`）・`"scan.hpp"`（`PeakColRow`）・`"target.hpp"`（`TargetPeak`）・`<set>`・`<string>`・`<vector>` を読む。`src/csv.cpp` は `"csv.hpp"`・`"common.hpp"`・`"convert.hpp"`・`<cerrno>`・`<charconv>`・`<cmath>`・`<cstdint>`・`<cstdio>`・`<cstring>`・`<fcntl.h>`・`<stdexcept>`・`<string>`・`<sys/stat.h>`・`<system_error>`・`<unistd.h>` を読む。OpenCV のヘッダーは直接読まない（`grid.hpp` が core を読む）。
 - UT のコードは `tests/src/test_csv.cpp` に置き、`build/test_csv` にビルドする（[2.5](#25-ビルドとテストの名前)。`src/` の `main` を持たない `.cpp` をすべてリンクするので、`common.cpp`・`convert.cpp` も入る）。各テストに `// trace: UT-analyze_terrain_csv-NNN`（確かめる UT 候補の ID）のコメントを付ける。2.4 の表の行を写したテスト（UT-analyze_terrain_csv-001）には、写した表の名前（`2.4 の表 7` など）もコメントに書く（[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠)）。テストの枠組みは GoogleTest（[テスト方針書 3.4](02_test_policy.md#34-テストを先に書く進め方)）。
 
 #### 6.7.2 型とデータ
