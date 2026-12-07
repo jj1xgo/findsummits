@@ -1,6 +1,7 @@
 // trace: LLD-analyze_terrain_common
 #include "common.hpp"
 
+#include <cxxabi.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -9,11 +10,17 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <csignal>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <system_error>
+#include <typeinfo>
 #include <utility>
 
 namespace {
@@ -32,6 +39,8 @@ struct State {
 };
 
 State _state;
+
+volatile std::sig_atomic_t _signum = 0;  // 受けたシグナル（0 は無し。ハンドラが書く）
 
 enum class KeyKind { none, path, integer };
 
@@ -79,21 +88,213 @@ bool _write_all(int fd, const std::string& s) {
     return true;
 }
 
+// '\n' で分ける（Python の str.split('\n') と同じ並び）
+std::vector<std::string> _split_lines(const std::string& text) {
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    for (std::size_t end = text.find('\n'); end != std::string::npos; end = text.find('\n', start)) {
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    lines.push_back(text.substr(start));
+    return lines;
+}
+
+std::string _local_time(std::chrono::system_clock::time_point t, bool for_name) {
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(t);
+    std::tm local{};
+    localtime_r(&seconds, &local);
+    std::array<char, 32> buffer{};
+    std::strftime(buffer.data(), buffer.size(), for_name ? "%Y%m%dT%H%M%S" : "%Y-%m-%dT%H:%M:%S", &local);
+    std::string result = buffer.data();
+    if (!for_name) {
+        const long offset = local.tm_gmtoff < 0 ? -local.tm_gmtoff : local.tm_gmtoff;
+        const auto two = [](long value) {
+            return std::string{static_cast<char>('0' + value / 10), static_cast<char>('0' + value % 10)};
+        };
+        result += (local.tm_gmtoff < 0 ? "-" : "+") + two(offset / 3600) + ":" + two(offset % 3600 / 60);
+    }
+    return result;
+}
+
 void _emit(const std::vector<std::string>& lines, int fd, bool ignore_screen_errors) {
+    std::vector<std::string> split;
     for (const std::string& given : lines) {
-        std::size_t start = 0;
-        while (true) {
-            const std::size_t end = given.find('\n', start);
-            const std::string line = given.substr(start, end == std::string::npos ? end : end - start);
-            if (!_write_all(fd, line + "\n") && !ignore_screen_errors) {
-                throw std::system_error(errno, std::generic_category(), fd == 1 ? "標準出力" : "標準エラー出力");
-            }
-            if (end == std::string::npos) {
-                break;
-            }
-            start = end + 1;
+        const std::vector<std::string> parts = _split_lines(given);
+        split.insert(split.end(), parts.begin(), parts.end());
+    }
+    for (const std::string& line : split) {
+        const std::string text = line + "\n";
+        if (!_write_all(fd, text) && !ignore_screen_errors) {
+            const int err = errno;
+            throw std::system_error(err, std::generic_category(), fd == 1 ? "標準出力" : "標準エラー出力");
         }
     }
+    // finished が真なら、ログファイルは閉じたか閉じる途中
+    if (_state.log_fd == -1 || _state.broken || _state.finished) {
+        return;
+    }
+    for (const std::string& line : split) {
+        const std::string text = _local_time(std::chrono::system_clock::now(), false) + " " + line + "\n";
+        if (!_write_all(_state.log_fd, text)) {
+            const int err = errno;
+            _state.broken = true;
+            _emit({"ERROR: ログファイルに書けなくなった: " + _state.log_path + ": " + std::strerror(err),
+                   "対処: ディスクの空きとログファイルの権限を確かめてから起動し直す"},
+                  2, true);
+            throw ExitRequest(EXIT_ERROR);
+        }
+    }
+}
+
+// std::atexit から呼ばれる
+void _finish_log() {
+    if (_state.finished) {
+        return;
+    }
+    _state.finished = true;
+    std::signal(SIGINT, SIG_IGN);
+    std::signal(SIGTERM, SIG_IGN);
+    if (_state.broken) {
+        _exit(EXIT_ERROR);
+    }
+    const int signum = _signum;
+    const int code = signum != 0 ? 128 + signum : _state.has_exit_code ? _state.exit_code : EXIT_OK;
+    const std::string stopped =
+        signum == 0 ? "" : std::string("（") + (signum == SIGINT ? "SIGINT" : "SIGTERM") + " を受けて止まった）";
+    std::array<char, 64> elapsed{};
+    std::snprintf(elapsed.data(), elapsed.size(), "%.3f",
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - _state.start.mono).count());
+    const std::string end = _local_time(std::chrono::system_clock::now(), false);
+    const std::string line = "終了: 終了コード " + std::to_string(code) + stopped + "、終了時刻 " + end +
+                             "、所要時間 " + elapsed.data() + " 秒";
+    const std::string text = end + " " + line + "\n";
+    int err = 0;
+    if (!_write_all(_state.log_fd, text)) {
+        err = errno;
+    }
+    if (close(_state.log_fd) != 0 && err == 0) {
+        err = errno;
+    }
+    if (err != 0) {
+        _emit({"ERROR: ログファイルに終わりの行を書けなかった: " + _state.log_path + ": " + std::strerror(err),
+               "対処: ディスクの空きとログファイルの権限を確かめる。終了コード 1 はログが欠けたことを示し、"
+               "書き終えた成果物は消していない"},
+              2, true);
+        _exit(EXIT_ERROR);
+    }
+    _emit({line}, 1, true);
+    if (signum != 0) {
+        _exit(128 + signum);
+    }
+}
+
+// シグナルのハンドラ。非同期シグナル安全な代入だけをする
+void _on_signal(int signum) {
+    if (_signum == 0) {
+        _signum = signum;
+    }
+}
+
+// 捕まらなかった例外と、catch (...) の中の std::terminate() が呼ぶ
+void _on_terminate() {
+    bool is_exit_request = false;
+    int code = EXIT_ERROR;
+    std::string type = "std::terminate";
+    std::string message = "例外なしで呼ばれた";
+    if (const std::exception_ptr current = std::current_exception()) {
+        try {
+            std::rethrow_exception(current);
+        } catch (const ExitRequest& e) {
+            is_exit_request = true;
+            code = e.code;
+        } catch (const std::exception& e) {
+            int status = 0;
+            char* name = abi::__cxa_demangle(typeid(e).name(), nullptr, nullptr, &status);
+            type = name != nullptr ? name : typeid(e).name();
+            std::free(name);
+            message = e.what();
+        } catch (...) {
+            type = "不明な型";
+            message.clear();
+        }
+    }
+    if (!is_exit_request) {
+        try {
+            _emit({"ERROR: 予期しない例外で止まった: " + type + ": " + message,
+                   "対処: このメッセージをログファイルから（ログに書けなかったときは画面から）写して開発者に知らせる"},
+                  2, true);
+        } catch (const ExitRequest&) {
+            // ログファイルに書けなかった（broken になり、G5 は出してある）
+        }
+    }
+    if (_signum != 0) {
+        code = 128 + _signum;
+    }
+    if (_state.started && !_state.finished) {
+        _state.has_exit_code = true;
+        _state.exit_code = code;
+        _finish_log();
+    }
+    _exit(code);
+}
+
+// 起動のときの準備（main より前に動く）
+struct Startup {
+    Startup() {
+        std::signal(SIGPIPE, SIG_IGN);  // 切れたパイプへの書き込みを EPIPE の失敗にする
+        std::set_terminate(_on_terminate);
+    }
+};
+
+const Startup _startup;
+
+// Python の os.makedirs(..., exist_ok=True) と同じ順で作り、同じ errno を err に入れる
+bool _make_dirs(const std::string& path, int& err) {
+    std::vector<std::size_t> ends;  // 空でない各段の終わりの位置
+    std::size_t start = 0;
+    while (start < path.size()) {
+        const std::size_t end = std::min(path.find('/', start), path.size());
+        if (end > start) {
+            ends.push_back(end);
+        }
+        start = end + 1;
+    }
+    for (std::size_t i = 0; i < ends.size(); ++i) {
+        const std::string step = path.substr(0, ends[i]);
+        if (mkdir(step.c_str(), 0777) == 0) {
+            continue;
+        }
+        const int failed = errno;
+        if (failed == EEXIST) {
+            // 途中の段がディレクトリでなければ、次の段の mkdir が本当の理由で失敗する
+            struct stat st{};
+            if (i + 1 < ends.size() || (stat(step.c_str(), &st) == 0 && S_ISDIR(st.st_mode))) {
+                continue;
+            }
+        }
+        err = failed;
+        return false;
+    }
+    return true;
+}
+
+// LLD 2.2 の引用の決まり（バイトで判定する）
+std::string _quote_arg(const std::string& a) {
+    constexpr const char* plain =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-";
+    if (!a.empty() && a.find_first_not_of(plain) == std::string::npos) {
+        return a;
+    }
+    std::string result = "'";
+    for (const char c : a) {
+        if (c == '\'') {
+            result += "'\"'\"'";
+        } else {
+            result += c;
+        }
+    }
+    return result + "'";
 }
 
 std::string _join(const std::string& a, const std::string& b) {
@@ -237,18 +438,6 @@ std::string _trim(const std::string& s, const char* chars) {
         return "";
     }
     return s.substr(first, s.find_last_not_of(chars) - first + 1);
-}
-
-// '\n' で分ける（Python の str.split('\n') と同じ並び）
-std::vector<std::string> _split_lines(const std::string& text) {
-    std::vector<std::string> lines;
-    std::size_t start = 0;
-    for (std::size_t end = text.find('\n'); end != std::string::npos; end = text.find('\n', start)) {
-        lines.push_back(text.substr(start, end - start));
-        start = end + 1;
-    }
-    lines.push_back(text.substr(start));
-    return lines;
 }
 
 using IniEntries = std::vector<std::pair<std::string, std::string>>;
@@ -461,6 +650,71 @@ StartTime StartTime::now() {
     return StartTime{std::chrono::system_clock::now(), std::chrono::steady_clock::now()};
 }
 
+void start_log(const std::string& log_dir, const Config& config, const std::string& program,
+               const std::vector<std::string>& args, const StartTime& start) {
+    if (_state.started) {
+        throw std::logic_error("start_log の 2 回目");
+    }
+    auto stop_unusable = [&](const std::string& path, int err) {
+        _stop("ログの出力先を用意できない: " + path + ": " + std::strerror(err),
+              "設定ファイル " + config.path + " の log_dir と、ディレクトリの権限を確かめてから起動し直す",
+              EXIT_ERROR);
+    };
+    int dir_error = 0;
+    if (!_make_dirs(log_dir, dir_error)) {
+        stop_unusable(log_dir, dir_error);
+    }
+    const std::string path = _join(log_dir, program + "_" + _local_time(start.wall, true) + "_" +
+                                                std::to_string(getpid()) + ".log");
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        const int err = errno;
+        if (err == EEXIST) {
+            _stop("同じ名前のログファイルが既にある: " + path, "1 秒以上おいて起動し直す", EXIT_ERROR);
+        }
+        stop_unusable(path, err);
+    }
+    _state.has_exit_code = false;
+    _state.exit_code = 0;
+    _state.broken = false;
+    _state.signal_thrown = false;
+    _state.finished = false;
+    _state.log_fd = fd;
+    _state.log_path = path;
+    _state.program = program;
+    _state.start = start;
+    _state.started = true;
+    // シグナルのハンドラは、_finish_log の登録の後の最後に付ける
+    std::atexit(_finish_log);
+    struct sigaction action{};
+    action.sa_handler = _on_signal;
+    action.sa_flags = SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    sigaddset(&action.sa_mask, SIGINT);
+    sigaddset(&action.sa_mask, SIGTERM);
+    sigaction(SIGINT, &action, nullptr);
+    sigaction(SIGTERM, &action, nullptr);
+
+    std::string first = "開始: " + program;
+    for (const std::string& arg : args) {
+        first += " " + _quote_arg(arg);
+    }
+    std::vector<std::string> lines{first, "設定ファイル: " + config.path};
+    for (const ConfigKey& row : _config_keys) {
+        const auto found = config.values.find(row.key);
+        if (found == config.values.end()) {
+            continue;
+        }
+        const ConfigValue& value = found->second;
+        const std::string shown = !value.is_set      ? std::string("未設定")
+                                  : value.is_integer ? std::to_string(value.integer)
+                                                     : value.text;
+        lines.push_back("設定: [" + std::string(row.section) + "] " + row.key + " = " + shown + "（" +
+                        (value.from_file ? "ファイル" : "デフォルト") + "）");
+    }
+    _emit(lines, 1, false);
+}
+
 Config load_config(const std::string& config_path, const std::vector<std::string>& keys,
                    const std::vector<std::string>& required) {
     const std::set<std::string> wanted(keys.begin(), keys.end());
@@ -530,6 +784,9 @@ Config load_config(const std::string& config_path, const std::vector<std::string
 }
 
 void log_info(const std::string& message) {
+    if (_state.broken) {
+        return;
+    }
     _emit({message}, 1, false);
 }
 
@@ -607,4 +864,11 @@ std::set<std::string> read_mesh_list_file(const std::string& path, const std::st
              ": " + line);
     }
     return meshes;
+}
+
+void check_signal() {
+    if (_signum != 0 && !_state.signal_thrown) {
+        _state.signal_thrown = true;
+        throw ExitRequest(128 + _signum);
+    }
 }

@@ -5,11 +5,13 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -17,11 +19,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -255,13 +259,21 @@ void write_return_values(const std::vector<std::string>& values) {
     write_or_exit(1, "RETURN_END " + std::to_string(values.size()) + "\n");
 }
 
-// 子の動かし方。この指定だけのときは start_log を呼ばない形
+using LoggedStep = std::function<void(const Config&, const StartTime&)>;
+
+// 子の動かし方。step だけを指定したときは start_log を呼ばない形
 struct ChildSpec {
     bool mark_exit_request = false;  // UT 6.12 の「ExitRequest の印」を書く
-    std::function<void()> step;      // 手順の列の処理
+    std::function<void()> step{};    // 手順の列の処理
+    // start_log の形: logged_step を指定すると、子は StartTime::now() と load_config の後に step の代わりに呼ぶ
+    std::string config_path{};
+    std::vector<std::string> keys = two_keys;
+    LoggedStep logged_step{};
+    bool catch_exit_request = true;  // UT-analyze_terrain_common-031 だけが偽
 };
 
 struct ChildResult {
+    pid_t pid = -1;
     std::string failure;  // 起動・待ち・回収の失敗（空なら無し）
     int status = 0;       // waitpid の終了状態
     std::string out;
@@ -296,8 +308,34 @@ bool reap_until(pid_t pid, int& status, std::chrono::steady_clock::time_point de
     for (const int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]}) {
         close(fd);
     }
+    Config config;
+    StartTime start;
+    if (spec.logged_step) {
+        // 準備の失敗は外へ出さない（子の中の GoogleTest が捕まえて、残りのテストを走らせないように）
+        try {
+            start = StartTime::now();
+            config = load_config(spec.config_path, spec.keys, data_dir_only);
+        } catch (...) {
+            std::_Exit(124);
+        }
+    }
+    const auto body = [&] {
+        if (spec.logged_step) {
+            spec.logged_step(config, start);
+        } else {
+            spec.step();
+        }
+    };
+    if (!spec.catch_exit_request) {
+        try {
+            body();
+        } catch (...) {
+            std::terminate();
+        }
+        std::exit(EXIT_OK);
+    }
     try {
-        spec.step();
+        body();
     } catch (const ExitRequest& e) {
         if (spec.mark_exit_request) {
             write_or_exit(1, "EXITREQUEST_CODE " + std::to_string(e.code) + "\n");
@@ -339,6 +377,7 @@ ChildResult run_child(const ChildSpec& spec) {
         return result;
     }
     setpgid(pid, pid);
+    result.pid = pid;
 
     std::array<pollfd, 2> fds{{{out_pipe[0], POLLIN, 0}, {err_pipe[0], POLLIN, 0}}};
     const std::array<std::string*, 2> sinks{&result.out, &result.err};
@@ -404,6 +443,203 @@ std::vector<std::string> split_lines(const std::string& text, std::string& fragm
     }
     fragment = text.substr(start);
     return lines;
+}
+
+// ---- 子のプロセスの start_log の形（UT 6.12 の準備） ----
+
+// 親が置く子の設定ファイル。log_dir は作らない
+struct LogChild {
+    TempDir tmp;
+    std::string data_dir = tmp.sub("data");
+    std::string log_dir;
+    std::string config_path = tmp.sub("c.ini");
+    explicit LogChild(const std::string& log_name = "logs") : log_dir(tmp.sub(log_name)) {
+        write_file(config_path, "[paths]\ndata_dir = " + data_dir + "\nlog_dir = " + log_dir + "\n");
+    }
+};
+
+void start_test_log(const Config& config, const StartTime& start, const std::vector<std::string>& args = {}) {
+    start_log(config.values.at("log_dir").text, config, "test_common", args, start);
+}
+
+ChildSpec logged_spec(const LogChild& child, LoggedStep step) {
+    ChildSpec spec;
+    spec.config_path = child.config_path;
+    spec.logged_step = std::move(step);
+    return spec;
+}
+
+// 処理の最初に start_log を呼ぶ子
+ChildSpec started_spec(const LogChild& child, std::function<void()> step) {
+    return logged_spec(child, [step = std::move(step)](const Config& config, const StartTime& start) {
+        start_test_log(config, start);
+        step();
+    });
+}
+
+testing::AssertionResult exited(const ChildResult& got) {
+    if (!got.failure.empty()) {
+        return testing::AssertionFailure() << got.failure << "\n" << got.err;
+    }
+    if (!WIFEXITED(got.status)) {
+        return testing::AssertionFailure() << "終了状態 " << got.status << "\n" << got.err;
+    }
+    return testing::AssertionSuccess();
+}
+
+const std::string time_pattern = R"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})";
+
+std::vector<std::string> names_in(const std::string& dir) {
+    std::vector<std::string> names;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        names.push_back(entry.path().filename().string());
+    }
+    return names;
+}
+
+// <log_dir> の下の、子の PID の名前のログファイル。1 つでなければ失敗にして空を返す
+std::string log_path_of(const LogChild& child, pid_t pid) {
+    const std::regex name(R"(test_common_\d{8}T\d{6}_)" + std::to_string(pid) + R"(\.log)");
+    std::vector<std::string> found;
+    for (const std::string& entry : names_in(child.log_dir)) {
+        if (std::regex_match(entry, name)) {
+            found.push_back(child.log_dir + "/" + entry);
+        }
+    }
+    EXPECT_EQ(found.size(), 1u);
+    return found.size() == 1 ? found.front() : ""s;
+}
+
+// 画面の出力を行に分ける。終わりの無い断片があれば失敗にする
+std::vector<std::string> screen_lines(const std::string& text) {
+    std::string fragment;
+    std::vector<std::string> lines = split_lines(text, fragment);
+    EXPECT_EQ(fragment, "");
+    return lines;
+}
+
+// ログファイルの行から、先頭の時刻と空白 1 つを照らして除く
+std::vector<std::string> log_lines(const std::string& path) {
+    const std::regex head(time_pattern + " ");
+    std::vector<std::string> lines;
+    for (const std::string& line : screen_lines(read_bytes(path))) {
+        std::smatch match;
+        if (std::regex_search(line, match, head, std::regex_constants::match_continuous)) {
+            lines.push_back(match.suffix().str());
+        } else {
+            ADD_FAILURE() << "時刻の無い行: " << line;
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+// LLD 2.2 の L3。signame が空でなければシグナルで止まった形
+testing::AssertionResult is_l3(const std::string& line, int code, const std::string& signame) {
+    const std::string stopped = signame.empty() ? ""s : "（" + signame + " を受けて止まった）";
+    const std::regex form("終了: 終了コード " + std::to_string(code) + stopped + "、終了時刻 " + time_pattern +
+                          R"(、所要時間 \d+\.\d{3} 秒)");
+    if (std::regex_match(line, form)) {
+        return testing::AssertionSuccess();
+    }
+    return testing::AssertionFailure() << "終了コード " << code << " の L3 でない: " << line;
+}
+
+testing::AssertionResult ends_with_l3(const std::vector<std::string>& lines, int code,
+                                      const std::string& signame = "") {
+    if (lines.empty()) {
+        return testing::AssertionFailure() << "行が無い";
+    }
+    return is_l3(lines.back(), code, signame);
+}
+
+// ログファイルの終わりが、message の行、終了コード code の L3 の順
+void expect_message_before_l3(std::vector<std::string> lines, const std::string& message, int code) {
+    ASSERT_TRUE(ends_with_l3(lines, code));
+    lines.pop_back();
+    const std::vector<std::string> expected = screen_lines(message);
+    ASSERT_GE(lines.size(), expected.size());
+    EXPECT_EQ(std::vector<std::string>(lines.end() - static_cast<std::ptrdiff_t>(expected.size()), lines.end()),
+              expected);
+}
+
+std::ptrdiff_t count_line(const std::vector<std::string>& lines, const std::string& line) {
+    return std::count(lines.begin(), lines.end(), line);
+}
+
+std::ptrdiff_t count_prefix(const std::vector<std::string>& lines, const std::string& prefix) {
+    return std::count_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.starts_with(prefix); });
+}
+
+// 先頭の count 行（足りなければある分だけ）
+std::vector<std::string> head_of(const std::vector<std::string>& lines, std::size_t count) {
+    return {lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(std::min(count, lines.size()))};
+}
+
+// needle の行が、この順で続けて現れる
+bool has_in_order(const std::vector<std::string>& lines, const std::vector<std::string>& needle) {
+    return std::search(lines.begin(), lines.end(), needle.begin(), needle.end()) != lines.end();
+}
+
+std::string join_lines(const std::vector<std::string>& lines) {
+    std::string text;
+    for (const std::string& line : lines) {
+        text += line + "\n";
+    }
+    return text;
+}
+
+// LLD 2.2 の L1・L2（引数なし、keys は data_dir と log_dir）
+std::vector<std::string> start_lines(const LogChild& child) {
+    return {"開始: test_common", "設定ファイル: " + child.config_path,
+            "設定: [paths] data_dir = " + child.data_dir + "（ファイル）",
+            "設定: [paths] log_dir = " + child.log_dir + "（ファイル）"};
+}
+
+// ---- 全体に共通するメッセージの 2 行（LLD 2.2 の G3〜G7 の写し） ----
+
+std::string g3(const std::string& path, const std::string& reason, const std::string& config_path) {
+    return error_lines("ログの出力先を用意できない: " + path + ": " + reason,
+                       "設定ファイル " + config_path + " の log_dir と、ディレクトリの権限を確かめてから起動し直す");
+}
+std::string g4(const std::string& path) {
+    return error_lines("同じ名前のログファイルが既にある: " + path, "1 秒以上おいて起動し直す");
+}
+std::string g5(const std::string& path) {
+    return error_lines("ログファイルに書けなくなった: " + path + ": File too large",
+                       "ディスクの空きとログファイルの権限を確かめてから起動し直す");
+}
+std::string g6(const std::string& path) {
+    return error_lines("ログファイルに終わりの行を書けなかった: " + path + ": File too large",
+                       "ディスクの空きとログファイルの権限を確かめる。終了コード 1 はログが欠けたことを示し、"
+                       "書き終えた成果物は消していない");
+}
+std::string g7(const std::string& type, const std::string& message) {
+    return error_lines("予期しない例外で止まった: " + type + ": " + message,
+                       "このメッセージをログファイルから（ログに書けなかったときは画面から）写して開発者に知らせる");
+}
+
+// ---- ログに書けない場面と切れたパイプ（UT 6.12 の準備。子の中で使う） ----
+
+void limit_file_size(rlim_t bytes) {
+    rlimit limit{};
+    if (getrlimit(RLIMIT_FSIZE, &limit) != 0) {
+        std::_Exit(123);
+    }
+    limit.rlim_cur = bytes;
+    if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+        std::_Exit(123);
+    }
+}
+
+void limit_file_size_to_zero() { limit_file_size(0); }
+
+void attach_broken_pipe(int fd) {
+    std::array<int, 2> ends{};
+    if (pipe(ends.data()) != 0 || close(ends[0]) != 0 || dup2(ends[1], fd) < 0) {
+        std::_Exit(123);
+    }
+    close(ends[1]);
 }
 
 // ---- ケース ----
@@ -1077,10 +1313,446 @@ TEST(AnalyzeTerrainCommon, Ut016) {  // trace: UT-analyze_terrain_common-016
     }
 }
 
+TEST(AnalyzeTerrainCommon, Ut017) {  // trace: UT-analyze_terrain_common-017
+    const LogChild child;
+    ChildSpec spec = logged_spec(child, [](const Config& config, const StartTime& start) {
+        start_test_log(config, start);
+        log_info("hello");
+        log_warning("w", "a");
+    });
+    spec.keys = {"data_dir", "log_dir", "prominence_primary_m"};
+    const ChildResult got = run_child(spec);
+    ASSERT_TRUE(exited(got));
+
+    ASSERT_TRUE(fs::is_directory(child.log_dir));
+    std::vector<std::string> head = start_lines(child);
+    head.push_back("設定: [analysis] prominence_primary_m = 130（デフォルト）");
+    std::vector<std::string> logged = head;
+    logged.insert(logged.end(), {"hello", "WARNING: w", "対処: a"});
+    EXPECT_EQ(head_of(log_lines(log_path_of(child, got.pid)), logged.size()), logged);
+    head.push_back("hello");
+    EXPECT_EQ(head_of(screen_lines(got.out), head.size()), head);
+    EXPECT_EQ(got.err, "WARNING: w\n対処: a\n");
+}
+
+TEST(AnalyzeTerrainCommon, Ut018) {  // trace: UT-analyze_terrain_common-018
+    struct Input {
+        const char* label;
+        std::function<void()> step;
+        int code;
+    };
+    const std::vector<Input> inputs = {
+        {"(a)", [] {}, 0},
+        {"(b)", [] { throw ExitRequest(2); }, 2},
+        {"(c)", [] { throw ExitRequest(1); }, 1},
+        {"(d)", [] { throw ExitRequest(EXIT_OK); }, 0},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.label);
+        const LogChild child;
+        const ChildResult got = run_child(started_spec(child, input.step));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), input.code);
+        const std::vector<std::string> logged = log_lines(log_path_of(child, got.pid));
+        ASSERT_TRUE(ends_with_l3(logged, input.code));
+        const std::vector<std::string> out = screen_lines(got.out);
+        ASSERT_FALSE(out.empty());
+        EXPECT_EQ(out.back(), logged.back());
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut019) {  // trace: UT-analyze_terrain_common-019
+    struct Input {
+        const char* label;
+        std::function<void()> step;
+        std::string message;
+    };
+    const std::vector<Input> inputs = {
+        {"(a)", [] { throw std::runtime_error("x"); }, g7("std::runtime_error", "x")},
+        {"(b)", [] { throw 42; }, g7("不明な型", "")},
+        {"(c)", [] { std::terminate(); }, g7("std::terminate", "例外なしで呼ばれた")},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.label);
+        const LogChild child;
+        const ChildResult got = run_child(started_spec(child, input.step));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), 1);
+        EXPECT_EQ(got.err, input.message);
+        // Traceback は出ない: 標準エラー出力は G7 だけで、ログファイルは G7 の直後が L3
+        expect_message_before_l3(log_lines(log_path_of(child, got.pid)), input.message, 1);
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut020) {  // trace: UT-analyze_terrain_common-020
+    struct Input {
+        const char* name;
+        int signum;
+        int code;
+    };
+    for (const Input& input : {Input{"SIGTERM", SIGTERM, 143}, Input{"SIGINT", SIGINT, 130}}) {
+        SCOPED_TRACE(input.name);
+        const LogChild child;
+        const ChildResult got = run_child(started_spec(child, [signum = input.signum] {
+            try {
+                kill(getpid(), signum);
+                check_signal();
+            } catch (...) {
+                log_info("CLEANUP");
+                throw;
+            }
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), input.code);
+        EXPECT_EQ(count_line(screen_lines(got.out), "CLEANUP"), 1);
+        EXPECT_TRUE(ends_with_l3(log_lines(log_path_of(child, got.pid)), input.code, input.name));
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut021) {  // trace: UT-analyze_terrain_common-021
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {
+        kill(getpid(), SIGTERM);
+        log_info("BEFORE");
+        check_signal();
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(count_line(screen_lines(got.out), "BEFORE"), 1);
+    EXPECT_EQ(WEXITSTATUS(got.status), 143);
+}
+
+TEST(AnalyzeTerrainCommon, Ut022) {  // trace: UT-analyze_terrain_common-022
+    struct Input {
+        const char* label;
+        int second;
+    };
+    for (const Input& input : {Input{"(a)", SIGTERM}, Input{"(b)", SIGINT}}) {
+        SCOPED_TRACE(input.label);
+        const LogChild child;
+        const ChildResult got = run_child(started_spec(child, [second = input.second] {
+            try {
+                kill(getpid(), SIGTERM);
+                check_signal();
+            } catch (...) {
+                kill(getpid(), second);
+                check_signal();
+                log_info("MARK");
+                throw;
+            }
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(count_line(screen_lines(got.out), "MARK"), 1);
+        EXPECT_EQ(WEXITSTATUS(got.status), 143);
+        const std::vector<std::string> logged = log_lines(log_path_of(child, got.pid));
+        EXPECT_EQ(count_prefix(logged, "終了: "), 1);
+        EXPECT_TRUE(ends_with_l3(logged, 143, "SIGTERM"));
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut023) {  // trace: UT-analyze_terrain_common-023
+    const LogChild child;
+    const ChildResult got = run_child(logged_spec(child, [](const Config& config, const StartTime& start) {
+        const std::time_t seconds = std::chrono::system_clock::to_time_t(start.wall);
+        std::tm local{};
+        localtime_r(&seconds, &local);
+        std::array<char, 32> stamp{};
+        std::strftime(stamp.data(), stamp.size(), "%Y%m%dT%H%M%S", &local);
+        const std::string& log_dir = config.values.at("log_dir").text;
+        fs::create_directories(log_dir);
+        write_file(log_dir + "/test_common_" + stamp.data() + "_" + std::to_string(getpid()) + ".log", "");
+        start_test_log(config, start);
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 1);
+    const std::string placed = log_path_of(child, got.pid);
+    EXPECT_EQ(got.err, g4(placed));
+    EXPECT_EQ(read_bytes(placed), "");
+}
+
+TEST(AnalyzeTerrainCommon, Ut024) {  // trace: UT-analyze_terrain_common-024
+    for (const char input : {'a', 'b', 'c'}) {
+        SCOPED_TRACE(std::string("(") + input + ")");
+        const LogChild child(input == 'b' ? "plain/logs" : "logs");
+        if (input == 'a') {
+            write_file(child.log_dir, "");
+        } else if (input == 'b') {
+            write_file(child.tmp.sub("plain"), "");
+        }
+        const std::string program = input == 'c' ? std::string(300, 'p') : "test_common"s;
+        const ChildResult got = run_child(logged_spec(child, [program](const Config& config, const StartTime& start) {
+            start_log(config.values.at("log_dir").text, config, program, {}, start);
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), 1);
+        if (input == 'c') {
+            // ログファイルの名前の時刻は形で照らし、その時刻を入れた全文と比べる
+            std::smatch stamp;
+            ASSERT_TRUE(std::regex_search(got.err, stamp, std::regex(R"(p_(\d{8}T\d{6})_)"))) << got.err;
+            const std::string path =
+                child.log_dir + "/" + program + "_" + stamp[1].str() + "_" + std::to_string(got.pid) + ".log";
+            EXPECT_EQ(got.err, g3(path, "File name too long", child.config_path));
+            ASSERT_TRUE(fs::is_directory(child.log_dir));
+            EXPECT_EQ(names_in(child.log_dir), std::vector<std::string>{});
+        } else {
+            const std::string reason = input == 'a' ? "File exists" : "Not a directory";
+            EXPECT_EQ(got.err, g3(child.log_dir, reason, child.config_path));
+            for (const auto& entry : fs::recursive_directory_iterator(child.tmp.path)) {
+                EXPECT_NE(entry.path().extension(), ".log") << entry.path();
+            }
+        }
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut025) {  // trace: UT-analyze_terrain_common-025
+    struct Input {
+        char label;
+        std::function<void()> step;
+        std::string written;  // 標準出力で L1・L2 の後に出る行（(d) は照らさない）
+    };
+    const std::vector<Input> inputs = {
+        {'a', [] { log_info("x"); }, "x"},
+        {'b',
+         [] {
+             try {
+                 log_info("x");
+             } catch (const std::exception&) {
+                 write_or_exit(1, "CAUGHT\n");
+             }
+         },
+         "x"},
+        {'c',
+         [] {
+             try {
+                 log_info("x");
+             } catch (...) {
+                 log_info("要約");
+                 throw;
+             }
+         },
+         "x"},
+        {'d', [] { throw std::runtime_error("x"); }, ""},
+        {'e', [] { log_info("xxxxxxxxxx"); }, "xxxxxxxxxx"},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(std::string("(") + input.label + ")");
+        const LogChild child;
+        const ChildResult got = run_child(logged_spec(child, [&](const Config& config, const StartTime& start) {
+            start_test_log(config, start);
+            rlim_t limit = 0;
+            if (input.label == 'e') {
+                // ログファイルの大きさに 5 を足した値
+                const std::string& log_dir = config.values.at("log_dir").text;
+                limit = fs::file_size(log_dir + "/" + names_in(log_dir).at(0)) + 5;
+            }
+            limit_file_size(limit);
+            input.step();
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), 1);
+        const std::string path = log_path_of(child, got.pid);
+        EXPECT_EQ(read_bytes(path).find("終了: "), std::string::npos);
+        if (input.label == 'd') {
+            EXPECT_EQ(got.err, g7("std::runtime_error", "x") + g5(path));
+        } else {
+            EXPECT_EQ(got.err, g5(path));
+            std::vector<std::string> out = start_lines(child);
+            out.push_back(input.written);
+            EXPECT_EQ(got.out, join_lines(out));
+        }
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut026) {  // trace: UT-analyze_terrain_common-026
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {
+        if (signal(SIGXFSZ, SIG_IGN) == SIG_ERR || std::atexit(limit_file_size_to_zero) != 0) {
+            std::_Exit(123);
+        }
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 1);
+    EXPECT_EQ(got.err, g6(log_path_of(child, got.pid)));
+    EXPECT_EQ(count_prefix(screen_lines(got.out), "終了: "), 0);
+}
+
+TEST(AnalyzeTerrainCommon, Ut027) {  // trace: UT-analyze_terrain_common-027
+    struct Input {
+        const char* label;
+        std::vector<std::string> args;
+        std::vector<std::string> first;
+    };
+    const std::vector<Input> inputs = {
+        {"(a)", {"--config", "/a b", "it's", ""}, {R"(開始: test_common --config '/a b' 'it'"'"'s' '')"}},
+        {"(b)", {"x\ny"}, {"開始: test_common 'x", "y'"}},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.label);
+        const LogChild child;
+        const ChildResult got = run_child(logged_spec(child, [&](const Config& config, const StartTime& start) {
+            start_test_log(config, start, input.args);
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(head_of(log_lines(log_path_of(child, got.pid)), input.first.size()), input.first);
+        EXPECT_EQ(head_of(screen_lines(got.out), input.first.size()), input.first);
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut028) {  // trace: UT-analyze_terrain_common-028
+    {
+        SCOPED_TRACE("(a)");
+        const LogChild child;
+        const ChildResult got = run_child(started_spec(child, [] {
+            attach_broken_pipe(1);
+            throw ExitRequest(2);
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), 2);
+        EXPECT_TRUE(ends_with_l3(log_lines(log_path_of(child, got.pid)), 2));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const LogChild child;
+        const ChildResult got = run_child(started_spec(child, [] {
+            attach_broken_pipe(1);
+            log_info("x");
+        }));
+        ASSERT_TRUE(exited(got));
+        EXPECT_EQ(WEXITSTATUS(got.status), 1);
+        const std::vector<std::string> logged = log_lines(log_path_of(child, got.pid));
+        EXPECT_TRUE(has_in_order(logged, screen_lines(g7("std::system_error", "標準出力: Broken pipe"))))
+            << join_lines(logged);
+        EXPECT_TRUE(ends_with_l3(logged, 1));
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut029) {  // trace: UT-analyze_terrain_common-029
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {
+        attach_broken_pipe(2);
+        throw std::runtime_error("x");
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 1);
+    expect_message_before_l3(log_lines(log_path_of(child, got.pid)), g7("std::runtime_error", "x"), 1);
+}
+
+TEST(AnalyzeTerrainCommon, Ut030) {  // trace: UT-analyze_terrain_common-030
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {
+        limit_file_size(0);
+        attach_broken_pipe(2);
+        try {
+            try {
+                log_info("x");
+            } catch (const ExitRequest& e) {
+                if (e.code == EXIT_ERROR) {
+                    write_or_exit(1, "EXITREQUEST\n");
+                }
+                throw;
+            }
+        } catch (const std::exception&) {
+            write_or_exit(1, "CAUGHT\n");
+        }
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 1);
+    const std::vector<std::string> out = screen_lines(got.out);
+    EXPECT_EQ(count_line(out, "EXITREQUEST"), 1);
+    EXPECT_EQ(count_line(out, "CAUGHT"), 0);
+}
+
+TEST(AnalyzeTerrainCommon, Ut031) {  // trace: UT-analyze_terrain_common-031
+    const LogChild child;
+    ChildSpec spec = started_spec(child, [] { throw ExitRequest(2); });
+    spec.catch_exit_request = false;
+    const ChildResult got = run_child(spec);
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 2);
+    EXPECT_EQ(got.err.find("予期しない例外で止まった"), std::string::npos) << got.err;
+    const std::string path = log_path_of(child, got.pid);
+    EXPECT_EQ(read_bytes(path).find("予期しない例外で止まった"), std::string::npos);
+    EXPECT_TRUE(ends_with_l3(log_lines(path), 2));
+}
+
 TEST(AnalyzeTerrainCommon, Ut032) {  // trace: UT-analyze_terrain_common-032
     EXPECT_EQ(EXIT_OK, 0);
     EXPECT_EQ(EXIT_ERROR, 1);
     EXPECT_EQ(EXIT_USAGE, 2);
+}
+
+TEST(AnalyzeTerrainCommon, Ut033) {  // trace: UT-analyze_terrain_common-033
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {
+        try {
+            kill(getpid(), SIGTERM);
+            check_signal();
+        } catch (...) {
+            throw std::runtime_error("cleanup");
+        }
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 143);
+    EXPECT_EQ(got.err, g7("std::runtime_error", "cleanup"));
+    const std::vector<std::string> logged = log_lines(log_path_of(child, got.pid));
+    EXPECT_TRUE(has_in_order(logged, screen_lines(g7("std::runtime_error", "cleanup")))) << join_lines(logged);
+    EXPECT_TRUE(ends_with_l3(logged, 143, "SIGTERM"));
+}
+
+TEST(AnalyzeTerrainCommon, Ut034) {  // trace: UT-analyze_terrain_common-034
+    const TempDir tmp;
+    Config config;
+    const Captured stopped = load(tmp.sub("none.ini"), six_keys, data_dir_only, config);
+    ASSERT_EQ(stopped.exits, 1);
+
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {}));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 0);
+    EXPECT_TRUE(ends_with_l3(log_lines(log_path_of(child, got.pid)), 0));
+}
+
+TEST(AnalyzeTerrainCommon, Ut035) {  // trace: UT-analyze_terrain_common-035
+    const LogChild child;
+    const ChildResult got = run_child(started_spec(child, [] {
+        limit_file_size(0);
+        try {
+            log_info("x");
+        } catch (const ExitRequest&) {
+            log_warning("w", "a");
+            log_error("e", "b");
+            std::exit(EXIT_OK);
+        }
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(WEXITSTATUS(got.status), 1);
+    const std::string path = log_path_of(child, got.pid);
+    EXPECT_EQ(got.err, g5(path) + "WARNING: w\n対処: a\nERROR: e\n対処: b\n");
+    std::vector<std::string> out = start_lines(child);
+    out.push_back("x");
+    EXPECT_EQ(got.out, join_lines(out));
+    const std::string logged = read_bytes(path);
+    for (const char* absent : {"終了: ", "WARNING: w", "対処: a", "ERROR: e", "対処: b"}) {
+        EXPECT_EQ(logged.find(absent), std::string::npos) << absent;
+    }
+}
+
+TEST(AnalyzeTerrainCommon, Ut036) {  // trace: UT-analyze_terrain_common-036
+    const LogChild child;
+    const ChildResult got = run_child(logged_spec(child, [](const Config& config, const StartTime& start) {
+        start_test_log(config, start);
+        try {
+            start_test_log(config, start);
+        } catch (const std::logic_error&) {
+            log_info("LOGIC");
+        }
+    }));
+    ASSERT_TRUE(exited(got));
+    EXPECT_EQ(count_line(screen_lines(got.out), "LOGIC"), 1);
+    EXPECT_EQ(WEXITSTATUS(got.status), 0);
+    EXPECT_EQ(names_in(child.log_dir).size(), 1u);
+    const std::vector<std::string> logged = log_lines(log_path_of(child, got.pid));
+    EXPECT_EQ(count_prefix(logged, "開始: "), 1);
+    EXPECT_TRUE(ends_with_l3(logged, 0));
 }
 
 TEST(AnalyzeTerrainCommon, Ut037) {  // trace: UT-analyze_terrain_common-037
