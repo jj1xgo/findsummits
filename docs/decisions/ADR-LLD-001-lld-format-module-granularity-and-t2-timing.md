@@ -183,3 +183,12 @@ Decision 10 の「`CONFIRMED_STAGES` で行う」のうち、LLD の「ファイ
 ## 追記（2026-12-04）: 単位ごとの照合
 
 Decision 10 の「ファイル」のパスの実在の検査（T2）と、2026-11-25 の追記の「ファイル」のパスの対象外と名乗りの欠け（T5）（どちらも、同じ追記で LLD を `IMPLEMENTED_STAGES` に入れたときからに改めた）は、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。
+
+## 追記（2026-12-07）: 5.9 の受け手から `LLD-analyze_terrain_image` を外す
+
+Decision 6 の表の [5.9](../30_HLD.md#59-nfr-009-観測可能性中間成果物の可視化) 観測可能性（中間成果物の可視化）の行の受け手から、`LLD-analyze_terrain_image` を外す。5.9 の受け手は `LLD-analyze_terrain_zone`・`LLD-merge_zones` の 2 つになる。Decision 6 の表は書き換えず、この追記で置き換える。
+
+- 理由: HLD 5.9 の表に標高地形図の行は無く、LLD の [6.5](../40_LLD.md#65-analyze_terrain_image) は、前置きで「6.5 が 5.9 から足して受けるものは無い」と決めている（標高地形図は [FR-015](../20_SRS.md#fr-015-標高地形図出力) のとおり解析単位ごとに書き、段の始まりで消さない）。書き始めの割り当てで受け手に入れたが、細部を書くものが無かった。HLD 5.9 に標高地形図の行を足す案は採らない（5.9 が求めるものに標高地形図の決まりで足すものが無い）。
+- 同じ変更で、LLD の 6.5 の「対応 HLD」から 5.9 を外す。Decision 6 は「対応 HLD」に並べることを受け手の定義にしているので、本 ADR から外して LLD に残すと食い違う。外すのは追跡の宣言だけで、6.5 の前置きの文と 6.5.1〜6.5.4 の決まりは変えない。
+- `tools/lint_trace.py` の T3 は、HLD の節を「対応 HLD」に持つ LLD のモジュールがあるかだけを見て、本 ADR の表を読まない。5.9 は `LLD-analyze_terrain_zone`・`LLD-merge_zones` が受けるので、T3 は外れない。
+- ゲート 4 の条件 (k6)（[#433](https://github.com/jj1xgo/findsummits/issues/433)）の項目として行った。

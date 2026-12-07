@@ -2521,7 +2521,7 @@ DEM5a、DEM5b、DEM5c、DEM10b の順に見て、`!= cv::Vec3b(0, 0, 128)`（RGB
 ### 6.5 `analyze_terrain_image`
 
 - **ID**: LLD-analyze_terrain_image
-- **対応 HLD**: [3.4](30_HLD.md#34-cmp4-地形解析エンジン)・[4.15](30_HLD.md#415-fr-015-標高地形図出力)・[5.9](30_HLD.md#59-nfr-009-観測可能性中間成果物の可視化)
+- **対応 HLD**: [3.4](30_HLD.md#34-cmp4-地形解析エンジン)・[4.15](30_HLD.md#415-fr-015-標高地形図出力)
 - **ファイル**: `src/image.hpp`・`src/image.cpp`・`src/image_gist_earth.hpp`
 
 関数の名前と役割は [HLD 3.4.3](30_HLD.md#343-関数) の表の「標高地形図」の群（`render_terrain`・`write_terrain_png`）で、処理の正本は [HLD 4.15.2](30_HLD.md#4152-処理の流れ) の 1〜9、止まる場面は [4.15.3](30_HLD.md#4153-異常系)、計算の決まりは [4.15.4](30_HLD.md#4154-設計判断) の DEC65「色と陰影は `LightSource.shade()` と同じ」・DEC66「NODATA と海面は 0 にしてから色と陰影を求める」・DEC67「`vmax` は縮小の前のグリッド全体の最大標高にする」・DEC68「縮小は出力の画素の中心に当たる画素を採る」である。[HLD 4.15.1](30_HLD.md#4151-目的と範囲) の対象外の行が LLD に送った項目（表の引き方、勾配の端、引き伸ばせないときの扱い、精度、8 ビットの丸め、縮小の式を整数で数えるか、海の色の画素の印、表の版と作り方、参照実装と比べるテスト）は、6.5.1〜6.5.4 と単体テスト仕様書の [6.5](50_UT.md#65-analyze_terrain_image) で決める。matplotlib をテストの依存に入れるかと版の固め方は、[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠) の最後の箇条で決めた。置き場の名前と一時ファイルの書き方は [2.3](#23-ファイルの名前と書き方) で決まっている。関数を呼ぶ順は 6.11 の `run_normal_mode`・`run_wide_mode`（`render_terrain` → `write_terrain_png` → `make_scan_order`。[HLD 3.4.3](30_HLD.md#343-関数) の呼ぶ順）で、6.5 は渡されたグリッドと解析識別子とパスを受け取る。`check_signal` は呼ばない（[HLD 3.4.3](30_HLD.md#343-関数) の `check_signal` を呼ぶ群に「標高地形図」は入っていない。[6.9](#69-analyze_terrain_record) と同じ）。[HLD 5.9](30_HLD.md#59-nfr-009-観測可能性中間成果物の可視化) の表に標高地形図の行は無く、6.5 が 5.9 から足して受けるものは無い（標高地形図は [FR-015](20_SRS.md#fr-015-標高地形図出力) のとおり解析単位ごとに書き、段の始まりで消さない。[HLD 2.10.3](30_HLD.md#2103-フェーズのやり直し)）。この節は、それを C++ で書くための細部を足す。1.2 の C++ の規約に従う。
@@ -2633,7 +2633,7 @@ void write_terrain_png(const TerrainImage& image, const std::string& analysis_id
 
 #### 6.5.5 UT 候補
 
-ケースは単体テスト仕様書の [6.5](50_UT.md#65-analyze_terrain_image)（`UT-analyze_terrain_image-001`〜`UT-analyze_terrain_image-019`）にある。
+ケースは単体テスト仕様書の [6.5](50_UT.md#65-analyze_terrain_image)（`UT-analyze_terrain_image-001`〜`UT-analyze_terrain_image-020`）にある。
 
 ### 6.6 `analyze_terrain_scan`
 
