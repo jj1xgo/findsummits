@@ -2516,7 +2516,7 @@ DEM5a、DEM5b、DEM5c、DEM10b の順に見て、`!= cv::Vec3b(0, 0, 128)`（RGB
 
 #### 6.4.5 UT 候補
 
-ケースは単体テスト仕様書の [6.4](50_UT.md#64-analyze_terrain_grid)（`UT-analyze_terrain_grid-001`〜`UT-analyze_terrain_grid-023`）にある。
+ケースは単体テスト仕様書の [6.4](50_UT.md#64-analyze_terrain_grid)（`UT-analyze_terrain_grid-001`〜`UT-analyze_terrain_grid-027`）にある。
 
 ### 6.5 `analyze_terrain_image`
 
