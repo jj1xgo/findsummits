@@ -264,6 +264,7 @@ TEST(AnalyzeTerrainRecord, Ut001) {  // trace: UT-analyze_terrain_record-001
     const CsvDir dir;
     const Captured got = write_captured({"5238", "5239", "5339"}, "3-5339", dir.csv_dir);
     EXPECT_EQ(got.exits, 0);
+    EXPECT_EQ(got.invalid, 0);
     EXPECT_EQ(read_bytes(dir.sub("3-5339.meshset")), "5238\n5239\n5339\n");
     EXPECT_FALSE(fs::exists(dir.sub("3-5339.meshset.tmp")));
     EXPECT_EQ(got.err, "");
@@ -273,6 +274,7 @@ TEST(AnalyzeTerrainRecord, Ut002) {  // trace: UT-analyze_terrain_record-002
     const CsvDir dir;
     const Captured got = write_captured({"5135", "5136", "5235", "5236"}, "4-5135-NW", dir.csv_dir);
     EXPECT_EQ(got.exits, 0);
+    EXPECT_EQ(got.invalid, 0);
     EXPECT_EQ(read_bytes(dir.sub("4-5135-NW.meshset")), "5135\n5136\n5235\n5236\n");
     EXPECT_FALSE(fs::exists(dir.sub("4-5135-NW.meshset.tmp")));
     EXPECT_EQ(got.err, "");
@@ -282,6 +284,7 @@ TEST(AnalyzeTerrainRecord, Ut003) {  // trace: UT-analyze_terrain_record-003
     const CsvDir dir;
     const Captured got = write_captured({"5340", "0099", "5339"}, "3-5339", dir.csv_dir);
     EXPECT_EQ(got.exits, 0);
+    EXPECT_EQ(got.invalid, 0);
     EXPECT_EQ(read_bytes(dir.sub("3-5339.meshset")), "0099\n5339\n5340\n");
     EXPECT_EQ(got.err, "");
 }
@@ -292,6 +295,7 @@ TEST(AnalyzeTerrainRecord, Ut004) {  // trace: UT-analyze_terrain_record-004
     write_file(dir.sub("3-5339.meshset.tmp"), "5238\n5239\n5240\n5338\n");
     const Captured got = write_captured({"5339"}, "3-5339", dir.csv_dir);
     EXPECT_EQ(got.exits, 0);
+    EXPECT_EQ(got.invalid, 0);
     EXPECT_EQ(read_bytes(dir.sub("3-5339.meshset")), "5339\n");
     EXPECT_FALSE(fs::exists(dir.sub("3-5339.meshset.tmp")));
     EXPECT_EQ(got.err, "");
