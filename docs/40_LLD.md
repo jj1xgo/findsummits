@@ -2633,7 +2633,7 @@ void write_terrain_png(const TerrainImage& image, const std::string& analysis_id
 
 #### 6.5.5 UT 候補
 
-ケースは単体テスト仕様書の [6.5](50_UT.md#65-analyze_terrain_image)（`UT-analyze_terrain_image-001`〜`UT-analyze_terrain_image-020`）にある。
+ケースは単体テスト仕様書の [6.5](50_UT.md#65-analyze_terrain_image)（`UT-analyze_terrain_image-001`〜`UT-analyze_terrain_image-021`）にある。
 
 ### 6.6 `analyze_terrain_scan`
 
