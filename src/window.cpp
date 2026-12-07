@@ -178,6 +178,106 @@ std::vector<std::string> _entry_names(const std::string& dir, int n) {
     return names;
 }
 
+// ---- タイルの検査 ----
+
+// 標高タイルのキャッシュのサービス名とズーム（LLD 2.3）
+constexpr const char* _dem5_services[] = {"dem5a_png", "dem5b_png", "dem5c_png"};
+constexpr const char* _dem10b_service = "dem_png";
+constexpr int _dem5_zoom = 15;
+constexpr int _dem10b_zoom = 14;
+
+// タイル番号の範囲（両端を含む）
+struct TileRange {
+    int x_min, x_max, y_min, y_max;
+};
+
+// LLD 2.4 の「メッシュの取得範囲の決まり」
+TileRange _mesh_tile_range(const std::string& mesh, int z) {
+    const MeshBounds bounds = mesh_to_latlon(mesh);
+    const TileXY north_west = latlon_to_tile(bounds.north, bounds.west, z);
+    const TileXY south_east = latlon_to_tile(bounds.south, bounds.east, z);
+    // 東端がタイルの境目に重なれば、境目の東の列はメッシュの外
+    const double boundary = ((static_cast<double>(south_east.x) / std::ldexp(1.0, z)) * 360.0) - 180.0;
+    const int x_max = boundary == bounds.east ? south_east.x - 1 : south_east.x;
+    return {north_west.x, x_max, north_west.y, south_east.y};
+}
+
+// stat が ENOENT・ENOTDIR のほかの理由で失敗したら「ある」（読めるかは後の段が見る）
+bool _tile_exists(const std::string& tiles_dir, const char* service, int z, int x, int y) {
+    const std::string path = tiles_dir + "/" + service + "/" + std::to_string(z) + "/" + std::to_string(x) +
+                             "/" + std::to_string(y) + ".png";
+    struct stat st{};
+    return stat(path.c_str(), &st) == 0 || (errno != ENOENT && errno != ENOTDIR);
+}
+
+bool _dem5_exists(const std::string& tiles_dir, int x, int y) {
+    return std::any_of(std::begin(_dem5_services), std::end(_dem5_services), [&](const char* service) {
+        return _tile_exists(tiles_dir, service, _dem5_zoom, x, y);
+    });
+}
+
+// DEM5a・DEM5b・DEM5c・DEM10b のどれかのファイルが 1 つでもある
+bool _has_any_tile(const std::string& mesh, const std::string& tiles_dir) {
+    const TileRange dem5 = _mesh_tile_range(mesh, _dem5_zoom);
+    for (int y = dem5.y_min; y <= dem5.y_max; ++y) {
+        for (int x = dem5.x_min; x <= dem5.x_max; ++x) {
+            if (_dem5_exists(tiles_dir, x, y)) {
+                return true;
+            }
+        }
+    }
+    const TileRange dem10b = _mesh_tile_range(mesh, _dem10b_zoom);
+    for (int y = dem10b.y_min; y <= dem10b.y_max; ++y) {
+        for (int x = dem10b.x_min; x <= dem10b.x_max; ++x) {
+            if (_tile_exists(tiles_dir, _dem10b_service, _dem10b_zoom, x, y)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// DEM10b の欠けが 1% を超えれば TT2 の {entries} の 1 件、超えなければ空
+std::string _dem10b_shortage(const std::string& mesh, const std::string& tiles_dir) {
+    const TileRange range = _mesh_tile_range(mesh, _dem5_zoom);
+    long long p = 0;              // DEM5 のタイルがある位置の数
+    long long m = 0;              // そのうち DEM10b のタイルが無い位置の数
+    std::vector<TileXY> missing;  // 無かった DEM10b のタイル（重ねず、初めて出た順）
+    for (int y = range.y_min; y <= range.y_max; ++y) {
+        for (int x = range.x_min; x <= range.x_max; ++x) {
+            if (!_dem5_exists(tiles_dir, x, y)) {
+                continue;
+            }
+            ++p;
+            const TileXY parent{x / 2, y / 2};
+            if (_tile_exists(tiles_dir, _dem10b_service, _dem10b_zoom, parent.x, parent.y)) {
+                continue;
+            }
+            ++m;
+            if (std::find(missing.begin(), missing.end(), parent) == missing.end()) {
+                missing.push_back(parent);
+            }
+        }
+    }
+    if (p == 0 || m * 100 <= p) {
+        return "";
+    }
+    char ratio[32];
+    std::snprintf(ratio, sizeof ratio, "%.3f", 100.0 * static_cast<double>(m) / static_cast<double>(p));
+    std::string tiles;
+    for (std::size_t i = 0; i < std::min<std::size_t>(missing.size(), 5); ++i) {
+        tiles += (i == 0 ? "" : " ") + std::to_string(_dem10b_zoom) + "/" + std::to_string(missing[i].x) + "/" +
+                 std::to_string(missing[i].y);
+    }
+    return mesh + "（DEM5 のタイルがある位置 " + std::to_string(p) + "、うち DEM10b のタイルが無い位置 " +
+           std::to_string(m) + "、" + ratio + "%、DEM10b のタイルが無い先頭のタイル: " + tiles + "）";
+}
+
+// LLD 6.3.4 の {refetch}
+constexpr const char* _refetch =
+    "メッシュごとに venv/bin/python3 scripts/fetch_tiles.py --mesh <コード> を起動してタイルを取り直してから、"
+    "解析を起動し直す（設定ファイルを指定して起動したときは、どちらにも同じ --config を付ける）";
+
 }  // namespace
 
 std::set<std::string> normal_window(const std::string& center, const std::set<std::string>& meshes) {
@@ -269,4 +369,41 @@ PatternCover is_pattern_covered(const std::string& csv_dir, const std::string& t
         }
     }
     return cover;
+}
+
+void check_mesh_tiles(const std::set<std::string>& meshes, const std::string& tiles_dir, bool check_dem10b) {
+    if (tiles_dir.empty() || tiles_dir.back() == '/') {
+        throw std::invalid_argument("check_mesh_tiles: tiles_dir が空か / で終わる: " + tiles_dir);
+    }
+    for (const std::string& mesh : meshes) {
+        _check_mesh_code(mesh, "check_mesh_tiles: meshes");
+        // 東端（101 + 経度の番号）が 180 度以上だと latlon_to_tile に渡せない
+        if (_two_digits(mesh, 2) >= 79) {
+            throw std::invalid_argument("check_mesh_tiles: mesh の東端が経度 180 以上: " + mesh);
+        }
+    }
+
+    std::string empty_meshes;
+    for (const std::string& mesh : meshes) {
+        if (!_has_any_tile(mesh, tiles_dir)) {
+            empty_meshes += (empty_meshes.empty() ? "" : "、") + mesh;
+        }
+    }
+    if (!empty_meshes.empty()) {
+        _stop("4 つの DEM 種別のどのローカルキャッシュにもタイルが無いメッシュがある: " + empty_meshes, _refetch);
+    }
+
+    if (!check_dem10b) {
+        return;
+    }
+    std::string entries;
+    for (const std::string& mesh : meshes) {
+        const std::string entry = _dem10b_shortage(mesh, tiles_dir);
+        if (!entry.empty()) {
+            entries += (entries.empty() ? "" : "、") + entry;
+        }
+    }
+    if (!entries.empty()) {
+        _stop("DEM10b のタイルの欠けが 1% を超える解析対象メッシュがある: " + entries, _refetch);
+    }
 }

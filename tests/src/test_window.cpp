@@ -208,6 +208,97 @@ void write_files_011(const std::string& csv_dir) {
     write_file(csv_dir + "/4-5135-NW.meshset", "5135\n5136\n");
 }
 
+// ---- タイルの置き方（UT 018〜026・030） ----
+
+// tiles_dir の下の <サービス名>/<z>/<x>/<y>.png のパス
+std::string tile_path(const std::string& tiles_dir, const std::string& service, int z, int x, int y) {
+    return tiles_dir + "/" + service + "/" + std::to_string(z) + "/" + std::to_string(x) + "/" +
+           std::to_string(y) + ".png";
+}
+
+// 空のファイルのタイルを置く（あるかだけを見るため）
+void put_tile(const std::string& tiles_dir, const std::string& service, int z, int x, int y) {
+    const std::string path = tile_path(tiles_dir, service, z, x, y);
+    fs::create_directories(fs::path(path).parent_path());
+    write_file(path, "");
+}
+
+// tiles_dir を tmp の下に作る
+std::string make_tiles_dir(const TempDir& tmp) {
+    const std::string tiles_dir = tmp.sub("tiles");
+    if (!fs::create_directory(tiles_dir)) {
+        throw std::runtime_error("make_tiles_dir: " + tiles_dir);
+    }
+    return tiles_dir;
+}
+
+// タイル番号の組
+struct Position {
+    int x;
+    int y;
+};
+
+// y が y0 と y0 + 2 の x が x0 から偶数の 46 か所ずつと、y が y0 + 4 の x が x0 から偶数の 8 か所（100 の位置）
+std::vector<Position> even_positions(int x0, int y0) {
+    std::vector<Position> positions;
+    for (const int y : {y0, y0 + 2}) {
+        for (int i = 0; i < 46; ++i) {
+            positions.push_back({x0 + 2 * i, y});
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        positions.push_back({x0 + 2 * i, y0 + 4});
+    }
+    return positions;
+}
+
+// DEM5a を positions（y・x の昇順で、親はすべて違う）に置き、親の DEM10b を、先頭の k 枚を除いて置く
+void put_with_missing_parents(const std::string& tiles_dir, const std::vector<Position>& positions, std::size_t k) {
+    ASSERT_EQ(positions.size(), 100U);
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        const Position& p = positions[i];
+        put_tile(tiles_dir, "dem5a_png", 15, p.x, p.y);
+        if (i >= k) {
+            put_tile(tiles_dir, "dem_png", 14, p.x / 2, p.y / 2);
+        }
+    }
+}
+
+// UT 020 の 4934 の置き方
+void put_4934(const std::string& tiles_dir, std::size_t k) {
+    put_with_missing_parents(tiles_dir, even_positions(28580, 13162), k);
+}
+
+// UT 021 の (a) の 5235 の置き方
+void put_5235(const std::string& tiles_dir) {
+    put_with_missing_parents(tiles_dir, even_positions(28672, 12942), 2);
+}
+
+// ---- TT1・TT2 の 2 行（LLD 6.3.4 の文面の写し） ----
+
+const std::string refetch =
+    "メッシュごとに venv/bin/python3 scripts/fetch_tiles.py --mesh <コード> を起動してタイルを取り直してから、"
+    "解析を起動し直す（設定ファイルを指定して起動したときは、どちらにも同じ --config を付ける）";
+
+std::string tt1(const std::string& meshes) {
+    return error_lines("4 つの DEM 種別のどのローカルキャッシュにもタイルが無いメッシュがある: " + meshes, refetch);
+}
+
+std::string tt2(const std::string& entries) {
+    return error_lines("DEM10b のタイルの欠けが 1% を超える解析対象メッシュがある: " + entries, refetch);
+}
+
+// UT 020 の (b) の 4934 の 1 件（022 も同じ）
+const std::string entry_4934 =
+    "4934（DEM5 のタイルがある位置 100、うち DEM10b のタイルが無い位置 2、2.000%、"
+    "DEM10b のタイルが無い先頭のタイル: 14/14290/6581 14/14291/6581）";
+
+// 抜けるときに権限を 0o755 に戻す（UT 026 の後始末）
+struct RestoreMode {
+    std::string path;
+    ~RestoreMode() { chmod(path.c_str(), 0755); }
+};
+
 // ---- 子のプロセス（UT 6.12 の準備と UT 1.2 の待ちの上限） ----
 
 // 全部のバイトを書き切る（EINTR と部分書き込みは書き直す）。ほかの失敗は EXIT_ERROR で終わる（子の中で使う）
@@ -640,6 +731,237 @@ TEST(AnalyzeTerrainWindow, Ut017) {  // trace: UT-analyze_terrain_window-017
     }
 }
 
+TEST(AnalyzeTerrainWindow, Ut018) {  // trace: UT-analyze_terrain_window-018
+    // 2.4 の表 4（4934 は z15 の x が 28580〜28671、z14 の x が 14290〜14335。5235 は z15 の北西が 28672, 12942）
+    const TempDir tmp;
+    const std::string tiles_dir = make_tiles_dir(tmp);
+    put_tile(tiles_dir, "dem5b_png", 15, 28672, 12942);
+    put_tile(tiles_dir, "dem5a_png", 15, 28672, 13162);
+    put_tile(tiles_dir, "dem_png", 14, 14336, 6581);
+    const Captured got = run_captured([&] { check_mesh_tiles({"4934", "5235"}, tiles_dir, false); });
+    expect_stopped(got, tt1("4934"));
+}
+
+TEST(AnalyzeTerrainWindow, Ut019) {  // trace: UT-analyze_terrain_window-019
+    // 2.4 の表 4（4934 は z15 が x 28580〜28671・y 13162〜13235、z14 が x 14290〜14335・y 6581〜6617）
+    for (const char input : {'a', 'b', 'c', 'd'}) {
+        SCOPED_TRACE(std::string("(") + input + ")");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        if (input == 'a') {
+            put_tile(tiles_dir, "dem5c_png", 15, 28671, 13235);
+        } else if (input == 'b' || input == 'c') {
+            put_tile(tiles_dir, "dem_png", 14, 14335, 6617);
+        } else {
+            ASSERT_TRUE(fs::create_directories(tile_path(tiles_dir, "dem5a_png", 15, 28580, 13162)));
+        }
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934"}, tiles_dir, input == 'c'); });
+        expect_quiet(got);
+    }
+}
+
+TEST(AnalyzeTerrainWindow, Ut020) {  // trace: UT-analyze_terrain_window-020
+    struct Input {
+        std::string mark;
+        std::size_t k;
+        bool check_dem10b;
+        std::string message;  // 空なら止まらない
+    };
+    const std::string head = "4934（DEM5 のタイルがある位置 100、うち DEM10b のタイルが無い位置 ";
+    const std::string tiles_head = "DEM10b のタイルが無い先頭のタイル: ";
+    const std::vector<Input> inputs{
+        {"(a)", 1, true, ""},
+        {"(b)", 2, true, tt2(entry_4934)},
+        {"(c)", 6, true,
+         tt2(head + "6、6.000%、" + tiles_head +
+             "14/14290/6581 14/14291/6581 14/14292/6581 14/14293/6581 14/14294/6581）")},
+        {"(d)", 2, false, ""},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.mark);
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        put_4934(tiles_dir, input.k);
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934"}, tiles_dir, input.check_dem10b); });
+        if (input.message.empty()) {
+            expect_quiet(got);
+        } else {
+            expect_stopped(got, input.message);
+        }
+    }
+    {
+        SCOPED_TRACE("(e)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        int positions = 0;
+        for (const int y : {13162, 13163}) {
+            for (int x = 28580; x <= 28629; ++x) {
+                put_tile(tiles_dir, "dem5a_png", 15, x, y);
+                ++positions;
+            }
+        }
+        ASSERT_EQ(positions, 100);
+        int parents = 0;
+        for (int x = 14291; x <= 14314; ++x) {
+            put_tile(tiles_dir, "dem_png", 14, x, 6581);
+            ++parents;
+        }
+        ASSERT_EQ(parents, 24);
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934"}, tiles_dir, true); });
+        expect_stopped(got, tt2(head + "4、4.000%、" + tiles_head + "14/14290/6581）"));
+    }
+}
+
+TEST(AnalyzeTerrainWindow, Ut021) {  // trace: UT-analyze_terrain_window-021
+    {
+        SCOPED_TRACE("(a)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        put_5235(tiles_dir);
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934", "5235"}, tiles_dir, true); });
+        expect_stopped(got, tt1("4934"));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        put_4934(tiles_dir, 2);
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934", "5235"}, tiles_dir, true); });
+        expect_stopped(got, tt1("5235"));
+    }
+}
+
+TEST(AnalyzeTerrainWindow, Ut022) {  // trace: UT-analyze_terrain_window-022
+    const TempDir tmp;
+    const std::string tiles_dir = make_tiles_dir(tmp);
+    put_4934(tiles_dir, 2);
+    put_5235(tiles_dir);
+    const Captured got = run_captured([&] { check_mesh_tiles({"4934", "5235"}, tiles_dir, true); });
+    expect_stopped(got, tt2(entry_4934 +
+                            "、5235（DEM5 のタイルがある位置 100、うち DEM10b のタイルが無い位置 2、2.000%、"
+                            "DEM10b のタイルが無い先頭のタイル: 14/14336/6471 14/14337/6471）"));
+}
+
+TEST(AnalyzeTerrainWindow, Ut023) {  // trace: UT-analyze_terrain_window-023
+    {
+        SCOPED_TRACE("(a)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        expect_invalid_argument([&] { check_mesh_tiles({"53a9"}, tiles_dir, false); });
+    }
+    {
+        SCOPED_TRACE("(b)");
+        expect_invalid_argument([] { check_mesh_tiles({"4934"}, "", false); });
+    }
+    {
+        SCOPED_TRACE("(c)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        expect_invalid_argument([&] { check_mesh_tiles({"4934"}, tiles_dir + "/", false); });
+    }
+    {
+        SCOPED_TRACE("(d)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        expect_invalid_argument([&] { check_mesh_tiles({"5380"}, tiles_dir, false); });
+    }
+    {
+        SCOPED_TRACE("(e)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        expect_invalid_argument([&] { check_mesh_tiles({"5379"}, tiles_dir, false); });
+    }
+}
+
+TEST(AnalyzeTerrainWindow, Ut024) {  // trace: UT-analyze_terrain_window-024
+    const TempDir tmp;
+    const std::string tiles_dir = make_tiles_dir(tmp);
+    put_tile(tiles_dir, "dem5a_png", 15, 32585, 12867);
+    const Captured got = run_captured([&] { check_mesh_tiles({"5378"}, tiles_dir, false); });
+    expect_quiet(got);
+}
+
+TEST(AnalyzeTerrainWindow, Ut025) {  // trace: UT-analyze_terrain_window-025
+    // 4934 の DEM10b のタイル 53 枚（y・x の昇順）。先頭の 4 枚が S1〜S4
+    std::vector<Position> parents;
+    for (int x = 14290; x <= 14335; ++x) {
+        parents.push_back({x, 6581});
+    }
+    for (int x = 14290; x <= 14296; ++x) {
+        parents.push_back({x, 6582});
+    }
+    ASSERT_EQ(parents.size(), 53U);
+    struct Input {
+        std::string mark;
+        int excluded;         // DEM10b から除く先頭の枚数
+        std::string message;  // 空なら止まらない
+    };
+    const std::vector<Input> inputs{
+        {"(a)", 2, ""},
+        {"(b)", 3,
+         tt2("4934（DEM5 のタイルがある位置 200、うち DEM10b のタイルが無い位置 3、1.500%、"
+             "DEM10b のタイルが無い先頭のタイル: 14/14290/6581 14/14291/6581 14/14292/6581）")},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.mark);
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        int positions = 0;
+        for (std::size_t i = 0; i < parents.size(); ++i) {
+            const int x = 2 * parents[i].x;
+            const int y = 2 * parents[i].y;
+            put_tile(tiles_dir, "dem5a_png", 15, x, y);
+            ++positions;
+            if (i >= 4) {
+                put_tile(tiles_dir, "dem5a_png", 15, x + 1, y);
+                put_tile(tiles_dir, "dem5a_png", 15, x, y + 1);
+                put_tile(tiles_dir, "dem5a_png", 15, x + 1, y + 1);
+                positions += 3;
+            }
+        }
+        ASSERT_EQ(positions, 200);
+        int present = 0;
+        for (int y = 6581; y <= 6617; ++y) {
+            for (int x = 14290; x <= 14335; ++x) {
+                if (y == 6581 && x < 14290 + input.excluded) {
+                    continue;
+                }
+                put_tile(tiles_dir, "dem_png", 14, x, y);
+                ++present;
+            }
+        }
+        ASSERT_EQ(present, 1702 - input.excluded);
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934"}, tiles_dir, true); });
+        if (input.message.empty()) {
+            expect_quiet(got);
+        } else {
+            expect_stopped(got, input.message);
+        }
+    }
+    {
+        SCOPED_TRACE("(c)");
+        const TempDir tmp;
+        const std::string tiles_dir = make_tiles_dir(tmp);
+        put_tile(tiles_dir, "dem_png", 14, 14290, 6581);
+        const Captured got = run_captured([&] { check_mesh_tiles({"4934"}, tiles_dir, true); });
+        expect_quiet(got);
+    }
+}
+
+TEST(AnalyzeTerrainWindow, Ut026) {  // trace: UT-analyze_terrain_window-026
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "root では権限で stat を失敗させられない";
+    }
+    const TempDir tmp;
+    const std::string tiles_dir = make_tiles_dir(tmp);
+    const std::string locked = tiles_dir + "/dem5a_png/15";
+    ASSERT_TRUE(fs::create_directories(locked));
+    const RestoreMode restore{locked};
+    ASSERT_EQ(chmod(locked.c_str(), 0000), 0);
+    const Captured got = run_captured([&] { check_mesh_tiles({"4934"}, tiles_dir, false); });
+    expect_quiet(got);
+}
+
 TEST(AnalyzeTerrainWindow, Ut027) {  // trace: UT-analyze_terrain_window-027
     const std::string name = "3-5339.meshset";
     const std::string content = "5339\n";
@@ -721,6 +1043,13 @@ TEST(AnalyzeTerrainWindow, Ut029) {  // trace: UT-analyze_terrain_window-029
     EXPECT_EQ(meshes.size(), 2U);
     EXPECT_EQ(meshes, (Meshes{"5238", "5440"}));
     expect_quiet(got);
+}
+
+TEST(AnalyzeTerrainWindow, Ut030) {  // trace: UT-analyze_terrain_window-030
+    const TempDir tmp;
+    const std::string tiles_dir = make_tiles_dir(tmp);
+    const Captured got = run_captured([&] { check_mesh_tiles({"5235", "4934"}, tiles_dir, false); });
+    expect_stopped(got, tt1("4934、5235"));
 }
 
 }  // namespace
