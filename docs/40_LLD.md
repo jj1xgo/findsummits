@@ -2779,7 +2779,7 @@ std::vector<PeakColRow> build_col_list(const std::vector<Component>& components,
 
 #### 6.6.5 UT 候補
 
-ケースは単体テスト仕様書の [6.6](50_UT.md#66-analyze_terrain_scan)（`UT-analyze_terrain_scan-001`〜`UT-analyze_terrain_scan-027`）にある。
+ケースは単体テスト仕様書の [6.6](50_UT.md#66-analyze_terrain_scan)（`UT-analyze_terrain_scan-001`〜`UT-analyze_terrain_scan-028`）にある。
 
 ### 6.7 `analyze_terrain_csv`
 
@@ -2924,7 +2924,7 @@ std::set<Z15Pixel> read_back_peak_csv(const std::string& path,
 
 #### 6.7.5 UT 候補
 
-ケースは単体テスト仕様書の [6.7](50_UT.md#67-analyze_terrain_csv)（`UT-analyze_terrain_csv-001`〜`UT-analyze_terrain_csv-031`）にある。
+ケースは単体テスト仕様書の [6.7](50_UT.md#67-analyze_terrain_csv)（`UT-analyze_terrain_csv-001`〜`UT-analyze_terrain_csv-032`）にある。
 
 ### 6.8 `analyze_terrain_zone`
 
