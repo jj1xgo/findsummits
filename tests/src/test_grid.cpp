@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -41,6 +43,7 @@ using namespace std::string_literals;
 namespace fs = std::filesystem;
 using Meshes = std::set<std::string>;
 using Strings = std::vector<std::string>;
+using Picks = std::map<GridXY, Z15Pixel>;
 
 // ---- 一時のディレクトリとファイル ----
 
@@ -234,16 +237,23 @@ bool reap_until(pid_t pid, int& status, std::chrono::steady_clock::time_point de
     }
 }
 
-// 子は start_log を呼んでから step を行う。mark_exit_request が真なら UT 6.12 の「ExitRequest の印」を書く
+// fork の後に親が行う処理。子の pid と子を待つ期限を受け、失敗の理由（無ければ空）を返す
+using ParentTask = std::function<std::string(pid_t, std::chrono::steady_clock::time_point)>;
+
+// 子は start_log を呼んでから step を行う。before_log は記述子の付け替えの直後（start_log より前）に行う。
+// mark_exit_request が真なら UT 6.12 の「ExitRequest の印」を書く
 [[noreturn]] void child_main(const std::string& config_path, const std::function<void()>& step,
-                             bool mark_exit_request, const std::array<int, 2>& out_pipe,
-                             const std::array<int, 2>& err_pipe) {
+                             bool mark_exit_request, const std::function<void()>& before_log,
+                             const std::array<int, 2>& out_pipe, const std::array<int, 2>& err_pipe) {
     setpgid(0, 0);
     if (dup2(out_pipe[1], 1) < 0 || dup2(err_pipe[1], 2) < 0) {
         std::_Exit(125);
     }
     for (const int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]}) {
         close(fd);
+    }
+    if (before_log) {
+        before_log();
     }
     Config config;
     StartTime start;
@@ -269,7 +279,8 @@ bool reap_until(pid_t pid, int& status, std::chrono::steady_clock::time_point de
 }
 
 // 親が一時のディレクトリに子の設定ファイルを置き、子を起こして待つ
-ChildResult run_child(const std::function<void()>& step, bool mark_exit_request = false) {
+ChildResult run_child(const std::function<void()>& step, bool mark_exit_request = false,
+                      const std::function<void()>& before_log = {}, const ParentTask& parent_task = {}) {
     const TempDir tmp;
     const std::string config_path = tmp.sub("c.ini");
     write_file(config_path, "[paths]\ndata_dir = " + tmp.sub("data") + "\nlog_dir = " + tmp.sub("logs") + "\n");
@@ -291,7 +302,7 @@ ChildResult run_child(const std::function<void()>& step, bool mark_exit_request 
     const auto deadline = std::chrono::steady_clock::now() + child_limit;
     const pid_t pid = fork();
     if (pid == 0) {
-        child_main(config_path, step, mark_exit_request, out_pipe, err_pipe);
+        child_main(config_path, step, mark_exit_request, before_log, out_pipe, err_pipe);
     }
     close(out_pipe[1]);
     close(err_pipe[1]);
@@ -308,7 +319,10 @@ ChildResult run_child(const std::function<void()>& step, bool mark_exit_request 
     const std::array<std::string*, 2> sinks{&result.out, &result.err};
     int open_pipes = 2;
     bool timed_out = false;
-    while (open_pipes > 0) {
+    if (parent_task) {
+        result.failure = parent_task(pid, deadline);
+    }
+    while (result.failure.empty() && open_pipes > 0) {
         const auto rest = std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now());
         if (rest.count() <= 0) {
@@ -381,6 +395,174 @@ Marks read_marks(const std::string& out) {
     }
     marks.fragment = out.substr(start);
     return marks;
+}
+
+// ---- タイルとグリッドの補助（UT 6.4 の準備） ----
+
+const cv::Vec3b color_50m = rgb(0, 19, 136);
+const cv::Vec3b color_70m = rgb(0, 27, 88);
+const cv::Vec3b color_300m = rgb(0, 117, 48);
+const cv::Vec3b color_400m = rgb(0, 156, 64);
+const cv::Vec3b color_500m = rgb(0, 195, 80);
+const cv::Vec3b color_no_data = rgb(128, 0, 0);
+
+// 期待の標高（UT 6.4 の準備: static_cast<float>(x) / 100.0f）
+float meters(int x) { return static_cast<float>(x) / 100.0f; }
+
+std::string make_tiles_dir(const TempDir& tmp) {
+    const std::string tiles = tmp.sub("tiles");
+    fs::create_directories(tiles);
+    return tiles;
+}
+
+// 列 0〜127 が left、列 128〜255 が right のタイル
+cv::Mat split_tile(const cv::Vec3b& left, const cv::Vec3b& right) {
+    cv::Mat image = solid_tile(left);
+    image.colRange(128, 256).setTo(cv::Scalar(right[0], right[1], right[2]));
+    return image;
+}
+
+// 中身が XML のファイル（PNG の署名でないタイル）を置く
+void put_xml_tile(const std::string& tiles_dir, const std::string& service, int z, int x, int y) {
+    const std::string dir = tiles_dir + "/" + service + "/" + std::to_string(z) + "/" + std::to_string(x);
+    fs::create_directories(dir);
+    write_file(dir + "/" + std::to_string(y) + ".png", "<?xml version=\"1.0\"?>");
+}
+
+// 65,536 画素のうち、expected(列, 行) と違う画素の数（大きさが違えば -1）
+int count_differences(const std::vector<float>& values, const std::function<float(int, int)>& expected) {
+    if (values.size() != 65536) {
+        return -1;
+    }
+    int differs = 0;
+    for (int j = 0; j < 256; ++j) {
+        for (int i = 0; i < 256; ++i) {
+            differs += values[static_cast<std::size_t>(j * 256 + i)] != expected(i, j) ? 1 : 0;
+        }
+    }
+    return differs;
+}
+
+float grid_at(const ElevationGrid& grid, int px, int py) {
+    return grid.values.at(static_cast<std::size_t>(static_cast<std::int64_t>(py) * grid.width + px));
+}
+
+// 外周の画素のうち 0.0f でないものの数
+int count_nonzero_border(const ElevationGrid& grid) {
+    int nonzero = 0;
+    for (int px = 0; px < grid.width; ++px) {
+        nonzero += grid_at(grid, px, 0) != 0.0f ? 1 : 0;
+        nonzero += grid_at(grid, px, grid.height - 1) != 0.0f ? 1 : 0;
+    }
+    for (int py = 0; py < grid.height; ++py) {
+        nonzero += grid_at(grid, 0, py) != 0.0f ? 1 : 0;
+        nonzero += grid_at(grid, grid.width - 1, py) != 0.0f ? 1 : 0;
+    }
+    return nonzero;
+}
+
+void expect_same_box(const AnalysisBox& got, const AnalysisBox& expected) {
+    EXPECT_EQ(got.bbox.south, expected.bbox.south);
+    EXPECT_EQ(got.bbox.west, expected.bbox.west);
+    EXPECT_EQ(got.bbox.north, expected.bbox.north);
+    EXPECT_EQ(got.bbox.east, expected.bbox.east);
+    EXPECT_EQ(got.x_min, expected.x_min);
+    EXPECT_EQ(got.x_max, expected.x_max);
+    EXPECT_EQ(got.y_min, expected.y_min);
+    EXPECT_EQ(got.y_max, expected.y_max);
+}
+
+TargetPeak peak_at(int gx, int gy) { return TargetPeak{{}, {gx, gy}}; }
+
+// LLD 6.4.4 の TR1 の 2 行
+std::string tr1_message(const std::string& entries, const std::string& meshes) {
+    return "ERROR: 読めない標高タイルがある: " + entries + "\n" +
+           "対処: 挙げたファイルを消してから、それを取得範囲に含むメッシュ " + meshes +
+           " のメッシュごとに venv/bin/python3 scripts/fetch_tiles.py --mesh <コード> を起動してタイルを取り直し、"
+           "解析を起動し直す（消さずに取り直すと、提供元のタイルが変わっていなければ取り直さない。"
+           "設定ファイルを指定して起動したときは、どちらにも同じ --config を付ける）\n";
+}
+
+// prefix で始まる行があるか
+bool has_line_starting(const std::string& text, const std::string& prefix) {
+    return text.starts_with(prefix) || text.find("\n" + prefix) != std::string::npos;
+}
+
+// ---- inotify（UT 021） ----
+
+struct UniqueFd {
+    int fd = -1;
+    explicit UniqueFd(int descriptor) : fd(descriptor) {}
+    UniqueFd(const UniqueFd&) = delete;
+    UniqueFd& operator=(const UniqueFd&) = delete;
+    ~UniqueFd() { reset(); }
+    void reset() {
+        if (fd >= 0) {
+            close(fd);
+            fd = -1;
+        }
+    }
+};
+
+struct FileEvent {
+    std::string name;
+    std::uint32_t mask = 0;
+};
+
+// 非ブロックの inotify の記述子から、読めるだけ読む。EAGAIN でない失敗は理由を返す
+std::string read_events(int fd, std::vector<FileEvent>& events) {
+    std::array<char, 4096> buffer{};
+    while (true) {
+        const ssize_t n = read(fd, buffer.data(), buffer.size());
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN) {
+                return {};
+            }
+            return "inotify の read の失敗: "s + std::strerror(errno);
+        }
+        if (n == 0) {
+            return "inotify の read が 0 を返した";
+        }
+        std::size_t offset = 0;
+        while (offset < static_cast<std::size_t>(n)) {
+            inotify_event header{};
+            std::memcpy(&header, buffer.data() + offset, sizeof header);
+            const char* name = buffer.data() + offset + sizeof header;
+            events.push_back({header.len > 0 ? std::string(name) : std::string(), header.mask});
+            offset += sizeof header + header.len;
+        }
+    }
+}
+
+// name の事象を wanted の順に読むまで待つ
+std::string wait_for_events(int fd, const std::string& name, const std::vector<std::uint32_t>& wanted,
+                            std::chrono::steady_clock::time_point deadline) {
+    std::size_t seen = 0;
+    while (seen < wanted.size()) {
+        const auto rest = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (rest.count() <= 0) {
+            return "inotify の事象を待つ期限を超えた（読めた順の数: " + std::to_string(seen) + "）";
+        }
+        pollfd watched{fd, POLLIN, 0};
+        if (poll(&watched, 1, static_cast<int>(rest.count())) < 0 && errno != EINTR) {
+            return "poll の失敗: "s + std::strerror(errno);
+        }
+        std::vector<FileEvent> events;
+        const std::string failure = read_events(fd, events);
+        if (!failure.empty()) {
+            return failure;
+        }
+        for (const FileEvent& event : events) {
+            if (seen < wanted.size() && event.name == name && (event.mask & wanted[seen]) != 0) {
+                ++seen;
+            }
+        }
+    }
+    return {};
 }
 
 }  // namespace
@@ -582,6 +764,405 @@ TEST(AnalyzeTerrainGrid, Ut010) {  // trace: UT-analyze_terrain_grid-010
     EXPECT_EQ(got.reason, "PNG として読めない（Permission denied）");
 }
 
+// ---- build_tile_elevation ----
+
+TEST(AnalyzeTerrainGrid, Ut011) {  // trace: UT-analyze_terrain_grid-011
+    const TileXY tile{28700, 12980};
+    const Meshes meshes{"5235"};
+    const MeshBounds bbox = tile_range(meshes).bbox;
+    {
+        SCOPED_TRACE("(a)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        put_tile(tiles, "dem5a_png", 15, 28700, 12980, split_tile(color_100m, color_no_data));
+        put_tile(tiles, "dem5b_png", 15, 28700, 12980, solid_tile(color_200m));
+        const TileElevation got = build_tile_elevation(tile, meshes, bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int i, int) { return i < 128 ? meters(10000) : meters(20000); }),
+                  0);
+        EXPECT_TRUE(got.unreadable.empty());
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        const TileElevation got = build_tile_elevation(tile, meshes, bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int, int) { return -9999.0f; }), 0);
+    }
+    {
+        SCOPED_TRACE("(c)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        cv::Mat image = solid_tile(color_100m);
+        image.at<cv::Vec3b>(0, 0) = rgb(255, 255, 255);
+        put_tile(tiles, "dem5a_png", 15, 28700, 12980, image);
+        const TileElevation got = build_tile_elevation(tile, meshes, bbox, tiles);
+        EXPECT_EQ(count_differences(got.values,
+                                    [](int i, int j) { return i == 0 && j == 0 ? 0.0f : meters(10000); }),
+                  0);
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut012) {  // trace: UT-analyze_terrain_grid-012
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    cv::Mat image = solid_tile(color_100m);
+    image(cv::Rect(128, 0, 128, 128)).setTo(cv::Scalar(color_200m[0], color_200m[1], color_200m[2]));
+    image(cv::Rect(0, 128, 128, 128)).setTo(cv::Scalar(color_300m[0], color_300m[1], color_300m[2]));
+    image(cv::Rect(128, 128, 128, 128)).setTo(cv::Scalar(color_400m[0], color_400m[1], color_400m[2]));
+    image.at<cv::Vec3b>(7, 133) = color_500m;
+    put_tile(tiles, "dem_png", 14, 14350, 6490, image);
+
+    const Meshes meshes{"5235"};
+    const MeshBounds bbox = tile_range(meshes).bbox;
+    struct Position {
+        TileXY tile;
+        float elevation;
+    };
+    const std::vector<Position> positions{
+        {{28700, 12980}, meters(10000)},
+        {{28701, 12980}, meters(20000)},
+        {{28700, 12981}, meters(30000)},
+        {{28701, 12981}, meters(40000)},
+    };
+    for (const Position& position : positions) {
+        SCOPED_TRACE(std::to_string(position.tile.x) + "/" + std::to_string(position.tile.y));
+        const bool has_500m = position.tile == TileXY{28701, 12980};
+        const TileElevation got = build_tile_elevation(position.tile, meshes, bbox, tiles);
+        EXPECT_EQ(count_differences(got.values,
+                                    [&](int i, int j) {
+                                        const bool inside = i >= 10 && i <= 11 && j >= 14 && j <= 15;
+                                        return has_500m && inside ? meters(50000) : position.elevation;
+                                    }),
+                  0);
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut013) {  // trace: UT-analyze_terrain_grid-013
+    // タイルの位置の取得範囲は 2.4 の表 4
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    put_tile(tiles, "dem5a_png", 15, 28763, 13000, solid_tile(color_100m));
+    put_tile(tiles, "dem5a_png", 15, 28700, 12942, solid_tile(color_100m));
+    const Meshes two{"5235", "5336"};
+    const Meshes one{"5235"};
+    {
+        SCOPED_TRACE("(a)");
+        const TileElevation got = build_tile_elevation({28763, 13000}, two, tile_range(two).bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int i, int) { return i <= 5 ? meters(10000) : -9999.0f; }), 0);
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const TileElevation got = build_tile_elevation({28763, 13000}, one, tile_range(one).bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int, int) { return meters(10000); }), 0);
+    }
+    {
+        SCOPED_TRACE("(c)");
+        const TileElevation got = build_tile_elevation({28700, 12942}, two, tile_range(two).bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int, int j) { return j <= 55 ? -9999.0f : meters(10000); }), 0);
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut014) {  // trace: UT-analyze_terrain_grid-014
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    put_tile(tiles, "dem5a_png", 15, 28700, 12980, solid_tile(color_no_data));
+    put_xml_tile(tiles, "dem5b_png", 15, 28700, 12980);
+    put_tile(tiles, "dem5c_png", 15, 28700, 12980, solid_tile(color_300m));
+    put_tile(tiles, "dem_png", 14, 14350, 6490, cv::Mat(256, 256, CV_8UC4, cv::Scalar(16, 39, 0, 255)));
+    const Meshes meshes{"5235"};
+    const MeshBounds bbox = tile_range(meshes).bbox;
+
+    TileElevation got;
+    const Captured captured = run_captured([&] { got = build_tile_elevation({28700, 12980}, meshes, bbox, tiles); });
+
+    EXPECT_EQ(captured.exits, 0);
+    EXPECT_EQ(count_differences(got.values, [](int, int) { return meters(30000); }), 0);
+    ASSERT_EQ(got.unreadable.size(), 2u);
+    EXPECT_EQ(got.unreadable[0].path, tiles + "/dem5b_png/15/28700/12980.png");
+    EXPECT_EQ(got.unreadable[0].reason, "PNG の署名でない");
+    EXPECT_EQ(got.unreadable[1].path, tiles + "/dem_png/14/14350/6490.png");
+    EXPECT_EQ(got.unreadable[1].reason, "8 ビット・3 チャンネルでない");
+    EXPECT_FALSE(has_line_starting(captured.err, "ERROR:")) << captured.err;
+}
+
+TEST(AnalyzeTerrainGrid, Ut015) {  // trace: UT-analyze_terrain_grid-015
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    put_tile(tiles, "dem5a_png", 15, 28763, 12942, solid_tile(color_100m));
+
+    const TileElevation got =
+        build_tile_elevation({28763, 12942}, {"5235"}, tile_range({"5235", "5336"}).bbox, tiles);
+
+    EXPECT_EQ(count_differences(got.values,
+                                [](int i, int j) {
+                                    const Z15Pixel pixel{256 * 28763 + i, 256 * 12942 + j};
+                                    return pixel_center_mesh(pixel) == "5235" ? meters(10000) : -9999.0f;
+                                }),
+              0);
+    EXPECT_EQ(count_differences(got.values,
+                                [](int i, int j) { return j >= 56 && i <= 5 ? meters(10000) : -9999.0f; }),
+              0);
+}
+
+TEST(AnalyzeTerrainGrid, Ut016) {  // trace: UT-analyze_terrain_grid-016
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    const TileXY tile{28700, 12980};
+    const Meshes meshes{"5235"};
+    const MeshBounds bbox = tile_range(meshes).bbox;
+    EXPECT_THROW(build_tile_elevation(tile, meshes, bbox, ""), std::invalid_argument) << "(a)";
+    EXPECT_THROW(build_tile_elevation(tile, meshes, bbox, tiles + "/"), std::invalid_argument) << "(b)";
+    EXPECT_THROW(build_tile_elevation(tile, {}, bbox, tiles), std::invalid_argument) << "(c)";
+}
+
+// ---- build_grid_z15・build_grid_z14 ----
+
+TEST(AnalyzeTerrainGrid, Ut017) {  // trace: UT-analyze_terrain_grid-017
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    put_tile(tiles, "dem5a_png", 15, 28672, 12942, solid_tile(color_100m));
+    put_tile(tiles, "dem5a_png", 15, 28763, 13016, solid_tile(color_200m));
+
+    const GridResult got = build_grid_z15({"5235"}, tiles);
+
+    ASSERT_EQ(got.grid.width, 23554);
+    ASSERT_EQ(got.grid.height, 19202);
+    ASSERT_EQ(got.grid.values.size(), static_cast<std::size_t>(23554) * 19202);
+    EXPECT_EQ(count_nonzero_border(got.grid), 0);
+    EXPECT_EQ(grid_at(got.grid, 1, 1), meters(10000));
+    EXPECT_EQ(grid_at(got.grid, 23552, 19200), meters(20000));
+    EXPECT_EQ(grid_at(got.grid, 257, 1), -9999.0f);
+    EXPECT_EQ(got.range.meshes, Meshes{"5235"});
+    EXPECT_FALSE(got.range.z14);
+    expect_same_box(got.range.box, tile_range({"5235"}));
+    EXPECT_TRUE(got.range.picks.empty());
+}
+
+TEST(AnalyzeTerrainGrid, Ut018) {  // trace: UT-analyze_terrain_grid-018
+    {
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        put_xml_tile(tiles, "dem5a_png", 15, 28672, 12942);
+        put_xml_tile(tiles, "dem_png", 14, 14336, 6471);
+        put_xml_tile(tiles, "dem5a_png", 15, 28700, 12980);
+        const std::string expected = tr1_message(tiles + "/dem5a_png/15/28672/12942.png（PNG の署名でない）、" +
+                                                     tiles + "/dem_png/14/14336/6471.png（PNG の署名でない）、" +
+                                                     tiles + "/dem5a_png/15/28700/12980.png（PNG の署名でない）",
+                                                 "5235");
+        {
+            SCOPED_TRACE("(a)");
+            const Captured got = run_captured([&] { build_grid_z15({"5235"}, tiles); });
+            EXPECT_EQ(got.exits, 1);
+            EXPECT_EQ(got.code, 1);
+            EXPECT_EQ(got.err, expected);
+        }
+        {
+            SCOPED_TRACE("(b)");
+            const Captured got = run_captured([&] { build_grid_z14({"5235"}, {}, tiles); });
+            EXPECT_EQ(got.exits, 1);
+            EXPECT_EQ(got.code, 1);
+            EXPECT_EQ(got.err, expected);
+        }
+    }
+    {
+        SCOPED_TRACE("(c)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        put_xml_tile(tiles, "dem5a_png", 15, 28800, 12980);
+        const Captured got = run_captured([&] { build_grid_z14({"5235", "5336"}, {}, tiles); });
+        EXPECT_EQ(got.exits, 1);
+        EXPECT_EQ(got.code, 1);
+        EXPECT_EQ(got.err, tr1_message(tiles + "/dem5a_png/15/28800/12980.png（PNG の署名でない）", "5236"));
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut019) {  // trace: UT-analyze_terrain_grid-019
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    cv::Mat first = solid_tile(color_50m);
+    first.at<cv::Vec3b>(20, 10) = color_100m;
+    first.at<cv::Vec3b>(20, 11) = color_300m;
+    first.at<cv::Vec3b>(21, 10) = color_300m;
+    first.at<cv::Vec3b>(21, 11) = color_200m;
+    put_tile(tiles, "dem5a_png", 15, 28700, 12980, first);
+    cv::Mat second = solid_tile(color_70m);
+    second.at<cv::Vec3b>(0, 0) = color_no_data;
+    second.at<cv::Vec3b>(0, 1) = color_no_data;
+    second.at<cv::Vec3b>(1, 0) = color_no_data;
+    put_tile(tiles, "dem5a_png", 15, 28701, 12980, second);
+    cv::Mat third = solid_tile(color_no_data);
+    third.at<cv::Vec3b>(2, 2) = color_100m;
+    put_tile(tiles, "dem5a_png", 15, 28702, 12980, third);
+    put_tile(tiles, "dem5b_png", 15, 28702, 12980, solid_tile(color_300m));
+    const std::vector<TargetPeak> peaks{peak_at(256 * 28700 + 10, 256 * 12980 + 21),
+                                        peak_at(256 * 28702 + 2, 256 * 12980 + 2)};
+
+    const GridResult got = build_grid_z14({"5235"}, peaks, tiles);
+
+    ASSERT_EQ(got.grid.width, 11778);
+    ASSERT_EQ(got.grid.height, 9602);
+    ASSERT_EQ(got.grid.values.size(), static_cast<std::size_t>(11778) * 9602);
+    EXPECT_EQ(grid_at(got.grid, 3590, 4875), meters(30000));
+    EXPECT_EQ(grid_at(got.grid, 3585, 4865), meters(5000));
+    EXPECT_EQ(grid_at(got.grid, 3713, 4865), meters(7000));
+    EXPECT_EQ(grid_at(got.grid, 1, 1), -9999.0f);
+    EXPECT_EQ(grid_at(got.grid, 3842, 4866), meters(30000));
+    EXPECT_EQ(got.range.meshes, Meshes{"5235"});
+    EXPECT_TRUE(got.range.z14);
+    expect_same_box(got.range.box, tile_range({"5235"}));
+    EXPECT_EQ(got.range.picks.size(), 2u);
+    EXPECT_TRUE(got.range.picks == (Picks{{{3590, 4875}, {256 * 28700 + 11, 256 * 12980 + 20}},
+                                          {{3842, 4866}, {256 * 28702 + 3, 256 * 12980 + 2}}}));
+}
+
+TEST(AnalyzeTerrainGrid, Ut020) {  // trace: UT-analyze_terrain_grid-020
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    {
+        SCOPED_TRACE("(a)");
+        const std::vector<TargetPeak> peaks{peak_at(256 * 28700 + 10, 256 * 12980 + 21),
+                                            peak_at(256 * 28700 + 11, 256 * 12980 + 20)};
+        const GridResult got = build_grid_z14({"5235"}, peaks, tiles);
+        EXPECT_EQ(got.range.picks.size(), 1u);
+        EXPECT_TRUE(got.range.picks == (Picks{{{3590, 4875}, {256 * 28700 + 10, 256 * 12980 + 20}}}));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const std::vector<TargetPeak> peaks{peak_at(256 * 28764, 256 * 12980)};
+        EXPECT_THROW(build_grid_z14({"5235"}, peaks, tiles), std::invalid_argument);
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut021) {  // trace: UT-analyze_terrain_grid-021
+    {
+        SCOPED_TRACE("(a)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        put_tile(tiles, "dem5a_png", 15, 28672, 12942, solid_tile(color_100m));
+        const UniqueFd notify(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
+        ASSERT_GE(notify.fd, 0) << std::strerror(errno);
+        ASSERT_GE(inotify_add_watch(notify.fd, (tiles + "/dem5a_png/15/28672").c_str(), IN_OPEN), 0)
+            << std::strerror(errno);
+
+        const ChildResult got = run_child(
+            [&] {
+                if (kill(getpid(), SIGTERM) != 0) {
+                    std::_Exit(123);
+                }
+                build_grid_z15({"5235"}, tiles);
+            },
+            true);
+
+        ASSERT_EQ(got.failure, "") << got.err;
+        ASSERT_TRUE(WIFEXITED(got.status)) << got.status;
+        EXPECT_EQ(WEXITSTATUS(got.status), 143);
+        EXPECT_EQ(read_marks(got.out).exit_requests, Strings{"EXITREQUEST_CODE 143"});
+        std::vector<FileEvent> events;
+        ASSERT_EQ(read_events(notify.fd, events), "");
+        for (const FileEvent& event : events) {
+            EXPECT_FALSE(event.name == "12942.png" && (event.mask & IN_OPEN) != 0);
+        }
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        const std::string dir = tiles + "/dem5a_png/15/28763";
+        fs::create_directories(dir);
+        const std::string path = dir + "/13016.png";
+        ASSERT_EQ(mkfifo(path.c_str(), 0600), 0);
+        UniqueFd writer(open(path.c_str(), O_RDWR | O_CLOEXEC));
+        ASSERT_GE(writer.fd, 0) << std::strerror(errno);
+        const std::string signature = "\x89PNG\r\n\x1a\n";
+        ASSERT_EQ(write(writer.fd, signature.data(), signature.size()), 8);
+        const UniqueFd notify(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
+        ASSERT_GE(notify.fd, 0) << std::strerror(errno);
+        ASSERT_GE(inotify_add_watch(notify.fd, dir.c_str(), IN_OPEN | IN_CLOSE_NOWRITE), 0) << std::strerror(errno);
+
+        // 親の処理が失敗を返すと、run_child が子のグループを止めて回収し、その後に writer が閉じる
+        const ChildResult got = run_child(
+            [&] { build_grid_z15({"5235"}, tiles); }, true, [&] { close(writer.fd); },
+            [&](pid_t pid, std::chrono::steady_clock::time_point deadline) -> std::string {
+                const std::string failure = wait_for_events(
+                    notify.fd, "13016.png", {IN_OPEN, IN_CLOSE_NOWRITE, IN_OPEN}, deadline);
+                if (!failure.empty()) {
+                    return failure;
+                }
+                if (kill(pid, SIGTERM) != 0) {
+                    return "kill の失敗: "s + std::strerror(errno);
+                }
+                writer.reset();
+                return {};
+            });
+
+        ASSERT_EQ(got.failure, "") << got.err;
+        ASSERT_TRUE(WIFEXITED(got.status)) << got.status;
+        EXPECT_EQ(WEXITSTATUS(got.status), 143);
+        EXPECT_EQ(read_marks(got.out).exit_requests, Strings{"EXITREQUEST_CODE 143"});
+        EXPECT_FALSE(has_line_starting(got.err, "ERROR: 読めない標高タイルがある:")) << got.err;
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut022) {  // trace: UT-analyze_terrain_grid-022
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    {
+        SCOPED_TRACE("build_grid_z15");
+        EXPECT_THROW(build_grid_z15({"5235"}, ""), std::invalid_argument) << "(a)";
+        EXPECT_THROW(build_grid_z15({"5235"}, tiles + "/"), std::invalid_argument) << "(b)";
+        EXPECT_THROW(build_grid_z15({}, tiles), std::invalid_argument) << "(c)";
+    }
+    {
+        SCOPED_TRACE("build_grid_z14");
+        EXPECT_THROW(build_grid_z14({"5235"}, {}, ""), std::invalid_argument) << "(a)";
+        EXPECT_THROW(build_grid_z14({"5235"}, {}, tiles + "/"), std::invalid_argument) << "(b)";
+        EXPECT_THROW(build_grid_z14({}, {}, tiles), std::invalid_argument) << "(c)";
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut023) {  // trace: UT-analyze_terrain_grid-023
+    const TileXY tile{28700, 12980};
+    const Meshes meshes{"5235"};
+    const MeshBounds bbox = tile_range(meshes).bbox;
+    {
+        SCOPED_TRACE("(a)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        fs::create_directories(tiles + "/dem5a_png/15/28700");
+        put_tile(tiles, "dem5b_png", 15, 28700, 12980, split_tile(color_200m, color_no_data));
+        put_tile(tiles, "dem5c_png", 15, 28700, 12980, solid_tile(color_300m));
+        put_tile(tiles, "dem_png", 14, 14350, 6490, solid_tile(color_100m));
+        const TileElevation got = build_tile_elevation(tile, meshes, bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int i, int) { return i < 128 ? meters(20000) : meters(30000); }),
+                  0);
+        EXPECT_TRUE(got.unreadable.empty());
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const TempDir tmp;
+        const std::string tiles = make_tiles_dir(tmp);
+        put_tile(tiles, "dem5c_png", 15, 28700, 12980, split_tile(color_300m, color_no_data));
+        put_tile(tiles, "dem_png", 14, 14350, 6490, solid_tile(color_100m));
+        const TileElevation got = build_tile_elevation(tile, meshes, bbox, tiles);
+        EXPECT_EQ(count_differences(got.values, [](int i, int) { return i < 128 ? meters(30000) : meters(10000); }),
+                  0);
+        EXPECT_TRUE(got.unreadable.empty());
+    }
+}
+
+TEST(AnalyzeTerrainGrid, Ut024) {  // trace: UT-analyze_terrain_grid-024
+    // 列 28763 は 5235 と 5236 の両方の取得範囲に入る（2.4 のメッシュの取得範囲の決まり）
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    put_xml_tile(tiles, "dem5a_png", 15, 28763, 12980);
+
+    const Captured got = run_captured([&] { build_grid_z14({"5235", "5236"}, {}, tiles); });
+
+    EXPECT_EQ(got.exits, 1);
+    EXPECT_EQ(got.code, 1);
+    EXPECT_EQ(got.err, tr1_message(tiles + "/dem5a_png/15/28763/12980.png（PNG の署名でない）", "5235、5236"));
+}
+
 TEST(AnalyzeTerrainGrid, Ut025) {  // trace: UT-analyze_terrain_grid-025
     const TempDir tmp;
     const std::string path = tmp.sub("x.png");
@@ -599,4 +1180,48 @@ TEST(AnalyzeTerrainGrid, Ut025) {  // trace: UT-analyze_terrain_grid-025
     EXPECT_EQ(marks.returned,
               (Strings{"RETURN_VALUE unreadable true", "RETURN_VALUE reason PNG の署名でない", "RETURN_END 2"}));
     EXPECT_FALSE(marks.fragment.starts_with("RETURN_")) << marks.fragment;
+}
+
+TEST(AnalyzeTerrainGrid, Ut026) {  // trace: UT-analyze_terrain_grid-026
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+
+    const Captured got = run_captured([&] {
+        EXPECT_THROW(build_tile_elevation({0, 0}, {"5339"}, mesh_to_latlon("5339"), tiles), std::invalid_argument);
+    });
+
+    EXPECT_EQ(got.err, "");
+}
+
+TEST(AnalyzeTerrainGrid, Ut027) {  // trace: UT-analyze_terrain_grid-027
+    // 範囲は 2.4 の表 4 の 5235 のズーム 15 の行
+    const TempDir tmp;
+    const std::string tiles = make_tiles_dir(tmp);
+    const std::vector<std::pair<std::string, Z15Pixel>> outside{
+        {"(a)", {7340031, 3322880}},
+        {"(b)", {7347200, 3313151}},
+        {"(c)", {7347200, 3332352}},
+    };
+    for (const auto& [mark, pixel] : outside) {
+        SCOPED_TRACE(mark);
+        const std::vector<TargetPeak> peaks{peak_at(pixel.gx, pixel.gy)};
+        const Captured got = run_captured(
+            [&] { EXPECT_THROW(build_grid_z14({"5235"}, peaks, tiles), std::invalid_argument); });
+        EXPECT_EQ(got.err, "");
+    }
+    {
+        SCOPED_TRACE("(d)");
+        const std::vector<TargetPeak> peaks{peak_at(7340032, 3313152), peak_at(7363583, 3313152),
+                                            peak_at(7340032, 3332351), peak_at(7363583, 3332351)};
+        GridResult result;
+        const Captured got = run_captured(
+            [&] { EXPECT_NO_THROW(result = build_grid_z14({"5235"}, peaks, tiles)); });
+        EXPECT_EQ(got.exits, 0);
+        EXPECT_EQ(got.err, "");
+        EXPECT_EQ(result.range.picks.size(), 4u);
+        EXPECT_TRUE(result.range.picks == (Picks{{{1, 1}, {7340032, 3313152}},
+                                                 {{11776, 1}, {7363582, 3313152}},
+                                                 {{1, 9600}, {7340032, 3332350}},
+                                                 {{11776, 9600}, {7363582, 3332350}}}));
+    }
 }
