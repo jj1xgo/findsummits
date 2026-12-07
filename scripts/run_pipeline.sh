@@ -3,7 +3,7 @@
 set -euo pipefail
 set +o posix +o noglob
 shopt -u failglob nullglob nocasematch nocaseglob extglob
-trap '' PIPE
+trap '' PIPE XFSZ
 
 # 定数（LLD 5.1.2）
 readonly EXIT_OK=0

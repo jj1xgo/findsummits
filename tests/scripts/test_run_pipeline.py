@@ -1448,7 +1448,7 @@ class RunPipelineTest(PipelineCase):
     def test_ut_run_pipeline_016(self):  # trace: UT-run_pipeline-016
         tmp = self.make_tree(previous=True)
         self.set_stub(tmp, "check_cols.rcs", "3\n3\n3\n3")
-        script = f'trap "" XFSZ; ulimit -f 1; exec {tmp}/src/scripts/run_pipeline.sh'
+        script = f'ulimit -f 1; exec {tmp}/src/scripts/run_pipeline.sh'
         r = self.launch(tmp, [], argv=["bash", "-c", script])
         self.assertEqual(r.returncode, 1)
         log_path = self.log_file(tmp)

@@ -24,7 +24,7 @@ HEADER = {
     3: 'set -euo pipefail',
     4: 'set +o posix +o noglob',
     5: 'shopt -u failglob nullglob nocasematch nocaseglob extglob',
-    6: "trap '' PIPE",
+    6: "trap '' PIPE XFSZ",
 }
 
 _WORD_START = ' \t\n;&|()<>'

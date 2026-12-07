@@ -16,7 +16,7 @@ HEADER = [
     'set -euo pipefail',
     'set +o posix +o noglob',
     'shopt -u failglob nullglob nocasematch nocaseglob extglob',
-    "trap '' PIPE",
+    "trap '' PIPE XFSZ",
 ]
 
 
