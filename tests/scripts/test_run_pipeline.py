@@ -5,6 +5,7 @@
 期待値は LLD 5.1.4・2.1.4・2.2、UT 5.1 から導いた値で、run_pipeline.sh の出力から写していない。
 """
 
+import errno
 import fcntl
 import os
 import re
@@ -977,7 +978,8 @@ class RunPipelineTest(PipelineCase):
         self.set_stub(tmp, "resolve_config.out", f"data_dir={tmp}/nodata\nlog_dir={tmp}/logs\n")
         r = self.launch(tmp)
         self.assertEqual(r.returncode, 1)
-        self.assertEqual(r.stderr, g2(f"{tmp}/nodata/findsummits.lock", "No such file or directory"))
+        # {reason}: UT は文を固定しない。無いディレクトリを開いたときの文を、同じ libc の strerror から求める
+        self.assertEqual(r.stderr, g2(f"{tmp}/nodata/findsummits.lock", os.strerror(errno.ENOENT)))
         self.assertEqual(list((tmp / "logs").glob("*")), [])
 
     def test_ut_run_pipeline_012(self):  # trace: UT-run_pipeline-012
@@ -1009,7 +1011,7 @@ class RunPipelineTest(PipelineCase):
             pattern = re.escape(first).replace("@@", LOG_NAME_RE) + re.escape(second)
             self.assertEqual(r.returncode, 1)
             self.assertEqual(r.stdout, b"")
-            self.assertRegex(r.stderr, f"^{pattern}$")
+            self.assertRegex(r.stderr, f"\\A{pattern}\\Z")  # `$` は末尾の LF を 1 個許すので使わない
             self.assertEqual(list((tmp / "logs").glob("*")), [])
             self.assert_nothing_removed(tmp, before)
 

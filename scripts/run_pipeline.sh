@@ -508,12 +508,14 @@ open_log() {
 }
 
 # シグナルを受けたら番号を覚えて、128＋番号で止まる（_on_exit が動く）。
+# shellcheck disable=SC2329 # trap からだけ呼ぶ（open_log の trap）ので、shellcheck は呼ばれないと見る
 _on_signal() {
   SIGNUM=$1
   exit $((128 + $1))
 }
 
 # 終わりの処理: 結果の要約（PL9）と終わりの行（L3）を書く。
+# shellcheck disable=SC2329 # trap からだけ呼ぶ（open_log の trap）ので、shellcheck は呼ばれないと見る
 _on_exit() {
   local code=$?
   trap '' INT TERM
@@ -606,11 +608,13 @@ _add_pc3() {
   _add_pre "起動前提条件のファイルか置き場を確かめられない: $1: $2" "$1 とその親のディレクトリの権限、シンボリックリンクならその先を確かめて直してから、もう一度起動する"
 }
 
-# FC1 を足す。$1 は記録の有無（0 か 1）。要るメッシュは REQUIRED_CODES の添字の昇順。
+# FC1 を足す。$1 は記録の有無（0 か 1）、$2 から後は出すメッシュのコード（昇順）。
 _add_fc1() {
-  local exists=$1 count=${#REQUIRED_CODES[@]} joined='' i what
-  for i in "${!REQUIRED_CODES[@]}"; do
-    joined+="${joined:+ }${REQUIRED_CODES[i]}"
+  local exists=$1 count joined='' code what
+  shift
+  count=$#
+  for code in "$@"; do
+    joined+="${joined:+ }$code"
   done
   if ((exists)); then
     what="取得完了の記録に無いメッシュがある: $FETCH_RECORD_PATH（$count 件: $joined）"
@@ -628,10 +632,10 @@ _add_fc2() {
 
 check_fetch_record() {
   local path=$FETCH_RECORD_PATH out err rc=0 detail='' line i
-  local -a have=() missing=() all=()
+  local -a have=() missing=()
   _probe "$path"
   if [[ $PROBE == absent ]]; then
-    _add_fc1 0
+    _add_fc1 0 "${REQUIRED_CODES[@]}"
     return
   fi
   if [[ $PROBE == error ]]; then
@@ -668,10 +672,7 @@ check_fetch_record() {
     fi
   done
   if ((${#missing[@]} > 0)); then
-    all=("${REQUIRED_CODES[@]}")
-    REQUIRED_CODES=("${missing[@]}")
-    _add_fc1 1
-    REQUIRED_CODES=("${all[@]}")
+    _add_fc1 1 "${missing[@]}"
   fi
 }
 
@@ -972,6 +973,7 @@ if [[ -z $PHASE ]]; then
   done
   begin_stage フェーズ4 4
   run_phase4
+  exit "$EXIT_OK"
 elif [[ $PHASE == 2 ]]; then
   begin_stage フェーズ2 2
   run_normal_stage
@@ -983,4 +985,5 @@ elif [[ $PHASE == 3 ]]; then
 else
   begin_stage フェーズ4 4
   run_phase4
+  exit "$EXIT_OK"
 fi
