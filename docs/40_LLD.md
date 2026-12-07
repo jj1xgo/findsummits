@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-10-18 |
-| 最終更新日 | 2026-12-06 |
+| 最終更新日 | 2026-12-07 |
 | ステータス | 確定 |
 | 参照 HLD | [`30_HLD.md`](30_HLD.md) |
 
@@ -2293,7 +2293,7 @@ void check_mesh_tiles(const std::set<std::string>& meshes, const std::string& ti
 
 #### 6.3.5 UT 候補
 
-ケースは単体テスト仕様書の [6.3](50_UT.md#63-analyze_terrain_window)（`UT-analyze_terrain_window-001`〜`UT-analyze_terrain_window-027`）にある。
+ケースは単体テスト仕様書の [6.3](50_UT.md#63-analyze_terrain_window)（`UT-analyze_terrain_window-001`〜`UT-analyze_terrain_window-030`）にある。
 
 ### 6.4 `analyze_terrain_grid`
 
