@@ -296,6 +296,93 @@ bool contains(const Lines& lines, const std::string& line) {
     return std::find(lines.begin(), lines.end(), line) != lines.end();
 }
 
+// ---- 広域（UT 6.11 の 11 の準備と、LLD 6.2.4・6.3.4・6.11.4 の文面の写し） ----
+
+// 11 の準備（stub_reset の後に呼ぶ）
+void prepare_wide(const Fixture& setup, const std::string& peaks = "35.1,135.1\n") {
+    stub_script.rows = 1;
+    write_file(setup.japan, "5235\n5236\n");
+    write_file(setup.excluded, "");
+    write_file(setup.tmp.sub("u.csv"), "peak_lat,peak_lon\n" + peaks);
+}
+
+Captured run_wide(const Fixture& setup) {
+    const Config config = setup.load();
+    return run_captured([&] { run_wide_mode(setup.japan, 4, setup.tmp.sub("u.csv"), config); });
+}
+
+// pattern_window と is_pattern_covered の 2 行（1 パターンの並びの 1・2）
+Lines cover_lines(const Fixture& setup, const std::string& target, const std::string& corner,
+                  const std::string& window) {
+    return {"stub: pattern_window " + target + " 4 " + corner + " 5235,5236",
+            "stub: is_pattern_covered " + setup.csv + " " + target + " " + window + " 4"};
+}
+
+// UT 6.11 の「期待の書き方」の「1 パターンの並び」。k は組の対象ピークの数
+Lines pattern_lines(const Fixture& setup, const std::string& target, const std::string& corner, int k,
+                    const std::string& window) {
+    const std::string id = "4-" + target + "-" + corner;
+    const std::string peaks = std::to_string(k);
+    Lines lines = cover_lines(setup, target, corner, window);
+    append(lines, {
+        "stub: check_mesh_tiles " + window + " " + setup.tiles + " 1",
+        sl1("解析範囲標高グリッド", id),
+        "stub: build_grid_z14 " + window + " " + peaks + " " + setup.tiles,
+        sl1("標高地形図", id),
+        "stub: render_terrain 4x3 " + id,
+        "stub: write_terrain_png " + id + " " + setup.images,
+        sl1("ピーク候補とコル", id),
+        "stub: make_scan_order 4x3",
+        "stub: scan_peaks_and_cols 1",
+        "stub: apply_sea_level_rule 1",
+        "stub: build_col_list 1 4 3",
+        sl1("per-mesh CSV", id),
+        "stub: filter_peak_rows 1 " + id + " 130 " + peaks,
+        "stub: write_peak_csv 1 " + id + " " + setup.csv,
+        sl1(".meshset", id),
+        "stub: write_meshset " + window + " " + id + " " + setup.csv,
+        "stub: read_back_peak_csv " + setup.csv + "/" + id + ".csv " + peaks + " 4",
+    });
+    return lines;
+}
+
+// 対象メッシュの始まりの 2 行（3×3 の窓と検査）
+Lines target_lines(const Fixture& setup, const std::string& target, const std::string& window) {
+    return {"stub: normal_window " + target + " 5235,5236",
+            "stub: check_mesh_tiles " + window + " " + setup.tiles + " 0"};
+}
+
+const Lines corners = {"NW", "NE", "SW", "SE"};
+
+std::string wide_sl3(const std::string& code, int done, int total, int pct) {
+    return "途中経過: 広域解析のメッシュ（" + code + " まで） " + std::to_string(done) + "/" +
+           std::to_string(total) + "（" + std::to_string(pct) + "%）";
+}
+
+std::string sl2(int k, const std::string& target, const std::string& corner) {
+    return "残りのパターンを行わない（組の対象ピーク " + std::to_string(k) + " 件がすべて確定した）: " + target +
+           "（最後に解析したパターン 4-" + target + "-" + corner + "）";
+}
+
+// meshes が負なら未定（-）
+std::string wide_counts(int peaks, int meshes, int analyzed, int skipped, int rows) {
+    return "対象ピーク " + std::to_string(peaks) + "、対象メッシュ " + (meshes < 0 ? "-"s : std::to_string(meshes)) +
+           "、解析したパターン " + std::to_string(analyzed) + "、省略したパターン " + std::to_string(skipped) +
+           "、ピークの行 " + std::to_string(rows);
+}
+
+std::string sl7(int peaks, int meshes, int analyzed, int skipped, int rows) {
+    return "結果の要約: 広域解析（N=4）を終えた。" + wide_counts(peaks, meshes, analyzed, skipped, rows);
+}
+
+const std::string sl8 =
+    "結果の要約: 対象ピークが 0 件なので解析しなかった（N=4）。"
+    "対象ピーク 0、対象メッシュ 0、解析したパターン 0、省略したパターン 0、ピークの行 0";
+
+std::string sl9(const std::string& where, int peaks, int meshes, int analyzed, int skipped, int rows) {
+    return "結果の要約: 途中で止まった（" + where + "）。" + wide_counts(peaks, meshes, analyzed, skipped, rows);
+}
+
 // ---- 子のプロセス（UT 6.11 の準備。形は UT 6.12、待ちは UT 1.2） ----
 
 struct ChildResult {
@@ -479,6 +566,14 @@ void expect_signal_stop(const Fixture& setup, const ChildResult& got, const std:
     const std::regex l3("終了: 終了コード 143（SIGTERM を受けて止まった）、終了時刻 " + time_pattern +
                         R"(、所要時間 \d+\.\d{3} 秒)");
     EXPECT_TRUE(std::regex_match(log.back(), l3)) << log.back();
+}
+
+// 子のプロセスの設定（log_dir を足す）で、run_wide_mode を 11 と同じに呼ぶ
+ChildResult run_wide_child(const Fixture& setup) {
+    setup.write_ini(setup.tmp.sub("data"), "log_dir = " + setup.log_dir + "\n");
+    return run_child(setup.config_path, [&](const Config& config) {
+        run_wide_mode(setup.japan, 4, setup.tmp.sub("u.csv"), config);
+    });
 }
 
 }  // namespace
@@ -703,6 +798,221 @@ TEST(AnalyzeTerrainStageFlow, Ut010) {  // trace: UT-analyze_terrain_stage-010
         EXPECT_TRUE(contains(out, sl3("5235", 1, 2, 50)));
         EXPECT_FALSE(contains(out, "stub: normal_window 5236 5235,5236"));
     }
+    {
+        SCOPED_TRACE("(c)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup);
+        stub_script.signal = "read_back_peak_csv#1";
+        const ChildResult got = run_wide_child(setup);
+        expect_signal_stop(setup, got, sl9("4-5235-NE の解析", 1, 1, 1, 0, 1));
+        const Lines out = lines_of(got.out);
+        EXPECT_TRUE(contains(out, "stub: read_back_peak_csv " + setup.csv + "/4-5235-NW.csv 1 4"));
+        EXPECT_FALSE(contains(out, "stub: pattern_window 5235 4 NE 5235,5236"));
+    }
+    {
+        SCOPED_TRACE("(d)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup, "35.1,135.1\n35.1,136.1\n");
+        stub_script.signal = "read_back_peak_csv#4";
+        const ChildResult got = run_wide_child(setup);
+        expect_signal_stop(setup, got, sl9("5236 の 3×3 の検査", 2, 2, 4, 0, 4));
+        const Lines out = lines_of(got.out);
+        EXPECT_TRUE(contains(out, "stub: read_back_peak_csv " + setup.csv + "/4-5235-SE.csv 1 4"));
+        EXPECT_TRUE(contains(out, wide_sl3("5235", 1, 2, 50)));
+        EXPECT_TRUE(std::none_of(out.begin(), out.end(), [](const std::string& line) {
+            return line.starts_with("stub: normal_window 5236");
+        }));
+    }
+    {
+        SCOPED_TRACE("(e)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup);
+        stub_script.signal = "build_grid_z14#1";
+        const ChildResult got = run_wide_child(setup);
+        expect_signal_stop(setup, got, sl9("4-5235-NW の解析", 1, 1, 0, 0, 0));
+        const Lines out = lines_of(got.out);
+        EXPECT_TRUE(contains(out, "stub: build_grid_z14 5235 1 " + setup.tiles));
+        EXPECT_FALSE(contains(out, sl1("標高地形図", "4-5235-NW")));
+    }
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut011) {  // trace: UT-analyze_terrain_stage-011
+    struct Input {
+        std::string mark;
+        std::string window_3x3;
+        std::string window;
+    };
+    const std::vector<Input> inputs = {{"(a)", "5235", "5235"}, {"(c)", "5235,5335", "5235,5236"}};
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.mark);
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup);
+        if (input.mark == "(c)") {
+            stub_script.normal_window_set = "5235,5335";
+            stub_script.pattern_window_set = "5235,5236";
+        }
+        const Captured got = run_wide(setup);
+        expect_returned(got);
+        Lines expected = target_lines(setup, "5235", input.window_3x3);
+        for (const std::string& corner : corners) {
+            append(expected, pattern_lines(setup, "5235", corner, 1, input.window));
+        }
+        expected.push_back(wide_sl3("5235", 1, 1, 100));
+        expected.push_back(sl7(1, 1, 4, 0, 4));
+        const Lines out = lines_of(got.out);
+        EXPECT_EQ(out, expected);
+        EXPECT_TRUE(std::none_of(out.begin(), out.end(), [](const std::string& line) {
+            return line.starts_with("stub: fill_zone") || line.starts_with("stub: write_zone_geojson");
+        }));
+        EXPECT_TRUE(fs::is_directory(setup.csv));
+        EXPECT_TRUE(fs::is_directory(setup.images));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup, "35.1,135.1\n35.1,136.1\n");
+        const Captured got = run_wide(setup);
+        expect_returned(got);
+        Lines expected;
+        for (const std::string& target : {"5235"s, "5236"s}) {
+            append(expected, target_lines(setup, target, target));
+            for (const std::string& corner : corners) {
+                append(expected, pattern_lines(setup, target, corner, 1, target));
+            }
+            expected.push_back(target == "5235" ? wide_sl3("5235", 1, 2, 50) : wide_sl3("5236", 2, 2, 100));
+        }
+        expected.push_back(sl7(2, 2, 8, 0, 8));
+        EXPECT_EQ(lines_of(got.out), expected);
+    }
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut012) {  // trace: UT-analyze_terrain_stage-012
+    stub_reset();
+    const Fixture setup;
+    prepare_wide(setup);
+    stub_script.cover = {false, true};
+    const Captured got = run_wide(setup);
+    expect_returned(got);
+    Lines expected = target_lines(setup, "5235", "5235");
+    append(expected, pattern_lines(setup, "5235", "NW", 1, "5235"));
+    append(expected, cover_lines(setup, "5235", "NE", "5235"));
+    expected.push_back("パターンを省略した（解析対象メッシュが /m/2.meshset に含まれる）: 4-5235-NE");
+    append(expected, pattern_lines(setup, "5235", "SW", 1, "5235"));
+    append(expected, pattern_lines(setup, "5235", "SE", 1, "5235"));
+    expected.push_back(wide_sl3("5235", 1, 1, 100));
+    expected.push_back(sl7(1, 1, 3, 1, 3));
+    EXPECT_EQ(lines_of(got.out), expected);
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut013) {  // trace: UT-analyze_terrain_stage-013
+    struct Input {
+        std::string mark;
+        std::vector<std::vector<std::size_t>> confirm;
+        int patterns;        // 行うパターンの数
+        std::string sl2_at;  // SL2 の「最後に解析したパターン」のコーナー（空なら SL2 が無い）
+    };
+    const std::vector<Input> inputs = {
+        {"(a)", {{0}, {1}}, 2, "NE"}, {"(b)", {{0}, {}, {}, {1}}, 4, ""}, {"(c)", {{0, 1}}, 1, "NW"}};
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.mark);
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup, "35.1,135.1\n35.2,135.2\n");
+        stub_script.confirm = input.confirm;
+        const Captured got = run_wide(setup);
+        expect_returned(got);
+        Lines expected = target_lines(setup, "5235", "5235");
+        for (int i = 0; i < input.patterns; ++i) {
+            append(expected, pattern_lines(setup, "5235", corners[static_cast<std::size_t>(i)], 2, "5235"));
+        }
+        if (!input.sl2_at.empty()) {
+            expected.push_back(sl2(2, "5235", input.sl2_at));
+        }
+        expected.push_back(wide_sl3("5235", 1, 1, 100));
+        expected.push_back(sl7(2, 1, input.patterns, 0, input.patterns));
+        EXPECT_EQ(lines_of(got.out), expected);
+    }
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut014) {  // trace: UT-analyze_terrain_stage-014
+    stub_reset();
+    const Fixture setup;
+    prepare_wide(setup, "");
+    const Captured got = run_wide(setup);
+    expect_returned(got);
+    EXPECT_EQ(lines_of(got.out), (Lines{sl8}));
+    EXPECT_FALSE(fs::exists(setup.tmp.sub("data/results")));
+    EXPECT_FALSE(fs::exists(setup.images));
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut015) {  // trace: UT-analyze_terrain_stage-015
+    {
+        SCOPED_TRACE("(a)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup, "35.1,135.1\n45.4,148.5\n");
+        write_file(setup.japan, "5235\n5236\n6848\n");
+        write_file(setup.excluded, "6848\n");
+        const Captured got = run_wide(setup);
+        expect_exit_error(got);
+        EXPECT_EQ(got.err,
+                  message("ERROR",
+                          "所属メッシュが解析の対象でない対象ピークがある: 1 件: 45.4,148.5（6848、北方領土除外メッシュ）",
+                          "日本全土1次メッシュコードリストか北方領土除外メッシュリストを、このリストを作った後に変えたか、"
+                          "リストを手で書き換えたときに起きる。設定ファイルの data_dir の下の results/csv/ の中を消してから、"
+                          "scripts/run_pipeline.sh を --phase を付けずに起動し、フェーズ2 から通しでやり直す"
+                          "（設定ファイルを指定して起動したときは、同じ --config を付ける）"));
+        const Lines out = lines_of(got.out);
+        ASSERT_FALSE(out.empty());
+        EXPECT_EQ(out.back(), sl9("対象メッシュの決定", 2, -1, 0, 0, 0));
+        EXPECT_FALSE(has_stub_line(out));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup);
+        stub_script.fail = "check_mesh_tiles#1";
+        const Captured got = run_wide(setup);
+        expect_exit_error(got);
+        const Lines out = lines_of(got.out);
+        ASSERT_FALSE(out.empty());
+        EXPECT_EQ(out.back(), sl9("5235 の 3×3 の検査", 1, 1, 0, 0, 0));
+    }
+    {
+        SCOPED_TRACE("(c)");
+        stub_reset();
+        const Fixture setup;
+        prepare_wide(setup);
+        stub_script.fail = "write_meshset#2";
+        const Captured got = run_wide(setup);
+        expect_exit_error(got);
+        const Lines out = lines_of(got.out);
+        EXPECT_FALSE(contains(out, "stub: read_back_peak_csv " + setup.csv + "/4-5235-NE.csv 1 4"));
+        ASSERT_FALSE(out.empty());
+        EXPECT_EQ(out.back(), sl9("4-5235-NE の解析", 1, 1, 1, 0, 2));
+    }
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut016) {  // trace: UT-analyze_terrain_stage-016
+    stub_reset();
+    const Fixture setup;
+    prepare_wide(setup);
+    write_file(setup.tmp.sub("data/results"), "");
+    const Captured got = run_wide(setup);
+    expect_exit_error(got);
+    EXPECT_EQ(got.err, message("ERROR", "出力のディレクトリを作れない: " + setup.csv + ": Not a directory",
+                               setup.csv + " とその上のディレクトリの権限を確かめてから、"
+                                           "scripts/run_pipeline.sh --phase 3 --n 4 を起動し直す"
+                                           "（設定ファイルを指定して起動したときは、同じ --config を付ける）"));
+    const Lines out = lines_of(got.out);
+    ASSERT_FALSE(out.empty());
+    EXPECT_EQ(out.back(), sl9("出力のディレクトリの用意", 1, 1, 0, 0, 0));
 }
 
 TEST(AnalyzeTerrainStageFlow, Ut019) {  // trace: UT-analyze_terrain_stage-019
@@ -779,6 +1089,126 @@ TEST(AnalyzeTerrainStageFlow, Ut019) {  // trace: UT-analyze_terrain_stage-019
         });
     }
     expected.push_back("結果の要約: 通常解析を終えた。対象メッシュ 3、per-mesh CSV を書いたメッシュ 3、ピークの行 9");
+    EXPECT_EQ(lines_of(got.out), expected);
+    EXPECT_EQ(got.err, "");
+}
+
+TEST(AnalyzeTerrainStageFlow, Ut020) {  // trace: UT-analyze_terrain_stage-020
+    // UT 6.11 の「UT 20 の対象ピーク」（組、peak_lat、peak_lon、gx、gy。番号は組の中の並びの順）
+    struct Row {
+        int group;
+        const char* lat;
+        const char* lon;
+        int gx;
+        int gy;
+    };
+    const std::vector<Row> table = {
+        {1, "34.68", "135.1", 7342362, 3331794}, {1, "34.70", "135.2", 7344692, 3331227},
+        {1, "34.72", "135.3", 7347022, 3330660}, {1, "34.74", "135.4", 7349352, 3330093},
+        {1, "34.76", "135.5", 7351682, 3329526}, {1, "34.78", "135.6", 7354013, 3328959},
+        {2, "34.80", "136.1", 7365663, 3328391}, {2, "34.82", "136.2", 7367994, 3327824},
+        {2, "34.84", "136.3", 7370324, 3327256}, {2, "34.86", "136.4", 7372654, 3326688},
+        {3, "34.88", "137.1", 7388965, 3326120}, {3, "34.90", "137.2", 7391295, 3325552},
+        {3, "34.92", "137.3", 7393625, 3324984}, {3, "34.94", "137.4", 7395956, 3324415},
+        {4, "34.96", "138.1", 7412267, 3323847}, {4, "34.98", "138.2", 7414597, 3323278},
+        {4, "35.00", "138.3", 7416927, 3322709}, {4, "35.02", "138.4", 7419257, 3322140},
+        {5, "35.04", "139.1", 7435568, 3321571}, {5, "35.06", "139.2", 7437899, 3321002},
+        {5, "35.08", "139.3", 7440229, 3320432}, {5, "35.10", "139.4", 7442559, 3319863},
+        {5, "35.12", "139.5", 7444889, 3319293},
+    };
+    stub_reset();
+    stub_script.rows = 4;
+    stub_script.trace = true;
+    stub_script.confirm = {{0, 2, 4}, {1, 3, 5}, {1, 2, 3}, {0, 1, 2}, {0, 2, 3}, {0, 1, 3},
+                           {0, 1, 3}, {0, 2, 3}, {0, 1, 2}, {1, 2, 4}, {0, 3, 4}};
+    stub_script.cover.assign(10, false);
+    stub_script.cover.push_back(true);
+    stub_script.groups.resize(5);
+    std::string list = "peak_lat,peak_lon\n";
+    for (const Row& row : table) {
+        list += std::string(row.lat) + "," + row.lon + "\n";
+        stub_script.groups[static_cast<std::size_t>(row.group - 1)].push_back(
+            TargetPeak{{row.lat, row.lon, std::stod(row.lat), std::stod(row.lon)}, {row.gx, row.gy}});
+    }
+    const Fixture setup;
+    write_file(setup.japan, "5235\n5236\n5237\n5238\n5239\n6848\n");
+    write_file(setup.excluded, "6747\n6847\n6848\n");
+    setup.write_ini(setup.tmp.sub("data"),
+                    "[analysis]\nprominence_primary_m = 140\ndelete_zone_max_drop_m = 200\n");
+    write_file(setup.tmp.sub("u.csv"), list);
+    const Captured got = run_wide(setup);
+    expect_returned(got);
+
+    // UT 6.11 の「UT 20 の期待」
+    const Lines codes = {"5235", "5236", "5237", "5238", "5239"};
+    const Lines group_sizes = {"6", "4", "4", "4", "5"};
+    const Lines pcts = {"20", "40", "60", "80", "100"};
+    Lines expected;
+    int p = 0;
+    for (int g = 1; g <= 5; ++g) {
+        const auto at = static_cast<std::size_t>(g - 1);
+        const std::string code = codes[at];
+        const std::string c = group_sizes[at];
+        const std::string gs = std::to_string(g);
+        // (a)
+        append(expected, {
+            "stub: normal_window " + code + " 5235,5236,5237,5238,5239 n=5",
+            "stub: check_mesh_tiles " + code + "," + std::to_string(7000 + g) + "," + std::to_string(8000 + g) +
+                " " + setup.tiles + " 0 s=n" + gs,
+        });
+        const std::size_t patterns = g == 5 ? 4 : 2;
+        for (std::size_t i = 0; i < patterns; ++i) {
+            ++p;
+            const std::string corner = corners[i];
+            const std::string id = "4-" + code + "-" + corner;
+            const std::string ps = std::to_string(p);
+            const std::string window = code + "," + std::to_string(7100 + p) + "," + std::to_string(8100 + p);
+            // (b1)
+            append(expected, {
+                "stub: pattern_window " + code + " 4 " + corner + " 5235,5236,5237,5238,5239 n=5",
+                "stub: is_pattern_covered " + setup.csv + " " + code + " " + window + " 4 s=p" + ps,
+            });
+            if (g == 5 && corner == "SW") {
+                // (c2)
+                expected.push_back("パターンを省略した（解析対象メッシュが /m/11.meshset に含まれる）: 4-5239-SW");
+                continue;
+            }
+            const int q = p <= 10 ? p : 11;
+            const std::string qs = std::to_string(q);
+            const std::string w = q % 2 == 1 ? "24" : "15";
+            const std::string h = q % 2 == 1 ? "8" : "13";
+            // (b2)
+            append(expected, {
+                "stub: check_mesh_tiles " + window + " " + setup.tiles + " 1 s=p" + ps,
+                "段の始まり: 解析範囲標高グリッド（" + id + "）",
+                "stub: build_grid_z14 " + window + " " + c + " " + setup.tiles + " s=p" + ps + " t=" + gs,
+                "段の始まり: 標高地形図（" + id + "）",
+                "stub: render_terrain " + w + "x" + h + " " + id + " v=" + qs + " x=" + qs,
+                "stub: write_terrain_png " + id + " " + setup.images + " i=" + qs,
+                "段の始まり: ピーク候補とコル（" + id + "）",
+                "stub: make_scan_order " + w + "x" + h + " v=" + qs,
+                "stub: scan_peaks_and_cols 3 v=" + qs + " o=" + qs,
+                "stub: apply_sea_level_rule 3 c=" + qs,
+                "stub: build_col_list 3 " + w + " " + h + " c=" + qs + " x=" + qs,
+                "段の始まり: per-mesh CSV（" + id + "）",
+                "stub: filter_peak_rows 4 " + id + " 140 " + c + " r=" + qs + " x=" + qs + " t=" + gs,
+                "stub: write_peak_csv 3 " + id + " " + setup.csv + " w=" + qs,
+                "段の始まり: .meshset（" + id + "）",
+                "stub: write_meshset " + window + " " + id + " " + setup.csv + " s=p" + ps,
+                "stub: read_back_peak_csv " + setup.csv + "/" + id + ".csv " + c + " 4 t=" + gs,
+            });
+            if (g <= 4 && corner == "NE") {
+                // (c1)
+                expected.push_back("残りのパターンを行わない（組の対象ピーク " + c + " 件がすべて確定した）: " + code +
+                                   "（最後に解析したパターン 4-" + code + "-NE）");
+            }
+        }
+        // (d)
+        expected.push_back("途中経過: 広域解析のメッシュ（" + code + " まで） " + gs + "/5（" + pcts[at] + "%）");
+    }
+    expected.push_back(
+        "結果の要約: 広域解析（N=4）を終えた。対象ピーク 23、対象メッシュ 5、解析したパターン 11、"
+        "省略したパターン 1、ピークの行 33");
     EXPECT_EQ(lines_of(got.out), expected);
     EXPECT_EQ(got.err, "");
 }

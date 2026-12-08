@@ -171,6 +171,9 @@ cv::Vec3b rgb(int r, int g, int b) {
 const cv::Vec3b color_100m = rgb(0, 39, 16);
 const cv::Vec3b color_130m = rgb(0, 50, 200);
 const cv::Vec3b color_129m99 = rgb(0, 50, 199);
+const cv::Vec3b color_400m = rgb(0, 156, 64);
+const cv::Vec3b color_500m = rgb(0, 195, 80);
+const cv::Vec3b color_600m = rgb(0, 234, 96);
 const cv::Vec3b color_nodata = rgb(128, 0, 0);
 
 // 256×256 の 1 色のタイル
@@ -251,7 +254,71 @@ std::string sl4_of_4934(int rows) {
            std::to_string(rows);
 }
 
+const std::string peak_csv_header =
+    "peak_lat,peak_lon,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,"
+    "analysis_id\n";
+
+// ---- 差し替える rename（UT 6.11） ----
+
+struct RenameHook {
+    std::string to;  // このパスへの rename が成功したら、返す前に action を呼ぶ
+    std::function<void()> action;
+    int calls = 0;
+    bool failed = false;  // action が例外を投げた
+};
+
+// 空でない間だけ、下の rename が見る
+std::vector<RenameHook>* rename_hooks = nullptr;
+
+class RenameHooks {
+public:
+    explicit RenameHooks(std::vector<RenameHook>& hooks) { rename_hooks = &hooks; }
+    RenameHooks(const RenameHooks&) = delete;
+    RenameHooks& operator=(const RenameHooks&) = delete;
+    ~RenameHooks() { rename_hooks = nullptr; }
+};
+
+// 022・023 の広域の起動の準備（日本全土、空の除外のリスト、コル未確定ピーク座標リスト）と、出力のパス
+struct Wide {
+    SameProcess same{};
+    std::string japan = same.tmp.sub("japan.txt");
+    std::string peaks = same.tmp.sub("u.csv");
+    std::string tiles = same.tmp.sub("data/tiles");
+    std::string csv = same.tmp.sub("data/results/csv");
+    std::string images = same.tmp.sub("data/images");
+
+    Wide(const std::string& japan_meshes, const std::string& peak_row) {
+        write_file(japan, japan_meshes);
+        write_file(same.tmp.sub("data/boundaries/nt_excluded_meshes.txt"), "");
+        write_file(peaks, "peak_lat,peak_lon\n" + peak_row);
+    }
+    std::string peak_csv(const std::string& corner) const { return csv + "/4-5235-" + corner + ".csv"; }
+    std::string meshset(const std::string& corner) const { return csv + "/4-5235-" + corner + ".meshset"; }
+    std::string png(const std::string& corner) const { return images + "/4-5235-" + corner + "_terrain.png"; }
+    Captured run() const {
+        return run_captured([&] { run_wide_mode(japan, 4, peaks, same.config); });
+    }
+};
+
 }  // namespace
+
+// C の rename の代わりに、この実行ファイルの全体で使われる
+extern "C" int rename(const char* from, const char* to) noexcept {
+    const int result = renameat(AT_FDCWD, from, AT_FDCWD, to);
+    if (result == 0 && rename_hooks != nullptr) {
+        for (RenameHook& hook : *rename_hooks) {
+            if (hook.to == to) {
+                ++hook.calls;
+                try {
+                    hook.action();
+                } catch (...) {
+                    hook.failed = true;
+                }
+            }
+        }
+    }
+    return result;
+}
 
 TEST(AnalyzeTerrainStage, Ut017) {  // trace: UT-analyze_terrain_stage-017
     const SameProcess same;
@@ -352,6 +419,129 @@ TEST(AnalyzeTerrainStage, Ut018) {  // trace: UT-analyze_terrain_stage-018
     }
 }
 
+TEST(AnalyzeTerrainStage, Ut022) {  // trace: UT-analyze_terrain_stage-022
+    const std::string ne_row =
+        "34.98695452,135.00002146,500.00,0.00000000,0.00000000,0.00,500.00,true,-1,4-5235-NE";
+    std::string altered_row = ne_row;
+    altered_row.replace(altered_row.find("true"), 4, "TRUE");
+    const std::string altered_header =
+        "peak_lon,peak_lat,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,"
+        "analysis_id";
+    for (const char mark : {'a', 'b'}) {
+        SCOPED_TRACE(std::string("(") + mark + ")");
+        const Wide wide("5234\n5235\n", "34.98695452,135.00002146\n");
+        cv::Mat dem5a = solid_tile(color_nodata);
+        dem5a.at<cv::Vec3b>(200, 0) = color_500m;  // (行, 列)
+        put_tile(wide.tiles, "dem5a_png", 15, 28672, 12980, dem5a);
+        put_tile(wide.tiles, "dem_png", 14, 14336, 6490, solid_tile(color_nodata));
+        put_tile(wide.tiles, "dem_png", 14, 14300, 6490, solid_tile(color_nodata));
+
+        std::string kept_csv;
+        std::string kept_meshset;
+        std::string kept_png;
+        std::string ne_written;
+        std::vector<RenameHook> hooks = {
+            {wide.meshset("NW"),
+             [&] {
+                 kept_csv = read_bytes(wide.peak_csv("NW"));
+                 kept_meshset = read_bytes(wide.meshset("NW"));
+                 kept_png = read_bytes(wide.png("NW"));
+             }},
+            {wide.peak_csv("NE"),
+             [&] {
+                 ne_written = read_bytes(wide.peak_csv("NE"));
+                 write_file(wide.peak_csv("NE"), mark == 'a' ? peak_csv_header + altered_row + "\n"
+                                                             : altered_header + "\n" + ne_row + "\n");
+             }},
+        };
+        Captured got;
+        {
+            const RenameHooks installed(hooks);
+            got = wide.run();
+        }
+
+        // (1) 止まり方
+        EXPECT_EQ(got.exits, 1);
+        EXPECT_EQ(got.code, 1);
+        for (const RenameHook& hook : hooks) {
+            EXPECT_EQ(hook.calls, 1) << hook.to;
+            EXPECT_FALSE(hook.failed) << hook.to;
+        }
+        EXPECT_EQ(ne_written, peak_csv_header + ne_row + "\n");
+        // (2) 標準エラー出力
+        const std::string detail =
+            mark == 'a' ? "2 行目の key_col_resolved が true でも false でもない: " + altered_row
+                        : "見出しの行が per-mesh CSV の列の並びでない: " + altered_header;
+        EXPECT_EQ(got.err, "ERROR: 早期終了の判定に読み戻した per-mesh CSV の書式が違う: " + wide.peak_csv("NE") +
+                               ": " + detail +
+                               "\n対処: ディスクの状態を確かめてから、scripts/run_pipeline.sh --phase 3 --n 4 "
+                               "を起動し直して、その段をやり直す"
+                               "（設定ファイルを指定して起動したときは、同じ --config を付ける）\n");
+        // (3) パターンごとの出力
+        ASSERT_TRUE(fs::is_regular_file(wide.peak_csv("NW")));
+        ASSERT_TRUE(fs::is_regular_file(wide.meshset("NW")));
+        ASSERT_TRUE(fs::is_regular_file(wide.png("NW")));
+        EXPECT_EQ(read_bytes(wide.peak_csv("NW")), kept_csv);
+        EXPECT_EQ(read_bytes(wide.meshset("NW")), kept_meshset);
+        EXPECT_TRUE(read_bytes(wide.png("NW")) == kept_png);  // PNG は中身を出力しない
+        EXPECT_EQ(kept_csv, peak_csv_header +
+                                "34.98695452,135.00002146,500.00,0.00000000,0.00000000,,,false,1,4-5235-NW\n");
+        EXPECT_EQ(kept_meshset, "5235\n");
+        EXPECT_FALSE(kept_png.empty());
+        for (const std::string corner : {"SW", "SE"}) {
+            EXPECT_FALSE(fs::exists(wide.peak_csv(corner))) << corner;
+            EXPECT_FALSE(fs::exists(wide.meshset(corner))) << corner;
+            EXPECT_FALSE(fs::exists(wide.png(corner))) << corner;
+        }
+        // (4) 標準出力
+        const std::vector<std::string> out = lines_of(got.out);
+        ASSERT_FALSE(out.empty());
+        EXPECT_EQ(out.back(),
+                  "結果の要約: 途中で止まった（4-5235-NE の解析）。対象ピーク 1、対象メッシュ 1、"
+                  "解析したパターン 1、省略したパターン 0、ピークの行 2");
+    }
+}
+
+TEST(AnalyzeTerrainStage, Ut023) {  // trace: UT-analyze_terrain_stage-023
+    // UT 6.11 の「広域の山」
+    const Wide wide("5234\n5235\n5335\n", "34.98695452,135.30781031\n");
+    cv::Mat dem5a = solid_tile(color_nodata);
+    dem5a.at<cv::Vec3b>(200, 4) = color_500m;  // (行, 列)
+    dem5a.at<cv::Vec3b>(200, 5) = color_400m;
+    dem5a.at<cv::Vec3b>(200, 6) = color_400m;
+    dem5a.at<cv::Vec3b>(200, 7) = color_600m;
+    put_tile(wide.tiles, "dem5a_png", 15, 28700, 12980, dem5a);
+    put_tile(wide.tiles, "dem_png", 14, 14350, 6490, solid_tile(color_nodata));
+    put_tile(wide.tiles, "dem_png", 14, 14300, 6490, solid_tile(color_nodata));
+    put_tile(wide.tiles, "dem_png", 14, 14350, 6450, solid_tile(color_nodata));
+
+    const Captured got = wide.run();
+    // (1) 止まり方
+    EXPECT_EQ(got.exits, 0);
+    // (2) 標準エラー出力
+    EXPECT_EQ(got.err, "");
+    // (3) パターンごとの出力
+    for (const std::string corner : {"NW", "NE"}) {
+        EXPECT_TRUE(is_non_empty_file(wide.peak_csv(corner))) << corner;
+        EXPECT_TRUE(is_non_empty_file(wide.meshset(corner))) << corner;
+        EXPECT_TRUE(is_non_empty_file(wide.png(corner))) << corner;
+    }
+    EXPECT_EQ(read_bytes(wide.peak_csv("NW")), peak_csv_header);
+    EXPECT_EQ(read_bytes(wide.meshset("NW")), "5235\n");
+    EXPECT_EQ(read_bytes(wide.meshset("NE")), "5234\n5235\n");
+    EXPECT_EQ(read_bytes(wide.meshset("SW")), "5235\n5335\n");
+    EXPECT_EQ(read_bytes(wide.meshset("SE")), "5234\n5235\n5335\n");
+    // (4) 標準出力
+    const std::vector<std::string> out = lines_of(got.out);
+    for (const std::string& line : out) {
+        EXPECT_FALSE(line.starts_with("残りのパターンを行わない")) << line;
+    }
+    ASSERT_FALSE(out.empty());
+    EXPECT_EQ(out.back(),
+              "結果の要約: 広域解析（N=4）を終えた。対象ピーク 1、対象メッシュ 1、解析したパターン 4、"
+              "省略したパターン 0、ピークの行 0");
+}
+
 TEST(AnalyzeTerrainStage, Ut024) {  // trace: UT-analyze_terrain_stage-024
     for (const char mark : {'a', 'b', 'c'}) {
         SCOPED_TRACE(std::string("(") + mark + ")");
@@ -388,9 +578,6 @@ TEST(AnalyzeTerrainStage, Ut024) {  // trace: UT-analyze_terrain_stage-024
 }
 
 TEST(AnalyzeTerrainStage, Ut025) {  // trace: UT-analyze_terrain_stage-025
-    const std::string header =
-        "peak_lat,peak_lon,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,"
-        "analysis_id\n";
     const std::string row = "32.98985760,134.20943499,130.00,0.00000000,0.00000000,0.00,130.00,true,-1,3-4934\n";
     for (const char mark : {'a', 'b'}) {
         SCOPED_TRACE(std::string("(") + mark + ")");
@@ -404,12 +591,12 @@ TEST(AnalyzeTerrainStage, Ut025) {  // trace: UT-analyze_terrain_stage-025
         put_tile(mesh.tiles, "dem_png", 14, 14300, 6600, solid_tile(color_nodata));
         if (mark == 'b') {
             fs::create_directories(mesh.csv);
-            write_file(mesh.peak_csv, header + row);
+            write_file(mesh.peak_csv, peak_csv_header + row);
         }
         const Captured got = mesh.run();
         EXPECT_EQ(got.exits, 0);
         EXPECT_EQ(got.err, "");
-        EXPECT_EQ(read_bytes(mesh.peak_csv), mark == 'a' ? header + row : header);
+        EXPECT_EQ(read_bytes(mesh.peak_csv), mark == 'a' ? peak_csv_header + row : peak_csv_header);
         for (const std::string& path : {mesh.geojson, mesh.meshset, mesh.png}) {
             EXPECT_TRUE(is_non_empty_file(path)) << path;
         }
