@@ -61,6 +61,30 @@ std::string _join_meshes(const GridRange& range) {
     return joined;
 }
 
+// 全部書くか、EINTR のほかの失敗まで繰り返す。失敗したら false を返し、errno を残す
+bool _write_all(int fd, const unsigned char* data, std::size_t size) {
+    std::size_t done = 0;
+    while (done < size) {
+        const ssize_t n = write(fd, data + done, size - done);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+// IW1 を出して止まる。path は一時ファイルでなく本来の名前
+[[noreturn]] void _stop_write(const std::string& path, const std::string& reason, const std::string& images_dir,
+                              const std::string& analysis_id) {
+    log_error("標高地形図を書けない: " + path + ": " + reason,
+              images_dir + " の空きと権限を確かめてから、" + _rerun(analysis_id));
+    throw ExitRequest(EXIT_ERROR);
+}
+
 }  // namespace
 
 TerrainImage render_terrain(const ElevationGrid& grid, const GridRange& range,
@@ -218,4 +242,69 @@ TerrainImage render_terrain(const ElevationGrid& grid, const GridRange& range,
         }
     }
     return image;
+}
+
+void write_terrain_png(const TerrainImage& image, const std::string& analysis_id,
+                       const std::string& images_dir) {
+    // 1. 引数の確かめ
+    if (images_dir.empty() || images_dir.back() == '/') {
+        throw std::invalid_argument("write_terrain_png: images_dir が空か / で終わる: " + images_dir);
+    }
+    if (!_check_analysis_id(analysis_id)) {
+        throw std::invalid_argument("write_terrain_png: analysis_id が解析識別子の形でない: " + analysis_id);
+    }
+    if (image.width < 1 || image.height < 1) {
+        throw std::invalid_argument("write_terrain_png: image の幅か高さが 1 未満: " + std::to_string(image.width) +
+                                    "x" + std::to_string(image.height));
+    }
+    const std::uint64_t count = image.rgb.size();
+    if (count != static_cast<std::uint64_t>(image.width) * static_cast<std::uint64_t>(image.height) * 3) {
+        throw std::invalid_argument("write_terrain_png: image.rgb の個数が幅 × 高さ × 3 と違う: " +
+                                    std::to_string(count));
+    }
+    const std::string path = images_dir + "/" + analysis_id + "_terrain.png";
+    const std::string tmp = path + ".tmp";
+
+    // 2. 青・緑・赤の順の PNG のバイト列にする
+    cv::Mat bgr(image.height, image.width, CV_8UC3);
+    std::size_t at = 0;
+    for (int j = 0; j < image.height; ++j) {
+        std::uint8_t* const line = bgr.ptr<std::uint8_t>(j);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(image.width); ++i, at += 3) {
+            line[i * 3] = image.rgb[at + 2];
+            line[i * 3 + 1] = image.rgb[at + 1];
+            line[i * 3 + 2] = image.rgb[at];
+        }
+    }
+    std::vector<unsigned char> buf;
+    bool encoded = false;
+    try {
+        encoded = cv::imencode(".png", bgr, buf);
+    } catch (const cv::Exception&) {
+        // encoded は偽のまま、下で IW1 を出す
+    }
+    if (!encoded) {
+        _stop_write(path, "PNG のバイト列に変換できない", images_dir, analysis_id);
+    }
+
+    // 3・4. 一時ファイルに書いて置き換える。失敗したら一時ファイルを消してから止まる（err は失敗した呼び出しの errno）
+    const auto discard = [&](int err) {
+        unlink(tmp.c_str());
+        _stop_write(path, std::strerror(err), images_dir, analysis_id);
+    };
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        discard(errno);
+    }
+    if (!_write_all(fd, buf.data(), buf.size()) || fsync(fd) != 0) {
+        const int err = errno;
+        close(fd);
+        discard(err);
+    }
+    if (close(fd) != 0) {
+        discard(errno);
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        discard(errno);
+    }
 }

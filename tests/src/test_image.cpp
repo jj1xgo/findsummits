@@ -3,15 +3,28 @@
 
 #include <gtest/gtest.h>
 
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -424,4 +437,509 @@ TEST(AnalyzeTerrainImage, Ut020) {  // trace: UT-analyze_terrain_image-020
     const TerrainImage image = render_terrain(grid, base_range(), "3-5339");
     expect_rows(image, {"FEFEFE FEFEFE FEFEFE FEFEFE", "FEFEFE FEFEFE FEFEFE FEFEFE",
                         "FEFEFE FEFEFE FEFEFE FEFEFE"});
+}
+
+namespace {
+
+// ---- write_terrain_png の準備（UT 6.5 の前置き。6.9 の「同じプロセス」） ----
+
+// 一時のディレクトリと、その下に作った空の images_dir
+struct ImagesDir {
+    TempDir tmp{};
+    std::string images_dir = tmp.sub("images");
+    ImagesDir() { fs::create_directory(images_dir); }
+    std::string sub(const std::string& name) const { return images_dir + "/" + name; }
+};
+
+void write_file(const std::string& path, const std::string& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (!out) {
+        throw std::runtime_error("write_file: " + path);
+    }
+}
+
+Captured write_captured(const TerrainImage& image, const std::string& analysis_id, const std::string& images_dir) {
+    const TempDir capture;
+    Captured result;
+    std::fflush(nullptr);
+    {
+        const RedirectStderr err(capture.sub("stderr"));
+        try {
+            write_terrain_png(image, analysis_id, images_dir);
+        } catch (const ExitRequest& e) {
+            ++result.exits;
+            result.code = e.code;
+        } catch (const std::invalid_argument&) {
+            ++result.invalid;
+        }
+        std::fflush(nullptr);
+    }
+    result.err = read_bytes(capture.sub("stderr"));
+    return result;
+}
+
+// ---- メッセージ IW1（LLD 6.5.4 と 6.9.4 の文面の写し） ----
+
+std::string iw1(const std::string& path, const std::string& reason, const std::string& images_dir,
+                const std::string& rerun) {
+    return "ERROR: 標高地形図を書けない: " + path + ": " + reason + "\n対処: " + images_dir +
+           " の空きと権限を確かめてから、" + rerun + "\n";
+}
+
+const std::string rerun_wide_5 =
+    "scripts/run_pipeline.sh --phase 3 --n 5 を起動し直す（設定ファイルを指定して起動したときは、同じ --config を付ける）";
+
+// ---- UT-analyze_terrain_image-010 の画像 ----
+
+TerrainImage image_010() {
+    TerrainImage image;
+    image.width = 3;
+    image.height = 2;
+    for (const std::string& row : {std::string("FF0000 00FF00 0000FF"), std::string("010203 FFFFFF 000000")}) {
+        for (const std::string& token : split(row)) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                image.rgb.push_back(static_cast<std::uint8_t>(std::stoi(token.substr(c * 2, 2), nullptr, 16)));
+            }
+        }
+    }
+    return image;
+}
+
+// 3 チャンネルの 3×2 で、青・緑・赤が image_010 の赤・緑・青と逆の順で 3 つとも一致する（許容差なし）
+void expect_png_010(const std::string& path) {
+    const cv::Mat mat = cv::imread(path, cv::IMREAD_UNCHANGED);
+    ASSERT_FALSE(mat.empty());
+    ASSERT_EQ(mat.type(), CV_8UC3);
+    ASSERT_EQ(mat.cols, 3);
+    ASSERT_EQ(mat.rows, 2);
+    const TerrainImage input = image_010();
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 3; ++i) {
+            SCOPED_TRACE("画素 (" + std::to_string(i) + ", " + std::to_string(j) + ")");
+            const std::size_t at = offset_of(input, i, j);
+            const cv::Vec3b& bgr = mat.at<cv::Vec3b>(j, i);
+            EXPECT_EQ(bgr[0], input.rgb[at + 2]);
+            EXPECT_EQ(bgr[1], input.rgb[at + 1]);
+            EXPECT_EQ(bgr[2], input.rgb[at]);
+        }
+    }
+}
+
+// ---- 描いて PNG を読む（UT 6.5 の前置き） ----
+
+// PNG の署名と型と大きさを確かめ、読んだ画素を赤・緑・青の順に並べ替えて png に入れる
+void draw_and_read(const ElevationGrid& grid, int width, int height, TerrainImage& png) {
+    GridRange range = base_range();
+    range.box.y_min = 12925;
+    const TerrainImage rendered = render_terrain(grid, range, "3-5339");
+    const ImagesDir dir;
+    const Captured written = write_captured(rendered, "3-5339", dir.images_dir);
+    ASSERT_EQ(written.exits, 0) << written.err;
+    ASSERT_EQ(written.invalid, 0);
+    const std::string path = dir.sub("3-5339_terrain.png");
+    ASSERT_EQ(read_bytes(path).substr(0, 8), std::string("\x89PNG\r\n\x1a\n", 8));
+    const cv::Mat mat = cv::imread(path, cv::IMREAD_UNCHANGED);
+    ASSERT_FALSE(mat.empty());
+    ASSERT_EQ(mat.type(), CV_8UC3);
+    ASSERT_EQ(mat.cols, width);
+    ASSERT_EQ(mat.rows, height);
+    png.width = width;
+    png.height = height;
+    png.rgb.clear();
+    png.rgb.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3);
+    for (int j = 0; j < height; ++j) {
+        for (int i = 0; i < width; ++i) {
+            const cv::Vec3b& bgr = mat.at<cv::Vec3b>(j, i);
+            png.rgb.push_back(bgr[2]);
+            png.rgb.push_back(bgr[1]);
+            png.rgb.push_back(bgr[0]);
+        }
+    }
+}
+
+// 全画素で、海の色でない画素の位置と数を確かめる
+void expect_land(const TerrainImage& png, const std::function<bool(int, int)>& is_land, int count) {
+    int land = 0;
+    int wrong = 0;
+    for (int j = 0; j < png.height; ++j) {
+        for (int i = 0; i < png.width; ++i) {
+            const bool actual = !is_sea(png, i, j);
+            land += actual ? 1 : 0;
+            if (actual != is_land(i, j) && ++wrong <= 5) {
+                ADD_FAILURE() << "画素 (" << i << ", " << j << ") の海の色かどうかが期待と違う";
+            }
+        }
+    }
+    EXPECT_EQ(wrong, 0);
+    EXPECT_EQ(land, count);
+}
+
+// ---- 子のプロセス（書けない）（UT 6.9 の準備と UT 1.2 の待ちの上限） ----
+
+struct ChildResult {
+    std::string failure;  // 起動・待ち・回収の失敗（空なら無し）
+    int status = 0;       // waitpid の終了状態
+    std::string err;
+};
+
+constexpr auto child_limit = std::chrono::seconds(60);
+constexpr auto reap_limit = std::chrono::seconds(5);
+
+bool reap_until(pid_t pid, int& status, std::chrono::steady_clock::time_point deadline) {
+    while (true) {
+        const pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            return true;
+        }
+        if (got < 0 && errno != EINTR) {
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        usleep(10000);
+    }
+}
+
+[[noreturn]] void child_main(rlim_t limit_bytes, const std::array<int, 2>& err_pipe, const TerrainImage& image,
+                             const std::string& analysis_id, const std::string& images_dir) {
+    setpgid(0, 0);
+    if (dup2(err_pipe[1], 2) < 0) {
+        std::_Exit(125);
+    }
+    close(err_pipe[0]);
+    close(err_pipe[1]);
+    rlimit limit{};
+    if (getrlimit(RLIMIT_FSIZE, &limit) != 0) {
+        std::_Exit(124);
+    }
+    limit.rlim_cur = limit_bytes;
+    if (setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+        std::_Exit(123);
+    }
+    try {
+        write_terrain_png(image, analysis_id, images_dir);
+    } catch (const ExitRequest& e) {
+        std::_Exit(e.code);
+    } catch (...) {
+        std::_Exit(99);
+    }
+    std::_Exit(EXIT_OK);
+}
+
+ChildResult write_in_child(rlim_t limit_bytes, const TerrainImage& image, const std::string& analysis_id,
+                           const std::string& images_dir) {
+    ChildResult result;
+    std::array<int, 2> err_pipe{};
+    if (pipe(err_pipe.data()) != 0) {
+        result.failure = "pipe";
+        return result;
+    }
+    std::fflush(nullptr);
+    const auto deadline = std::chrono::steady_clock::now() + child_limit;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        child_main(limit_bytes, err_pipe, image, analysis_id, images_dir);
+    }
+    close(err_pipe[1]);
+    // pid が正でなければ kill を呼ばない（0 や -1 は自分のグループや全プロセスを指す）
+    if (pid <= 0) {
+        close(err_pipe[0]);
+        result.failure = "fork";
+        return result;
+    }
+    setpgid(pid, pid);
+
+    pollfd fd{err_pipe[0], POLLIN, 0};
+    bool timed_out = false;
+    while (true) {
+        const auto rest = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (rest.count() <= 0) {
+            timed_out = true;
+            break;
+        }
+        const int ready = poll(&fd, 1, static_cast<int>(rest.count()));
+        if (ready < 0 && errno != EINTR) {
+            result.failure = "poll";
+            break;
+        }
+        if (ready <= 0) {
+            continue;
+        }
+        std::array<char, 4096> buffer{};
+        const ssize_t n = read(fd.fd, buffer.data(), buffer.size());
+        if (n > 0) {
+            result.err.append(buffer.data(), static_cast<std::size_t>(n));
+        } else if (n == 0 || errno != EINTR) {
+            break;
+        }
+    }
+    close(err_pipe[0]);
+    if (result.failure.empty() && !timed_out && reap_until(pid, result.status, deadline)) {
+        return result;
+    }
+    if (result.failure.empty()) {
+        result.failure = "待ちの上限を超えた";
+    }
+    if (kill(-pid, SIGKILL) != 0 && errno != ESRCH) {
+        result.failure += std::string("。グループへの SIGKILL の失敗: ") + std::strerror(errno);
+        kill(pid, SIGKILL);
+    }
+    if (!reap_until(pid, result.status, std::chrono::steady_clock::now() + reap_limit)) {
+        result.failure += "。回収できない: pid " + std::to_string(pid);
+    }
+    return result;
+}
+
+}  // namespace
+
+TEST(AnalyzeTerrainImage, Ut010) {  // trace: UT-analyze_terrain_image-010
+    const ImagesDir dir;
+    const Captured got = write_captured(image_010(), "3-5339", dir.images_dir);
+    EXPECT_EQ(got.exits, 0);
+    EXPECT_EQ(got.invalid, 0);
+    expect_png_010(dir.sub("3-5339_terrain.png"));
+    EXPECT_FALSE(fs::exists(dir.sub("3-5339_terrain.png.tmp")));
+    EXPECT_EQ(got.err, "");
+}
+
+TEST(AnalyzeTerrainImage, Ut011) {  // trace: UT-analyze_terrain_image-011
+    const ImagesDir dir;
+    write_file(dir.sub("3-5339_terrain.png"), "old");
+    write_file(dir.sub("3-5339_terrain.png.tmp"), std::string(100, 'x'));
+    const Captured got = write_captured(image_010(), "3-5339", dir.images_dir);
+    EXPECT_EQ(got.exits, 0);
+    EXPECT_EQ(got.invalid, 0);
+    expect_png_010(dir.sub("3-5339_terrain.png"));
+    EXPECT_FALSE(fs::exists(dir.sub("3-5339_terrain.png.tmp")));
+}
+
+TEST(AnalyzeTerrainImage, Ut012) {  // trace: UT-analyze_terrain_image-012
+    {
+        SCOPED_TRACE("(a)");
+        const TempDir tmp;
+        const std::string images_dir = tmp.sub("missing");
+        const Captured got = write_captured(image_010(), "3-5339", images_dir);
+        EXPECT_EQ(got.exits, 1);
+        EXPECT_EQ(got.code, 1);
+        EXPECT_EQ(got.err, iw1(images_dir + "/3-5339_terrain.png", "No such file or directory", images_dir,
+                               rerun_normal));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const TempDir tmp;
+        const std::string images_dir = tmp.sub("missing");
+        const Captured got = write_captured(image_010(), "5-5135-SE", images_dir);
+        EXPECT_EQ(got.exits, 1);
+        EXPECT_EQ(got.code, 1);
+        EXPECT_EQ(got.err, iw1(images_dir + "/5-5135-SE_terrain.png", "No such file or directory", images_dir,
+                               rerun_wide_5));
+    }
+    {
+        SCOPED_TRACE("(c)");
+        const ImagesDir dir;
+        fs::create_symlink(dir.sub("no_such/x"), dir.sub("3-5339_terrain.png.tmp"));
+        const Captured got = write_captured(image_010(), "3-5339", dir.images_dir);
+        EXPECT_EQ(got.exits, 1);
+        EXPECT_EQ(got.code, 1);
+        EXPECT_EQ(got.err, iw1(dir.sub("3-5339_terrain.png"), "No such file or directory", dir.images_dir,
+                               rerun_normal));
+        EXPECT_EQ(fs::symlink_status(dir.sub("3-5339_terrain.png.tmp")).type(), fs::file_type::not_found);
+        EXPECT_FALSE(fs::exists(dir.sub("3-5339_terrain.png")));
+    }
+}
+
+TEST(AnalyzeTerrainImage, Ut013) {  // trace: UT-analyze_terrain_image-013
+    const ImagesDir dir;
+    fs::create_directory(dir.sub("3-5339_terrain.png"));
+    const Captured got = write_captured(image_010(), "3-5339", dir.images_dir);
+    EXPECT_EQ(got.exits, 1);
+    EXPECT_EQ(got.code, 1);
+    EXPECT_EQ(got.err, iw1(dir.sub("3-5339_terrain.png"), "Is a directory", dir.images_dir, rerun_normal));
+    EXPECT_FALSE(fs::exists(dir.sub("3-5339_terrain.png.tmp")));
+    EXPECT_TRUE(fs::is_directory(dir.sub("3-5339_terrain.png")));
+}
+
+TEST(AnalyzeTerrainImage, Ut014) {  // trace: UT-analyze_terrain_image-014
+    struct Input {
+        const char* mark;
+        rlim_t limit;
+    };
+    for (const Input& input : {Input{"(a)", 0}, Input{"(b)", 5}}) {
+        SCOPED_TRACE(input.mark);
+        const ImagesDir dir;
+        write_file(dir.sub("3-5339_terrain.png"), "old");
+        const ChildResult got = write_in_child(input.limit, image_010(), "3-5339", dir.images_dir);
+        ASSERT_EQ(got.failure, "");
+        ASSERT_TRUE(WIFEXITED(got.status));
+        EXPECT_EQ(WEXITSTATUS(got.status), 1);
+        EXPECT_EQ(got.err, iw1(dir.sub("3-5339_terrain.png"), "File too large", dir.images_dir, rerun_normal));
+        EXPECT_EQ(read_bytes(dir.sub("3-5339_terrain.png")), "old");
+        EXPECT_FALSE(fs::exists(dir.sub("3-5339_terrain.png.tmp")));
+    }
+}
+
+TEST(AnalyzeTerrainImage, Ut015) {  // trace: UT-analyze_terrain_image-015
+    // images_dir の渡し方
+    enum class Dir { normal, empty, slash };
+    struct Input {
+        const char* mark;
+        Dir images_dir;
+        std::string analysis_id;
+        TerrainImage image;
+    };
+    TerrainImage short_rgb = image_010();
+    short_rgb.rgb.pop_back();
+    TerrainImage zero_width = image_010();
+    zero_width.width = 0;
+    zero_width.rgb.clear();
+    const std::vector<Input> inputs = {
+        {"(a)", Dir::empty, "3-5339", image_010()},
+        {"(b)", Dir::slash, "3-5339", image_010()},
+        {"(c)", Dir::normal, "3-5339-NW", image_010()},
+        {"(d)", Dir::normal, "3-5339", short_rgb},
+        {"(e)", Dir::normal, "3-5339", zero_width},
+    };
+    for (const Input& input : inputs) {
+        SCOPED_TRACE(input.mark);
+        const ImagesDir dir;
+        std::string images_dir = dir.images_dir;
+        if (input.images_dir == Dir::empty) {
+            images_dir = "";
+        } else if (input.images_dir == Dir::slash) {
+            images_dir += "/";
+        }
+        const Captured got = write_captured(input.image, input.analysis_id, images_dir);
+        EXPECT_EQ(got.invalid, 1);
+        EXPECT_TRUE(fs::is_empty(dir.images_dir));
+    }
+}
+
+TEST(AnalyzeTerrainImage, Ut016) {  // trace: UT-analyze_terrain_image-016
+    const auto is_hole = [](int px, int py) { return (px == 19 || px == 20) && (py == 19 || py == 20); };
+    const auto make = [&is_hole](float hole) {
+        ElevationGrid grid = make_grid(40, 40, 0.0f);
+        for (int py = 10; py <= 29; ++py) {
+            for (int px = 10; px <= 29; ++px) {
+                set_pixel(grid, px, py, is_hole(px, py) ? hole : static_cast<float>(100 + 10 * (px - 10)));
+            }
+        }
+        return grid;
+    };
+    TerrainImage a;
+    TerrainImage b;
+    {
+        SCOPED_TRACE("(a)");
+        ASSERT_NO_FATAL_FAILURE(draw_and_read(make(-9999.0f), 40, 40, a));
+    }
+    {
+        SCOPED_TRACE("(b)");
+        ASSERT_NO_FATAL_FAILURE(draw_and_read(make(0.0f), 40, 40, b));
+    }
+    EXPECT_EQ(a.rgb, b.rgb);
+    expect_color(a, 19, 19, "12407A");
+    expect_color(a, 20, 19, "12407A");
+    expect_color(a, 19, 20, "12407A");
+    expect_color(a, 20, 20, "12407A");
+    expect_land(
+        a, [&is_hole](int i, int j) { return i >= 10 && i <= 29 && j >= 10 && j <= 29 && !is_hole(i, j); }, 396);
+    expect_color(a, 10, 10, "0C4F09");
+    expect_color(a, 18, 19, "8C8122");
+    expect_color(a, 21, 20, "9C6927");
+    expect_color(a, 19, 18, "A89646");
+    expect_color(a, 19, 21, "785C00");
+    expect_color(a, 29, 29, "FCF9F9");
+}
+
+TEST(AnalyzeTerrainImage, Ut017) {  // trace: UT-analyze_terrain_image-017
+    ElevationGrid grid = make_grid(12000, 7001, 0.0f);
+    for (int py = 1; py <= 6999; ++py) {
+        set_pixel(grid, 1, py, 100.0f);
+        set_pixel(grid, 11998, py, 100.0f);
+    }
+    set_pixel(grid, 6000, 3500, 1000.0f);
+    TerrainImage png;
+    ASSERT_NO_FATAL_FAILURE(draw_and_read(grid, 6000, 3501, png));
+    expect_land(png, [](int i, int j) { return i == 0 && j >= 1 && j <= 3499; }, 3499);
+    expect_color(png, 0, 0, "12407A");
+    expect_color(png, 0, 1, "0A2516");
+    expect_color(png, 0, 2, "133929");
+    expect_color(png, 0, 1750, "133929");
+    expect_color(png, 0, 3498, "133929");
+    expect_color(png, 0, 3499, "1B4C3B");
+    expect_color(png, 0, 3500, "12407A");
+}
+
+TEST(AnalyzeTerrainImage, Ut018) {  // trace: UT-analyze_terrain_image-018
+    const auto make = [](int width) {
+        ElevationGrid grid = make_grid(width, 3, 0.0f);
+        set_pixel(grid, 100, 1, 100.0f);
+        set_pixel(grid, 5000, 1, 100.0f);
+        set_pixel(grid, 3000, 1, 1000.0f);
+        return grid;
+    };
+    {
+        SCOPED_TRACE("(a)");
+        TerrainImage png;
+        ASSERT_NO_FATAL_FAILURE(draw_and_read(make(6000), 6000, 3, png));
+        expect_land(png, [](int i, int j) { return j == 1 && (i == 100 || i == 3000 || i == 5000); }, 3);
+        expect_color(png, 100, 1, "6AFFE4");
+        expect_color(png, 5000, 1, "6AFFE4");
+        expect_color(png, 3000, 1, "FFFFFF");
+    }
+    {
+        SCOPED_TRACE("(b)");
+        TerrainImage png;
+        ASSERT_NO_FATAL_FAILURE(draw_and_read(make(6001), 6000, 3, png));
+        expect_land(png, [](int i, int j) { return j == 1 && (i == 100 || i == 4999); }, 2);
+        expect_color(png, 100, 1, "6AFFE4");
+        expect_color(png, 4999, 1, "6AFFE4");
+    }
+}
+
+TEST(AnalyzeTerrainImage, Ut019) {  // trace: UT-analyze_terrain_image-019
+    {
+        SCOPED_TRACE("(a)");
+        ElevationGrid grid = make_grid(12000, 12, 0.0f);
+        set_pixel(grid, 100, 5, 1000.0f);
+        set_pixel(grid, 101, 5, 500.0f);
+        TerrainImage png;
+        ASSERT_NO_FATAL_FAILURE(draw_and_read(grid, 6000, 6, png));
+        expect_land(png, [](int i, int j) { return i == 50 && j == 2; }, 1);
+        expect_color(png, 50, 2, "FFFFB0");
+    }
+    {
+        SCOPED_TRACE("(b)");
+        ElevationGrid grid = make_grid(12000, 12, 0.0f);
+        set_pixel(grid, 100, 5, 1000.0f);
+        set_pixel(grid, 101, 5, 729.0f);
+        set_pixel(grid, 201, 5, 349.0f);
+        TerrainImage png;
+        ASSERT_NO_FATAL_FAILURE(draw_and_read(grid, 6000, 6, png));
+        expect_land(png, [](int i, int j) { return j == 2 && (i == 50 || i == 100); }, 2);
+        expect_color(png, 50, 2, "FFFFD8");
+        expect_color(png, 100, 2, "C8FF9A");
+    }
+}
+
+TEST(AnalyzeTerrainImage, Ut021) {  // trace: UT-analyze_terrain_image-021
+    TerrainImage image;
+    image.width = 1000001;
+    image.height = 1;
+    image.rgb.assign(3000003, 0);
+    const ImagesDir dir;
+    const Captured got = write_captured(image, "3-5339", dir.images_dir);
+    EXPECT_EQ(got.exits, 1);
+    EXPECT_EQ(got.code, 1);
+    // 標準エラー出力の最後の 2 行（それより前の libpng の行は比べない）
+    const std::string expected =
+        iw1(dir.sub("3-5339_terrain.png"), "PNG のバイト列に変換できない", dir.images_dir, rerun_normal);
+    ASSERT_GE(got.err.size(), expected.size()) << got.err;
+    const std::size_t start = got.err.size() - expected.size();
+    EXPECT_EQ(got.err.substr(start), expected);
+    EXPECT_TRUE(start == 0 || got.err[start - 1] == '\n') << got.err;
+    EXPECT_TRUE(fs::is_empty(dir.images_dir));
 }
