@@ -627,13 +627,34 @@ TEST(AnalyzeTerrainGrid, Ut003) {  // trace: UT-analyze_terrain_grid-003
     const cv::Vec3b c = rgb(0, 117, 48);
     const cv::Vec3b d = rgb(0, 156, 64);
     const cv::Vec3b n = rgb(128, 0, 0);
-    EXPECT_EQ(select_dem_rgb(a, b, c, d), a) << "(a)";
-    EXPECT_EQ(select_dem_rgb(n, b, c, d), b) << "(b)";
-    EXPECT_EQ(select_dem_rgb(n, n, c, d), c) << "(c)";
-    EXPECT_EQ(select_dem_rgb(n, n, n, d), d) << "(d)";
-    EXPECT_EQ(select_dem_rgb(n, n, n, n), cv::Vec3b(0, 0, 128)) << "(e)";
-    EXPECT_EQ(select_dem_rgb(rgb(128, 0, 1), b, c, d), rgb(128, 0, 1)) << "(f)";
-    EXPECT_EQ(select_dem_rgb(n, b, n, d), b) << "(g)";
+    {
+        SCOPED_TRACE("(a)");
+        EXPECT_EQ(select_dem_rgb(a, b, c, d), a);
+    }
+    {
+        SCOPED_TRACE("(b)");
+        EXPECT_EQ(select_dem_rgb(n, b, c, d), b);
+    }
+    {
+        SCOPED_TRACE("(c)");
+        EXPECT_EQ(select_dem_rgb(n, n, c, d), c);
+    }
+    {
+        SCOPED_TRACE("(d)");
+        EXPECT_EQ(select_dem_rgb(n, n, n, d), d);
+    }
+    {
+        SCOPED_TRACE("(e)");
+        EXPECT_EQ(select_dem_rgb(n, n, n, n), cv::Vec3b(0, 0, 128));
+    }
+    {
+        SCOPED_TRACE("(f)");
+        EXPECT_EQ(select_dem_rgb(rgb(128, 0, 1), b, c, d), rgb(128, 0, 1));
+    }
+    {
+        SCOPED_TRACE("(g)");
+        EXPECT_EQ(select_dem_rgb(n, b, n, d), b);
+    }
 }
 
 TEST(AnalyzeTerrainGrid, Ut004) {  // trace: UT-analyze_terrain_grid-004
@@ -661,11 +682,26 @@ TEST(AnalyzeTerrainGrid, Ut004) {  // trace: UT-analyze_terrain_grid-004
 }
 
 TEST(AnalyzeTerrainGrid, Ut005) {  // trace: UT-analyze_terrain_grid-005
-    EXPECT_EQ(clamp_to_sea_level(8388608, -9999.0f), -9999.0f) << "(a)";
-    EXPECT_EQ(clamp_to_sea_level(15777316, -9999.0f), 0.0f) << "(b)";
-    EXPECT_EQ(clamp_to_sea_level(16777215, -0.01f), 0.0f) << "(c)";
-    EXPECT_EQ(clamp_to_sea_level(10000, 100.0f), 100.0f) << "(d)";
-    EXPECT_EQ(clamp_to_sea_level(0, 0.0f), 0.0f) << "(e)";
+    {
+        SCOPED_TRACE("(a)");
+        EXPECT_EQ(clamp_to_sea_level(8388608, -9999.0f), -9999.0f);
+    }
+    {
+        SCOPED_TRACE("(b)");
+        EXPECT_EQ(clamp_to_sea_level(15777316, -9999.0f), 0.0f);
+    }
+    {
+        SCOPED_TRACE("(c)");
+        EXPECT_EQ(clamp_to_sea_level(16777215, -0.01f), 0.0f);
+    }
+    {
+        SCOPED_TRACE("(d)");
+        EXPECT_EQ(clamp_to_sea_level(10000, 100.0f), 100.0f);
+    }
+    {
+        SCOPED_TRACE("(e)");
+        EXPECT_EQ(clamp_to_sea_level(0, 0.0f), 0.0f);
+    }
 }
 
 TEST(AnalyzeTerrainGrid, Ut006) {  // trace: UT-analyze_terrain_grid-006
@@ -910,9 +946,18 @@ TEST(AnalyzeTerrainGrid, Ut016) {  // trace: UT-analyze_terrain_grid-016
     const TileXY tile{28700, 12980};
     const Meshes meshes{"5235"};
     const MeshBounds bbox = tile_range(meshes).bbox;
-    EXPECT_THROW(build_tile_elevation(tile, meshes, bbox, ""), std::invalid_argument) << "(a)";
-    EXPECT_THROW(build_tile_elevation(tile, meshes, bbox, tiles + "/"), std::invalid_argument) << "(b)";
-    EXPECT_THROW(build_tile_elevation(tile, {}, bbox, tiles), std::invalid_argument) << "(c)";
+    {
+        SCOPED_TRACE("(a)");
+        EXPECT_THROW(build_tile_elevation(tile, meshes, bbox, ""), std::invalid_argument);
+    }
+    {
+        SCOPED_TRACE("(b)");
+        EXPECT_THROW(build_tile_elevation(tile, meshes, bbox, tiles + "/"), std::invalid_argument);
+    }
+    {
+        SCOPED_TRACE("(c)");
+        EXPECT_THROW(build_tile_elevation(tile, {}, bbox, tiles), std::invalid_argument);
+    }
 }
 
 // ---- build_grid_z15・build_grid_z14 ----
@@ -1108,15 +1153,33 @@ TEST(AnalyzeTerrainGrid, Ut022) {  // trace: UT-analyze_terrain_grid-022
     const std::string tiles = make_tiles_dir(tmp);
     {
         SCOPED_TRACE("build_grid_z15");
-        EXPECT_THROW(build_grid_z15({"5235"}, ""), std::invalid_argument) << "(a)";
-        EXPECT_THROW(build_grid_z15({"5235"}, tiles + "/"), std::invalid_argument) << "(b)";
-        EXPECT_THROW(build_grid_z15({}, tiles), std::invalid_argument) << "(c)";
+        {
+            SCOPED_TRACE("(a)");
+            EXPECT_THROW(build_grid_z15({"5235"}, ""), std::invalid_argument);
+        }
+        {
+            SCOPED_TRACE("(b)");
+            EXPECT_THROW(build_grid_z15({"5235"}, tiles + "/"), std::invalid_argument);
+        }
+        {
+            SCOPED_TRACE("(c)");
+            EXPECT_THROW(build_grid_z15({}, tiles), std::invalid_argument);
+        }
     }
     {
         SCOPED_TRACE("build_grid_z14");
-        EXPECT_THROW(build_grid_z14({"5235"}, {}, ""), std::invalid_argument) << "(a)";
-        EXPECT_THROW(build_grid_z14({"5235"}, {}, tiles + "/"), std::invalid_argument) << "(b)";
-        EXPECT_THROW(build_grid_z14({}, {}, tiles), std::invalid_argument) << "(c)";
+        {
+            SCOPED_TRACE("(a)");
+            EXPECT_THROW(build_grid_z14({"5235"}, {}, ""), std::invalid_argument);
+        }
+        {
+            SCOPED_TRACE("(b)");
+            EXPECT_THROW(build_grid_z14({"5235"}, {}, tiles + "/"), std::invalid_argument);
+        }
+        {
+            SCOPED_TRACE("(c)");
+            EXPECT_THROW(build_grid_z14({}, {}, tiles), std::invalid_argument);
+        }
     }
 }
 

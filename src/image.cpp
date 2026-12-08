@@ -22,7 +22,7 @@
 namespace {
 
 // 出力の長辺の上限（画素）
-constexpr std::int64_t MAX_SIDE = 6000;
+constexpr std::int64_t _max_side = 6000;
 
 // 通常は 3-<4 桁>、広域は <4・5・6>-<4 桁>-<コーナー>（6.9.3 の write_meshset の 1 の 2 つ目と同じ）
 bool _check_analysis_id(const std::string& analysis_id) {
@@ -110,9 +110,9 @@ TerrainImage render_terrain(const ElevationGrid& grid, const GridRange& range,
     const std::int64_t longer = w > h ? w : h;
     std::int64_t out_w = w;
     std::int64_t out_h = h;
-    if (longer > MAX_SIDE) {
-        out_w = (2 * w * MAX_SIDE + longer) / (2 * longer);
-        out_h = (2 * h * MAX_SIDE + longer) / (2 * longer);
+    if (longer > _max_side) {
+        out_w = (2 * w * _max_side + longer) / (2 * longer);
+        out_h = (2 * h * _max_side + longer) / (2 * longer);
     }
     if (out_w < 2 || out_h < 2) {
         throw std::invalid_argument("render_terrain: 縮小後の幅か高さが 2 未満: " + std::to_string(out_w) + "x" +
