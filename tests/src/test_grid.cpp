@@ -12,12 +12,15 @@
 #include <signal.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <array>
 #include <cerrno>
+#include <csignal>
+#include <cstdarg>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -537,35 +540,28 @@ std::string read_events(int fd, std::vector<FileEvent>& events) {
     }
 }
 
-// name の事象を wanted の順に読むまで待つ
-std::string wait_for_events(int fd, const std::string& name, const std::vector<std::uint32_t>& wanted,
-                            std::chrono::steady_clock::time_point deadline) {
-    std::size_t seen = 0;
-    while (seen < wanted.size()) {
-        const auto rest = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now());
-        if (rest.count() <= 0) {
-            return "inotify の事象を待つ期限を超えた（読めた順の数: " + std::to_string(seen) + "）";
-        }
-        pollfd watched{fd, POLLIN, 0};
-        if (poll(&watched, 1, static_cast<int>(rest.count())) < 0 && errno != EINTR) {
-            return "poll の失敗: "s + std::strerror(errno);
-        }
-        std::vector<FileEvent> events;
-        const std::string failure = read_events(fd, events);
-        if (!failure.empty()) {
-            return failure;
-        }
-        for (const FileEvent& event : events) {
-            if (seen < wanted.size() && event.name == name && (event.mask & wanted[seen]) != 0) {
-                ++seen;
-            }
-        }
-    }
-    return {};
-}
+// UT 021 (b) のため、`open` の呼び出しを通す関数（下の `open`）が使う。子が path を設定してから印を立てる
+volatile std::sig_atomic_t signal_on_open = 0;
+std::string signal_path;
 
 }  // namespace
+
+// プロセスの中の `open` の呼び出しを libc の代わりにこの関数に通す（UT 6.4 の 021 の (b)。LLD 6.4.1）。
+// 印が立っていて、パスが signal_path のときに 1 回だけ自分に SIGTERM を送り、どのパスでも openat の結果を返す
+extern "C" int open(const char* path, int flags, ...) {
+    mode_t mode = 0;
+    if ((flags & O_CREAT) != 0 || (flags & O_TMPFILE) == O_TMPFILE) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+    if (signal_on_open != 0 && signal_path == path) {
+        signal_on_open = 0;
+        kill(getpid(), SIGTERM);
+    }
+    return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, flags, mode));
+}
 
 // ---- tile_range ----
 
@@ -1112,33 +1108,16 @@ TEST(AnalyzeTerrainGrid, Ut021) {  // trace: UT-analyze_terrain_grid-021
         SCOPED_TRACE("(b)");
         const TempDir tmp;
         const std::string tiles = make_tiles_dir(tmp);
-        const std::string dir = tiles + "/dem5a_png/15/28763";
-        fs::create_directories(dir);
-        const std::string path = dir + "/13016.png";
-        ASSERT_EQ(mkfifo(path.c_str(), 0600), 0);
-        UniqueFd writer(open(path.c_str(), O_RDWR | O_CLOEXEC));
-        ASSERT_GE(writer.fd, 0) << std::strerror(errno);
-        const std::string signature = "\x89PNG\r\n\x1a\n";
-        ASSERT_EQ(write(writer.fd, signature.data(), signature.size()), 8);
-        const UniqueFd notify(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
-        ASSERT_GE(notify.fd, 0) << std::strerror(errno);
-        ASSERT_GE(inotify_add_watch(notify.fd, dir.c_str(), IN_OPEN | IN_CLOSE_NOWRITE), 0) << std::strerror(errno);
+        put_xml_tile(tiles, "dem5a_png", 15, 28763, 13016);
+        const std::string target = tiles + "/dem5a_png/15/28763/13016.png";
 
-        // 親の処理が失敗を返すと、run_child が子のグループを止めて回収し、その後に writer が閉じる
         const ChildResult got = run_child(
-            [&] { build_grid_z15({"5235"}, tiles); }, true, [&] { close(writer.fd); },
-            [&](pid_t pid, std::chrono::steady_clock::time_point deadline) -> std::string {
-                const std::string failure = wait_for_events(
-                    notify.fd, "13016.png", {IN_OPEN, IN_CLOSE_NOWRITE, IN_OPEN}, deadline);
-                if (!failure.empty()) {
-                    return failure;
-                }
-                if (kill(pid, SIGTERM) != 0) {
-                    return "kill の失敗: "s + std::strerror(errno);
-                }
-                writer.reset();
-                return {};
-            });
+            [&] {
+                signal_path = target;
+                signal_on_open = 1;
+                build_grid_z15({"5235"}, tiles);
+            },
+            true);
 
         ASSERT_EQ(got.failure, "") << got.err;
         ASSERT_TRUE(WIFEXITED(got.status)) << got.status;
@@ -1227,22 +1206,44 @@ TEST(AnalyzeTerrainGrid, Ut024) {  // trace: UT-analyze_terrain_grid-024
 }
 
 TEST(AnalyzeTerrainGrid, Ut025) {  // trace: UT-analyze_terrain_grid-025
-    const TempDir tmp;
-    const std::string path = tmp.sub("x.png");
-    ASSERT_EQ(mkfifo(path.c_str(), 0600), 0);
+    struct Case {
+        const char* mark;
+        bool writer_holds_signature;
+    };
+    for (const Case& test_case : {Case{"(a)", false}, Case{"(b)", true}}) {
+        SCOPED_TRACE(test_case.mark);
+        const TempDir tmp;
+        const std::string path = tmp.sub("x.png");
+        ASSERT_EQ(mkfifo(path.c_str(), 0600), 0);
+        // (b) は書き手が署名を書いたまま開いている。子が終わるか、回収された後に閉じる
+        UniqueFd writer(-1);
+        if (test_case.writer_holds_signature) {
+            writer.fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+            ASSERT_GE(writer.fd, 0) << std::strerror(errno);
+            const std::string signature = "\x89PNG\r\n\x1a\n";
+            ASSERT_EQ(write(writer.fd, signature.data(), signature.size()), 8);
+        }
 
-    const ChildResult got = run_child([&] {
-        const TileImage tile = read_tile(path);
-        write_return_values({"unreadable "s + (tile.unreadable ? "true" : "false"), "reason " + tile.reason});
-    });
+        const ChildResult got = run_child(
+            [&] {
+                const TileImage tile = read_tile(path);
+                write_return_values({"unreadable "s + (tile.unreadable ? "true" : "false"), "reason " + tile.reason});
+            },
+            false, [&] {
+                if (writer.fd >= 0) {
+                    close(writer.fd);
+                }
+            });
 
-    ASSERT_EQ(got.failure, "") << got.err;
-    ASSERT_TRUE(WIFEXITED(got.status)) << got.status;
-    EXPECT_EQ(WEXITSTATUS(got.status), EXIT_OK);
-    const Marks marks = read_marks(got.out);
-    EXPECT_EQ(marks.returned,
-              (Strings{"RETURN_VALUE unreadable true", "RETURN_VALUE reason PNG の署名でない", "RETURN_END 2"}));
-    EXPECT_FALSE(marks.fragment.starts_with("RETURN_")) << marks.fragment;
+        ASSERT_EQ(got.failure, "") << got.err;
+        ASSERT_TRUE(WIFEXITED(got.status)) << got.status;
+        EXPECT_EQ(WEXITSTATUS(got.status), EXIT_OK);
+        const Marks marks = read_marks(got.out);
+        EXPECT_EQ(marks.returned, (Strings{"RETURN_VALUE unreadable true",
+                                           "RETURN_VALUE reason PNG として読めない（通常のファイルでない）",
+                                           "RETURN_END 2"}));
+        EXPECT_FALSE(marks.fragment.starts_with("RETURN_")) << marks.fragment;
+    }
 }
 
 TEST(AnalyzeTerrainGrid, Ut026) {  // trace: UT-analyze_terrain_grid-026

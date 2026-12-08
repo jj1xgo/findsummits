@@ -8,11 +8,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <fcntl.h>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -212,7 +214,7 @@ AnalysisBox tile_range(const std::set<std::string>& meshes) {
 }
 
 TileImage read_tile(const std::string& path) {
-    // O_NONBLOCK は、名前付きパイプが置かれていても書き手を待たないため
+    // 1. O_NONBLOCK は、名前付きパイプが置かれていても書き手を待たないため
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         const int err = errno;
@@ -221,6 +223,22 @@ TileImage read_tile(const std::string& path) {
         }
         return _unreadable_errno(err);
     }
+    // 2. 種類を見る（LLD 2.3 の「入力ファイルの開き方」の 3 と同じ判定）
+    struct stat info {};
+    if (fstat(fd, &info) != 0) {
+        const int err = errno;
+        close(fd);
+        return _unreadable_errno(err);
+    }
+    if (S_ISDIR(info.st_mode)) {
+        close(fd);
+        return _unreadable_errno(EISDIR);
+    }
+    if (!S_ISREG(info.st_mode)) {
+        close(fd);
+        return _unreadable_tile("PNG として読めない（通常のファイルでない）");
+    }
+    // 3. 先頭の 8 バイト
     unsigned char head[sizeof _png_signature] = {};
     std::size_t got = 0;
     while (got < sizeof head) {
@@ -235,14 +253,37 @@ TileImage read_tile(const std::string& path) {
             return _unreadable_errno(err);
         }
     }
-    close(fd);
+    // 4. 署名
     if (got < sizeof head || std::memcmp(head, _png_signature, sizeof head) != 0) {
+        close(fd);
         return _unreadable_tile("PNG の署名でない");
     }
+    // 5. 同じ記述子から終わりまで読む。cv::Mat の列の数は int なので、INT_MAX を超える前にやめる
+    std::vector<unsigned char> data(head, head + sizeof head);
+    std::vector<unsigned char> buffer(65536);
+    while (true) {
+        const ssize_t n = read(fd, buffer.data(), buffer.size());
+        if (n > 0) {
+            if (data.size() + static_cast<std::size_t>(n) > static_cast<std::size_t>(INT_MAX)) {
+                close(fd);
+                return _unreadable_tile("PNG として読めない");
+            }
+            data.insert(data.end(), buffer.begin(), buffer.begin() + n);
+        } else if (n == 0) {
+            break;
+        } else if (errno != EINTR) {
+            const int err = errno;
+            close(fd);
+            return _unreadable_errno(err);
+        }
+    }
+    close(fd);
 
+    // 6. 中身を画像にする（パスを開き直さない）
     cv::Mat image;
     try {
-        image = cv::imread(path, cv::IMREAD_UNCHANGED);
+        const cv::Mat encoded(1, static_cast<int>(data.size()), CV_8UC1, data.data());
+        image = cv::imdecode(encoded, cv::IMREAD_UNCHANGED);
     } catch (const cv::Exception&) {
         return _unreadable_tile("PNG として読めない");
     }
