@@ -93,7 +93,7 @@ text { font-size: 18px; fill: #111827; }
   <text x="30" y="852" class="cap">タイルの位置 (x, y) ごとの処理（DEC46）</text>
   <rect x="30" y="868" width="240" height="84" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
   <text x="150" y="902" class="s" text-anchor="middle">4 つの DEM 種別のタイルを</text>
-  <text x="150" y="926" class="s" text-anchor="middle">cv::imread で読む</text>
+  <text x="150" y="926" class="s" text-anchor="middle">cv::imdecode で読む</text>
   <polyline points="274,910 299,910" fill="none" stroke="#334155" stroke-width="2.5" marker-end="url(#ah1)"/>
   <rect x="305" y="868" width="240" height="84" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
   <text x="425" y="902" class="s" text-anchor="middle">画素の中心が埋める範囲なら</text>
