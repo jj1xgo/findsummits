@@ -3650,7 +3650,7 @@ CMP4（地形解析エンジン）の通常モード（[4.4.2](#442-処理の流
 
 1. delete判定ゾーン（`feature_type="delete_zone"`、Polygon か MultiPolygon）: すべての行
 2. アクティベーションゾーン（`feature_type="activation_zone"`、Polygon か MultiPolygon）: すべての行
-3. **ピーク→コルの接続線**（`feature_type="peak_col_link"`、LineString。ピーク、コルの順の 2 点）: `key_col_resolved=true` で、`col_lat`・`col_lon` がどちらも 0.0 でない行（片方だけ 0.0 の行にも置かない）
+3. **ピーク→コルの接続線**（`feature_type="peak_col_link"`、LineString。ピーク、コルの順の 2 点）: `key_col_resolved=true` で、`col_lat`・`col_lon` がどちらも 0.0 でない行（片方だけ 0.0 の行にも置かない。片方だけ 0.0 の行の扱いは [#467](https://github.com/jj1xgo/findsummits/issues/467)「`col_lat`・`col_lon` の片方だけが 0 の行を、陸のコルと海面のどちらとして扱うかを SRS から LLD までそろえる」で決める）
 4. **コル**（`feature_type="key_col"`、Point）: 3 と同じ行
 5. ピーク（`feature_type="peak"`、Point）: すべての行
 
