@@ -993,7 +993,9 @@ TEST(AnalyzeTerrainStageFlow, Ut015) {  // trace: UT-analyze_terrain_stage-015
         const Captured got = run_wide(setup);
         expect_exit_error(got);
         const Lines out = lines_of(got.out);
-        EXPECT_FALSE(contains(out, "stub: read_back_peak_csv " + setup.csv + "/4-5235-NE.csv 1 4"));
+        // 引数の違う行も数えるので、行の先頭で照らす
+        const std::string ne = "stub: read_back_peak_csv " + setup.csv + "/4-5235-NE.csv";
+        EXPECT_TRUE(std::none_of(out.begin(), out.end(), [&](const std::string& line) { return line.rfind(ne, 0) == 0; }));
         ASSERT_FALSE(out.empty());
         EXPECT_EQ(out.back(), sl9("4-5235-NE の解析", 1, 1, 1, 0, 2));
     }
