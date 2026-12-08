@@ -4360,7 +4360,7 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
 
 表の順に、各行の `peak_lat`・`peak_lon` と、点と線を出す行（`build_peak_features` の見出しの下の `_draws_col` が真の行）の `col_lat`・`col_lon` を、この順に `_JSON_NUMBER_RE.fullmatch` で見る。最初に合わない値で ZN1 を出して `sys.exit(common.EXIT_ERROR)`。`{path}`・`{line_no}` は行の `path`・`line_no`、`{column}` は合わなかった列の名前（`peak_lat`・`peak_lon`・`col_lat`・`col_lon` のどれか）、`{value}` はその列の文字列（`merged_peak.csv` に書いてあった字句を `shlex.quote` で書く。[7.3.4](#734-メッセージ文面)の前置きの引用の決まりと同じ書き方）。数として 0 かの判定は `decimal.Decimal(v) == 0`（[7.1.3](#713-関数の細部)の前置きの「数として 0」。`read_merged_peak` が `true` の行の `col_lat`・`col_lon` を有限の 10 進の数と確かめてあるので失敗しない）。
 
-- 理由: [HLD 4.18.2](30_HLD.md#4182-処理の流れ)の 5「書き出す」は点と線の座標と `peak_lat`・`peak_lon` に `merged_peak.csv` の文字列を数として書くことを求め、`read_merged_peak` の座標の確かめ（`is_valid_coord`）は `+35.1`・`035.1` のような JSON の数でない字句を通す。字句を直して書くと「文字列を数として書く」から外れ、そのまま書くと壊れた JSON になるので、ゾーンを読む前に止める。CMP4 が書く座標（[6.7](#67-analyze_terrain_csv)の `format_coord`）はこの形に合うので、止まるのは手で書き換えたファイルだけ。HLD 4.18.3 の書式の列挙に無い確かめを足すのは、7.1.3 の `read_zone_features` の形の確かめと同じく、壊れた出力を次のプログラムに運ばないため。
+- 理由: [HLD 4.18.2](30_HLD.md#4182-処理の流れ)の 5「書き出す」は点と線の座標と `peak_lat`・`peak_lon` に `merged_peak.csv` の文字列を数として書くことを求め、`read_merged_peak` の座標の確かめ（`is_valid_coord`）は `+35.1`・`035.1` のような JSON の数でない字句を通す。字句を直して書くと「文字列を数として書く」から外れ、そのまま書くと壊れた JSON になるので、ゾーンを読む前に止める。CMP4 が書く座標（[6.7](#67-analyze_terrain_csv)の `format_coord`）はこの形に合うので、止まるのは手で書き換えたファイルだけ。この確かめ（[HLD 4.18.2](30_HLD.md#4182-処理の流れ)の 2 と [4.18.3](30_HLD.md#4183-異常系) の書式の誤りの場面）を書き出しの前に置くのは、7.1.3 の `read_zone_features` の形の確かめと同じく、壊れた出力を次のプログラムに運ばないため。
 
 ##### pick_zones
 
