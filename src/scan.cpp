@@ -14,6 +14,8 @@
 
 namespace {
 
+using Index = std::vector<float>::size_type;  // 配列の添字と大きさ
+
 constexpr std::uint32_t _not_component = 0xFFFFFFFFu;  // 人工ボーダー・海面・NODATA
 constexpr std::uint32_t _unprocessed = 0xFFFFFFFEu;    // まだ処理していない陸地
 
@@ -37,7 +39,7 @@ std::int64_t _check_grid(const char* func, const ElevationGrid& grid) {
     for (int py = 0; py < height; ++py) {
         check_signal();
         for (int px = 0; px < width; ++px) {
-            const float v = grid.values[static_cast<std::size_t>(static_cast<std::int64_t>(py) * width + px)];
+            const float v = grid.values[static_cast<Index>(static_cast<std::int64_t>(py) * width + px)];
             if (px == 0 || px == width - 1 || py == 0 || py == height - 1) {
                 if (!(v == 0.0f)) {
                     throw std::invalid_argument(name + ": 外周の画素が 0 でない: (" + std::to_string(px) + ", " +
@@ -77,19 +79,19 @@ std::vector<std::int64_t> make_scan_order(const ElevationGrid& grid) {
     for (int py = 0; py < height; ++py) {
         check_signal();
         for (int px = 0; px < width; ++px) {
-            const float v = grid.values[static_cast<std::size_t>(static_cast<std::int64_t>(py) * width + px)];
+            const float v = grid.values[static_cast<Index>(static_cast<std::int64_t>(py) * width + px)];
             if (v > 0.0f) {
                 key_max = std::max(key_max, _scan_key(v));
             }
         }
     }
-    std::vector<std::int64_t> count(static_cast<std::size_t>(key_max + 1));
+    std::vector<std::int64_t> count(static_cast<Index>(key_max + 1));
     for (int py = 0; py < height; ++py) {
         check_signal();
         for (int px = 0; px < width; ++px) {
-            const float v = grid.values[static_cast<std::size_t>(static_cast<std::int64_t>(py) * width + px)];
+            const float v = grid.values[static_cast<Index>(static_cast<std::int64_t>(py) * width + px)];
             if (v > 0.0f) {
-                ++count[static_cast<std::size_t>(_scan_key(v))];
+                ++count[static_cast<Index>(_scan_key(v))];
             }
         }
     }
@@ -100,20 +102,20 @@ std::vector<std::int64_t> make_scan_order(const ElevationGrid& grid) {
         if (step % (1 << 20) == 0) {
             check_signal();
         }
-        const auto key = static_cast<std::size_t>(key_max - step);
+        const auto key = static_cast<Index>(key_max - step);
         const std::int64_t n = count[key];
         count[key] = start;
         start += n;
     }
 
-    std::vector<std::int64_t> order(static_cast<std::size_t>(land));
+    std::vector<std::int64_t> order(static_cast<Index>(land));
     for (int py = 0; py < height; ++py) {
         check_signal();
         for (int px = 0; px < width; ++px) {
             const std::int64_t p = static_cast<std::int64_t>(py) * width + px;
-            const float v = grid.values[static_cast<std::size_t>(p)];
+            const float v = grid.values[static_cast<Index>(p)];
             if (v > 0.0f) {
-                order[static_cast<std::size_t>(count[static_cast<std::size_t>(_scan_key(v))]++)] = p;
+                order[static_cast<Index>(count[static_cast<Index>(_scan_key(v))]++)] = p;
             }
         }
     }
@@ -129,7 +131,7 @@ std::vector<Component> scan_peaks_and_cols(const ElevationGrid& grid, const std:
     // 走査の順の確かめ
     std::int64_t previous_key = 0;
     std::int64_t previous_pixel = 0;
-    for (std::size_t k = 0; k < order.size(); ++k) {
+    for (Index k = 0; k < order.size(); ++k) {
         if (k % (1 << 20) == 0) {
             check_signal();
         }
@@ -137,7 +139,7 @@ std::vector<Component> scan_peaks_and_cols(const ElevationGrid& grid, const std:
         if (p < 0 || p >= pixels) {
             throw std::invalid_argument("scan_peaks_and_cols: 走査の順の画素の番号が範囲の外: " + std::to_string(p));
         }
-        const float v = grid.values[static_cast<std::size_t>(p)];
+        const float v = grid.values[static_cast<Index>(p)];
         if (!(v > 0.0f)) {
             throw std::invalid_argument("scan_peaks_and_cols: 走査の順に陸地でない画素がある: " + std::to_string(p));
         }
@@ -154,11 +156,11 @@ std::vector<Component> scan_peaks_and_cols(const ElevationGrid& grid, const std:
     }
 
     // 画素ごとの成分の番号
-    std::vector<std::uint32_t> labels(static_cast<std::size_t>(pixels), _not_component);
+    std::vector<std::uint32_t> labels(static_cast<Index>(pixels), _not_component);
     for (int py = 0; py < height; ++py) {
         check_signal();
         for (int px = 0; px < width; ++px) {
-            const auto p = static_cast<std::size_t>(static_cast<std::int64_t>(py) * width + px);
+            const auto p = static_cast<Index>(static_cast<std::int64_t>(py) * width + px);
             if (grid.values[p] > 0.0f) {
                 labels[p] = _unprocessed;
             }
@@ -168,20 +170,20 @@ std::vector<Component> scan_peaks_and_cols(const ElevationGrid& grid, const std:
     std::vector<Component> components;
     const std::int64_t w = width;
     const std::int64_t neighbors[8] = {-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1};
-    for (std::size_t k = 0; k < order.size(); ++k) {
+    for (Index k = 0; k < order.size(); ++k) {
         if (k % (1 << 20) == 0) {
             check_signal();
         }
         const std::int64_t p = order[k];
         const std::int64_t px = p % w;
         const std::int64_t py = p / w;
-        const float v = grid.values[static_cast<std::size_t>(p)];
+        const float v = grid.values[static_cast<Index>(p)];
 
         // 8 近傍の成分の根（重なりを除く）。陸地は外周に無いので、近傍はいつもグリッドの中
         std::uint32_t roots[8] = {};
         int root_count = 0;
         for (const std::int64_t offset : neighbors) {
-            const std::uint32_t label = labels[static_cast<std::size_t>(p + offset)];
+            const std::uint32_t label = labels[static_cast<Index>(p + offset)];
             if (label < _unprocessed) {
                 const std::uint32_t root = _find(components, label);
                 if (std::find(roots, roots + root_count, root) == roots + root_count) {
@@ -223,7 +225,7 @@ std::vector<Component> scan_peaks_and_cols(const ElevationGrid& grid, const std:
             }
             components[own].border = touched;
         }
-        labels[static_cast<std::size_t>(p)] = own;
+        labels[static_cast<Index>(p)] = own;
 
         // 外周から 2 番目の行か列（合流の後にだけ数える）
         if (px == 1 || px == width - 2 || py == 1 || py == height - 2) {
@@ -234,7 +236,7 @@ std::vector<Component> scan_peaks_and_cols(const ElevationGrid& grid, const std:
 }
 
 std::vector<Component> apply_sea_level_rule(std::vector<Component> components) {
-    for (std::size_t i = 0; i < components.size(); ++i) {
+    for (Index i = 0; i < components.size(); ++i) {
         if (i % (1 << 20) == 0) {
             check_signal();
         }
@@ -246,7 +248,7 @@ std::vector<Component> apply_sea_level_rule(std::vector<Component> components) {
             throw std::invalid_argument("apply_sea_level_rule: 未決の成分と根が一致しない: " + std::to_string(i));
         }
     }
-    for (std::size_t i = 0; i < components.size(); ++i) {
+    for (Index i = 0; i < components.size(); ++i) {
         if (i % (1 << 20) == 0) {
             check_signal();
         }

@@ -85,9 +85,9 @@ ElevationGrid small_grid(int width, int height, const std::vector<Pixel>& pixels
     ElevationGrid grid;
     grid.width = width;
     grid.height = height;
-    grid.values.assign(static_cast<std::size_t>(width * height), 0.0f);
+    grid.values.assign(static_cast<std::size_t>(static_cast<std::int64_t>(width) * height), 0.0f);
     for (const Pixel& p : pixels) {
-        grid.values[static_cast<std::size_t>(p.py * width + p.px)] = p.value;
+        grid.values[static_cast<std::size_t>(static_cast<std::int64_t>(p.py) * width + p.px)] = p.value;
     }
     return grid;
 }
@@ -107,7 +107,7 @@ ElevationGrid grid_001a() {
 // UT 01 の (a) のグリッドの 1 画素を書き換えたもの
 ElevationGrid grid_001a_with(int px, int py, float value) {
     ElevationGrid grid = grid_001a();
-    grid.values[static_cast<std::size_t>(py * grid.width + px)] = value;
+    grid.values[static_cast<std::size_t>(static_cast<std::int64_t>(py) * grid.width + px)] = value;
     return grid;
 }
 
