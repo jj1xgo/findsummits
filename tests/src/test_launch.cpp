@@ -5,14 +5,25 @@
 #include <gtest/gtest.h>
 
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -208,6 +219,270 @@ void expect_quiet(const Captured& got) {
     EXPECT_EQ(got.exits, 0);
     EXPECT_EQ(got.out, "");
     EXPECT_EQ(got.err, "");
+}
+
+// ---- 起動（UT 6.1 の準備と UT 1.2 の待ちの上限） ----
+
+struct Launch {
+    Argv args;                         // argv[1] から後
+    const char* stub_stage = nullptr;  // STUB_STAGE の値
+    bool broken_stderr = false;        // 024: 標準エラー出力を読む相手のいないパイプにする
+};
+
+struct Launched {
+    pid_t pid = -1;
+    std::string failure;  // 起動・待ち・回収の失敗（空なら無し）
+    int status = 0;       // waitpid の終了状態
+    std::string out;
+    std::string err;
+};
+
+constexpr auto child_limit = std::chrono::seconds(60);
+constexpr auto reap_limit = std::chrono::seconds(5);
+
+bool reap_until(pid_t pid, int& status, std::chrono::steady_clock::time_point deadline) {
+    while (true) {
+        const pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            return true;
+        }
+        if (got < 0 && errno != EINTR) {
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        usleep(10000);
+    }
+}
+
+Launched launch(const Launch& spec) {
+    Launched result;
+    const std::string program = (fs::read_symlink("/proc/self/exe").parent_path() / "test_launch_main").string();
+    Argv words = plus({"analyze_terrain"}, spec.args);
+    std::vector<char*> argv;
+    for (std::string& word : words) {
+        argv.push_back(word.data());
+    }
+    argv.push_back(nullptr);
+
+    std::array<int, 2> out_pipe{};
+    std::array<int, 2> err_pipe{};
+    if (pipe(out_pipe.data()) != 0) {
+        result.failure = "pipe";
+        return result;
+    }
+    if (pipe(err_pipe.data()) != 0) {
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        result.failure = "pipe";
+        return result;
+    }
+    if (spec.broken_stderr) {
+        close(err_pipe[0]);
+        err_pipe[0] = -1;  // poll は負の fd を読み飛ばす
+    }
+    std::fflush(nullptr);
+    const auto deadline = std::chrono::steady_clock::now() + child_limit;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);
+        if (dup2(out_pipe[1], 1) < 0 || dup2(err_pipe[1], 2) < 0) {
+            _exit(127);
+        }
+        for (const int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]}) {
+            if (fd >= 0) {
+                close(fd);
+            }
+        }
+        unsetenv("STUB_STAGE");
+        if (spec.stub_stage != nullptr) {
+            setenv("STUB_STAGE", spec.stub_stage, 1);
+        }
+        execv(program.c_str(), argv.data());
+        _exit(127);
+    }
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+    // pid が正でなければ kill を呼ばない（0 や -1 は自分のグループや全プロセスを指す）
+    if (pid <= 0) {
+        close(out_pipe[0]);
+        if (err_pipe[0] >= 0) {
+            close(err_pipe[0]);
+        }
+        result.failure = "fork";
+        return result;
+    }
+    setpgid(pid, pid);
+    result.pid = pid;
+
+    std::array<pollfd, 2> fds{{{out_pipe[0], POLLIN, 0}, {err_pipe[0], POLLIN, 0}}};
+    const std::array<std::string*, 2> sinks{&result.out, &result.err};
+    int open_pipes = spec.broken_stderr ? 1 : 2;
+    bool timed_out = false;
+    while (open_pipes > 0) {
+        const auto rest = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (rest.count() <= 0) {
+            timed_out = true;
+            break;
+        }
+        if (poll(fds.data(), fds.size(), static_cast<int>(rest.count())) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            result.failure = "poll";
+            break;
+        }
+        for (std::size_t i = 0; i < fds.size(); ++i) {
+            if (fds[i].fd < 0 || fds[i].revents == 0) {
+                continue;
+            }
+            std::array<char, 4096> buffer{};
+            const ssize_t n = read(fds[i].fd, buffer.data(), buffer.size());
+            if (n > 0) {
+                sinks[i]->append(buffer.data(), static_cast<std::size_t>(n));
+            } else if (n == 0 || errno != EINTR) {
+                close(fds[i].fd);
+                fds[i].fd = -1;
+                --open_pipes;
+            }
+        }
+    }
+    for (const pollfd& p : fds) {
+        if (p.fd >= 0) {
+            close(p.fd);
+        }
+    }
+    if (result.failure.empty() && !timed_out && reap_until(pid, result.status, deadline)) {
+        return result;
+    }
+    if (result.failure.empty()) {
+        result.failure = "待ちの上限を超えた";
+    }
+    if (kill(-pid, SIGKILL) != 0 && errno != ESRCH) {
+        result.failure += std::string("。グループへの SIGKILL の失敗: ") + std::strerror(errno);
+        kill(pid, SIGKILL);
+    }
+    if (!reap_until(pid, result.status, std::chrono::steady_clock::now() + reap_limit)) {
+        result.failure += "。回収できない: pid " + std::to_string(pid);
+    }
+    return result;
+}
+
+// 正常終了で、終了コードが code（シグナルで死んでいたら失敗）
+testing::AssertionResult exited_with(const Launched& got, int code) {
+    if (!got.failure.empty()) {
+        return testing::AssertionFailure() << got.failure << "\n" << got.err;
+    }
+    if (WIFSIGNALED(got.status)) {
+        return testing::AssertionFailure() << "シグナル " << WTERMSIG(got.status) << " で死んだ\n" << got.err;
+    }
+    if (!WIFEXITED(got.status) || WEXITSTATUS(got.status) != code) {
+        return testing::AssertionFailure()
+               << "終了コード " << WEXITSTATUS(got.status) << "（期待は " << code << "）\n" << got.err;
+    }
+    return testing::AssertionSuccess();
+}
+
+// 起動のケースの <tmp>。config.ini は write_config を呼んだときだけ置く
+struct LaunchDir {
+    TempDir tmp;
+    std::string config_path = tmp.sub("config.ini");
+    std::string data_dir = tmp.sub("data");
+    std::string log_dir = tmp.sub("logs");
+
+    void write_config(const std::string& more = "") const {
+        write_file(config_path, "[paths]\ndata_dir = " + data_dir + "\nlog_dir = " + log_dir + "\n" + more);
+    }
+    // 通常の既定の引数
+    Argv default_args() const {
+        return {"--config", config_path, "--mode", "normal", "--japan-mesh-list", "/nonexistent/j.txt"};
+    }
+};
+
+// 改行で終わる行に分ける。終わりの無い断片があれば失敗にする
+std::vector<std::string> split_lines(const std::string& text) {
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    for (std::size_t end = text.find('\n'); end != std::string::npos; end = text.find('\n', start)) {
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    EXPECT_EQ(text.substr(start), "");
+    return lines;
+}
+
+const std::string time_pattern = R"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})";
+
+// <log_dir> の下の、子の PID の名前のログファイルの行（先頭の時刻と空白 1 つを照らして除く）。
+// ファイルがその 1 つでなければ失敗にして空を返す
+std::vector<std::string> log_lines(const std::string& log_dir, pid_t pid) {
+    const std::regex name(R"(analyze_terrain_\d{8}T\d{6}_)" + std::to_string(pid) + R"(\.log)");
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(log_dir, ec)) {
+        names.push_back(entry.path().filename().string());
+    }
+    if (names.size() != 1 || !std::regex_match(names.front(), name)) {
+        ADD_FAILURE() << "子のログファイルが 1 つでない: " << names.size() << " 個";
+        return {};
+    }
+    const std::regex head(time_pattern + " ");
+    std::vector<std::string> lines;
+    for (const std::string& line : split_lines(read_bytes(log_dir + "/" + names.front()))) {
+        std::smatch match;
+        if (std::regex_search(line, match, head, std::regex_constants::match_continuous)) {
+            lines.push_back(match.suffix().str());
+        } else {
+            ADD_FAILURE() << "時刻の無い行: " << line;
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+// 終わりの行が LLD 2.2 の L3。signame が空でなければシグナルで止まった形
+testing::AssertionResult ends_with_l3(const std::vector<std::string>& lines, int code,
+                                      const std::string& signame = "") {
+    if (lines.empty()) {
+        return testing::AssertionFailure() << "行が無い";
+    }
+    const std::string stopped = signame.empty() ? std::string() : "（" + signame + " を受けて止まった）";
+    const std::regex form("終了: 終了コード " + std::to_string(code) + stopped + "、終了時刻 " + time_pattern +
+                          R"(、所要時間 \d+\.\d{3} 秒)");
+    if (std::regex_match(lines.back(), form)) {
+        return testing::AssertionSuccess();
+    }
+    return testing::AssertionFailure() << "終了コード " << code << " の L3 でない: " << lines.back();
+}
+
+// 行の並びの全体が、before の後に終了コード code の L3 の 1 行
+void expect_lines_then_l3(std::vector<std::string> lines, const std::vector<std::string>& before, int code) {
+    ASSERT_TRUE(ends_with_l3(lines, code));
+    lines.pop_back();
+    EXPECT_EQ(lines, before);
+}
+
+// LLD 2.2 の L1・L2（keys は 6.1.2 の 6 キー。順とデフォルトは LLD 2.1.2 の表）
+std::vector<std::string> start_lines(const LaunchDir& dir, const std::string& l1_args) {
+    return {"開始: analyze_terrain " + l1_args,
+            "設定ファイル: " + dir.config_path,
+            "設定: [paths] data_dir = " + dir.data_dir + "（ファイル）",
+            "設定: [paths] log_dir = " + dir.log_dir + "（ファイル）",
+            "設定: [analysis] prominence_primary_m = 130（デフォルト）",
+            "設定: [analysis] activation_zone_drop_m = 25（デフォルト）",
+            "設定: [analysis] delete_zone_max_drop_m = 250（デフォルト）",
+            "設定: [merge] prominence_final_m = 150（デフォルト）"};
+}
+
+// start_log の前の誤り: 終了コード 2、標準エラー出力は expected の 2 行だけ、標準出力は空、<tmp>/logs が無い
+void expect_stop_before_log(const LaunchDir& dir, const Argv& args, const std::string& expected) {
+    const Launched got = launch({args});
+    EXPECT_TRUE(exited_with(got, 2));
+    EXPECT_EQ(got.err, expected);
+    EXPECT_EQ(got.out, "");
+    EXPECT_FALSE(fs::exists(dir.log_dir));
 }
 
 }  // namespace
@@ -496,5 +771,132 @@ TEST(AnalyzeTerrainLaunch, Ut015) {  // trace: UT-analyze_terrain_launch-015
         SCOPED_TRACE("(b)");
         expect_stop(plus(normal_args, {"--mesh", "/nonexistent/m.txt"}),
                     error_lines("--mesh のファイルが無い: /nonexistent/m.txt", a1_action));
+    }
+}
+
+TEST(AnalyzeTerrainLaunch, Ut016) {  // trace: UT-analyze_terrain_launch-016
+    const LaunchDir dir;
+    dir.write_config();
+    const Launched got = launch({plus(dir.default_args(), {"--mesh", "5339"})});
+    ASSERT_TRUE(exited_with(got, 0));
+    std::vector<std::string> expected = start_lines(
+        dir, "--config " + dir.config_path + " --mode normal --japan-mesh-list /nonexistent/j.txt --mesh 5339");
+    expected.push_back("stub: run_normal_mode japan=/nonexistent/j.txt has_mesh=1 meshes=5339 threads=1 data_dir=" +
+                       dir.data_dir);
+    const std::vector<std::string> out = split_lines(got.out);
+    expect_lines_then_l3(out, expected, 0);
+    EXPECT_EQ(got.err, "");
+    EXPECT_EQ(log_lines(dir.log_dir, got.pid), out);
+}
+
+TEST(AnalyzeTerrainLaunch, Ut017) {  // trace: UT-analyze_terrain_launch-017
+    const LaunchDir dir;
+    dir.write_config();
+    const Launched got = launch({{"--config", dir.config_path, "--mode", "wide", "--japan-mesh-list",
+                                  "/nonexistent/j.txt", "--n", "4", "--unresolved", "/nonexistent/u.csv"}});
+    ASSERT_TRUE(exited_with(got, 0));
+    std::vector<std::string> expected =
+        start_lines(dir, "--config " + dir.config_path +
+                             " --mode wide --japan-mesh-list /nonexistent/j.txt --n 4 --unresolved /nonexistent/u.csv");
+    expected.push_back(
+        "stub: run_wide_mode japan=/nonexistent/j.txt n=4 unresolved=/nonexistent/u.csv threads=1 data_dir=" +
+        dir.data_dir);
+    expect_lines_then_l3(split_lines(got.out), expected, 0);
+}
+
+TEST(AnalyzeTerrainLaunch, Ut018) {  // trace: UT-analyze_terrain_launch-018
+    const LaunchDir dir;
+    dir.write_config();
+    expect_stop_before_log(dir, {"--config", dir.config_path, "--japan-mesh-list", "/nonexistent/j.txt"},
+                           la4("--mode"));
+}
+
+TEST(AnalyzeTerrainLaunch, Ut019) {  // trace: UT-analyze_terrain_launch-019
+    const LaunchDir dir;
+    expect_stop_before_log(dir, dir.default_args(),
+                           error_lines("設定ファイルが無い: " + dir.config_path, "--config に渡したパスを確かめる"));
+}
+
+TEST(AnalyzeTerrainLaunch, Ut020) {  // trace: UT-analyze_terrain_launch-020
+    {
+        SCOPED_TRACE("(a)");
+        const LaunchDir dir;
+        dir.write_config("[analysis]\nprominence_primary_m = 149\n");
+        const Launched got = launch({dir.default_args()});
+        ASSERT_TRUE(exited_with(got, 0));
+        const std::vector<std::string> out = split_lines(got.out);
+        EXPECT_EQ(std::count(out.begin(), out.end(),
+                             "stub: run_normal_mode japan=/nonexistent/j.txt has_mesh=0 meshes= threads=1 data_dir=" +
+                                 dir.data_dir),
+                  1);
+    }
+    {
+        SCOPED_TRACE("(b)");
+        const LaunchDir dir;
+        dir.write_config("[analysis]\nprominence_primary_m = 150\n");
+        expect_stop_before_log(
+            dir, dir.default_args(),
+            error_lines("プロミネンス一次フィルタ閾値が最終フィルタ閾値以上: [analysis] prominence_primary_m = "
+                        "150（ファイル）、[merge] prominence_final_m = 150（デフォルト）（" +
+                            dir.config_path + "）",
+                        "[analysis] prominence_primary_m を [merge] prominence_final_m より小さくする"
+                        "（100 以上 150 未満の整数）"));
+    }
+}
+
+TEST(AnalyzeTerrainLaunch, Ut021) {  // trace: UT-analyze_terrain_launch-021
+    const LaunchDir dir;
+    dir.write_config();
+    const Launched got = launch({dir.default_args(), "exit1"});
+    ASSERT_TRUE(exited_with(got, 1));
+    std::vector<std::string> expected =
+        start_lines(dir, "--config " + dir.config_path + " --mode normal --japan-mesh-list /nonexistent/j.txt");
+    expected.push_back("stub: run_normal_mode japan=/nonexistent/j.txt has_mesh=0 meshes= threads=1 data_dir=" +
+                       dir.data_dir);
+    expected.push_back("stub: atexit");
+    expect_lines_then_l3(split_lines(got.out), expected, 1);
+    EXPECT_EQ(got.err, "ERROR: stub\n対処: stub\n");
+    const std::vector<std::string> log = log_lines(dir.log_dir, got.pid);
+    EXPECT_TRUE(ends_with_l3(log, 1));
+    EXPECT_EQ(std::count(log.begin(), log.end(), "stub: atexit"), 0);
+}
+
+TEST(AnalyzeTerrainLaunch, Ut022) {  // trace: UT-analyze_terrain_launch-022
+    const LaunchDir dir;
+    dir.write_config();
+    const Launched got = launch({dir.default_args(), "runtime"});
+    ASSERT_TRUE(exited_with(got, 1));
+    const std::vector<std::string> g7 = {
+        "ERROR: 予期しない例外で止まった: std::runtime_error: stub runtime",
+        "対処: このメッセージをログファイルから（ログに書けなかったときは画面から）写して開発者に知らせる"};
+    const std::vector<std::string> err = split_lines(got.err);
+    EXPECT_NE(std::search(err.begin(), err.end(), g7.begin(), g7.end()), err.end()) << got.err;
+    const std::vector<std::string> log = log_lines(dir.log_dir, got.pid);
+    EXPECT_NE(std::search(log.begin(), log.end(), g7.begin(), g7.end()), log.end());
+    EXPECT_TRUE(ends_with_l3(log, 1));
+}
+
+TEST(AnalyzeTerrainLaunch, Ut023) {  // trace: UT-analyze_terrain_launch-023
+    const LaunchDir dir;
+    dir.write_config();
+    const Launched got = launch({dir.default_args(), "sigterm"});
+    ASSERT_TRUE(exited_with(got, 143));  // 正常終了で 143（シグナルで死んでいない）
+    EXPECT_TRUE(ends_with_l3(log_lines(dir.log_dir, got.pid), 143, "SIGTERM"));
+}
+
+TEST(AnalyzeTerrainLaunch, Ut024) {  // trace: UT-analyze_terrain_launch-024
+    for (const char input : {'a', 'b', 'c'}) {
+        SCOPED_TRACE(std::string("(") + input + ")");
+        const LaunchDir dir;
+        if (input != 'b') {
+            dir.write_config(input == 'c' ? "[analysis]\nprominence_primary_m = 150\n" : "");
+        }
+        const Argv args = input == 'a'
+                              ? Argv{"--config", dir.config_path, "--japan-mesh-list", "/nonexistent/j.txt"}
+                              : dir.default_args();
+        const Launched got = launch({args, nullptr, true});
+        EXPECT_TRUE(exited_with(got, 2));
+        EXPECT_EQ(got.out, "");
+        EXPECT_FALSE(fs::exists(dir.log_dir));
     }
 }
