@@ -1,16 +1,25 @@
 #include "common.hpp"
 #include "csv.hpp"
 #include "record.hpp"
+#include "stage.hpp"
 #include "window.hpp"
 #include "zone.hpp"
 
 #include <gtest/gtest.h>
 
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <set>
 #include <stdexcept>
@@ -101,6 +110,145 @@ std::string json_lexeme(const std::string& line, const std::string& key) {
     }
     const std::size_t begin = at + head.size();
     return line.substr(begin, line.find_first_of(",}", begin) - begin);
+}
+
+// 記述子 1 か 2 を一時のファイルに付け替え、抜けるときに戻す
+class Redirect {
+public:
+    Redirect(int fd, const std::string& path) : fd_(fd), saved_(dup(fd)) {
+        const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (saved_ < 0 || file < 0 || dup2(file, fd_) < 0) {
+            throw std::runtime_error("Redirect");
+        }
+        close(file);
+    }
+    Redirect(const Redirect&) = delete;
+    Redirect& operator=(const Redirect&) = delete;
+    ~Redirect() {
+        dup2(saved_, fd_);
+        close(saved_);
+    }
+
+private:
+    int fd_;
+    int saved_;
+};
+
+struct Captured {
+    int exits = 0;  // ExitRequest を捕まえた回数
+    int code = -1;  // ExitRequest の code
+    std::string out;
+    std::string err;
+};
+
+Captured run_captured(const std::function<void()>& step) {
+    const TempDir capture;
+    Captured result;
+    std::fflush(nullptr);
+    {
+        const Redirect out(1, capture.sub("stdout"));
+        const Redirect err(2, capture.sub("stderr"));
+        try {
+            step();
+        } catch (const ExitRequest& e) {
+            ++result.exits;
+            result.code = e.code;
+        }
+        std::fflush(nullptr);
+    }
+    result.out = read_bytes(capture.sub("stdout"));
+    result.err = read_bytes(capture.sub("stderr"));
+    return result;
+}
+
+// ---- 本物のタイル（UT 6.4 の「タイルを置く」の書き方。tiles_dir は <tmp>/data/tiles） ----
+
+// UT は色を RGB で書く。OpenCV の並びは B・G・R
+cv::Vec3b rgb(int r, int g, int b) {
+    return {static_cast<unsigned char>(b), static_cast<unsigned char>(g), static_cast<unsigned char>(r)};
+}
+
+const cv::Vec3b color_100m = rgb(0, 39, 16);
+const cv::Vec3b color_130m = rgb(0, 50, 200);
+const cv::Vec3b color_129m99 = rgb(0, 50, 199);
+const cv::Vec3b color_nodata = rgb(128, 0, 0);
+
+// 256×256 の 1 色のタイル
+cv::Mat solid_tile(const cv::Vec3b& color) {
+    return cv::Mat(256, 256, CV_8UC3, cv::Scalar(color[0], color[1], color[2]));
+}
+
+void put_tile(const std::string& tiles_dir, const std::string& service, int z, int x, int y, const cv::Mat& image) {
+    const std::string dir = tiles_dir + "/" + service + "/" + std::to_string(z) + "/" + std::to_string(x);
+    fs::create_directories(dir);
+    const std::string path = dir + "/" + std::to_string(y) + ".png";
+    if (!cv::imwrite(path, image)) {
+        throw std::runtime_error("put_tile: " + path);
+    }
+}
+
+// UT 6.3 の 025 の (a)(b)(c) の位置に、全画素 100m のタイルを置く
+void put_window_025(const std::string& tiles_dir, char mark) {
+    const cv::Mat tile = solid_tile(color_100m);
+    if (mark == 'c') {
+        put_tile(tiles_dir, "dem_png", 14, 14290, 6581, tile);  // S1 だけ
+        return;
+    }
+    // DEM10b のタイル 53 枚（y・x の昇順）。先頭の 4 枚（S1〜S4）の DEM5a は子の 1 位置だけ
+    std::vector<std::pair<int, int>> parents;
+    for (int x = 14290; x <= 14335; ++x) {
+        parents.emplace_back(x, 6581);
+    }
+    for (int x = 14290; x <= 14296; ++x) {
+        parents.emplace_back(x, 6582);
+    }
+    for (std::size_t i = 0; i < parents.size(); ++i) {
+        const int x = 2 * parents[i].first;
+        const int y = 2 * parents[i].second;
+        put_tile(tiles_dir, "dem5a_png", 15, x, y, tile);
+        if (i >= 4) {
+            put_tile(tiles_dir, "dem5a_png", 15, x + 1, y, tile);
+            put_tile(tiles_dir, "dem5a_png", 15, x, y + 1, tile);
+            put_tile(tiles_dir, "dem5a_png", 15, x + 1, y + 1, tile);
+        }
+    }
+    const int excluded = mark == 'a' ? 2 : 3;  // DEM10b から除く先頭の枚数
+    for (int y = 6581; y <= 6617; ++y) {
+        for (int x = 14290; x <= 14335; ++x) {
+            if (y != 6581 || x >= 14290 + excluded) {
+                put_tile(tiles_dir, "dem_png", 14, x, y, tile);
+            }
+        }
+    }
+}
+
+bool is_non_empty_file(const std::string& path) {
+    return fs::is_regular_file(path) && fs::file_size(path) > 0;
+}
+
+// 024・025 の 4934 だけのリストと、通常解析の出力のパス
+struct Mesh4934 {
+    SameProcess same{};
+    std::string japan = same.tmp.sub("japan.txt");
+    std::string tiles = same.tmp.sub("data/tiles");
+    std::string csv = same.tmp.sub("data/results/csv");
+    std::string png = same.tmp.sub("data/images/3-4934_terrain.png");
+    std::string peak_csv = csv + "/3-4934.csv";
+    std::string geojson = csv + "/3-4934.geojson";
+    std::string meshset = csv + "/3-4934.meshset";
+    Mesh4934() {
+        write_file(japan, "4934\n");
+        write_file(same.tmp.sub("data/boundaries/nt_excluded_meshes.txt"), "");
+    }
+    Captured run() const {
+        return run_captured([&] { run_normal_mode(japan, true, {"4934"}, same.config); });
+    }
+};
+
+// 終えた通常解析の要約の行（SL4）
+std::string sl4_of_4934(int rows) {
+    return "結果の要約: 通常解析を終えた。対象メッシュ 1、per-mesh CSV を書いたメッシュ 1、ピークの行 " +
+           std::to_string(rows);
 }
 
 }  // namespace
@@ -201,5 +349,73 @@ TEST(AnalyzeTerrainStage, Ut018) {  // trace: UT-analyze_terrain_stage-018
         EXPECT_EQ(json_lexeme(feature, "feature_type"), types[i]);
         EXPECT_EQ(json_lexeme(feature, "peak_lat"), peak_lat);
         EXPECT_EQ(json_lexeme(feature, "peak_lon"), peak_lon);
+    }
+}
+
+TEST(AnalyzeTerrainStage, Ut024) {  // trace: UT-analyze_terrain_stage-024
+    for (const char mark : {'a', 'b', 'c'}) {
+        SCOPED_TRACE(std::string("(") + mark + ")");
+        const Mesh4934 mesh;
+        put_window_025(mesh.tiles, mark);
+        const Captured got = mesh.run();
+        const std::vector<std::string> out = lines_of(got.out);
+        ASSERT_FALSE(out.empty());
+        if (mark == 'b') {
+            EXPECT_EQ(got.exits, 1);
+            EXPECT_EQ(got.code, 1);
+            EXPECT_EQ(got.err,
+                      "ERROR: DEM10b のタイルの欠けが 1% を超える解析対象メッシュがある: "
+                      "4934（DEM5 のタイルがある位置 200、うち DEM10b のタイルが無い位置 3、1.500%、"
+                      "DEM10b のタイルが無い先頭のタイル: 14/14290/6581 14/14291/6581 14/14292/6581）\n"
+                      "対処: メッシュごとに venv/bin/python3 scripts/fetch_tiles.py --mesh <コード> "
+                      "を起動してタイルを取り直してから、解析を起動し直す"
+                      "（設定ファイルを指定して起動したときは、どちらにも同じ --config を付ける）\n");
+            for (const std::string& path : {mesh.png, mesh.peak_csv, mesh.geojson, mesh.meshset}) {
+                EXPECT_FALSE(fs::exists(path)) << path;
+            }
+            EXPECT_EQ(out.back(), "結果の要約: 途中で止まった（3-4934 の解析）。対象メッシュ 1、"
+                                  "per-mesh CSV を書いたメッシュ 0、ピークの行 0");
+        } else {
+            EXPECT_EQ(got.exits, 0);
+            EXPECT_EQ(got.err, "");
+            for (const std::string& path : {mesh.png, mesh.peak_csv, mesh.geojson, mesh.meshset}) {
+                EXPECT_TRUE(is_non_empty_file(path)) << path;
+            }
+            EXPECT_EQ(read_bytes(mesh.meshset), "4934\n");
+            EXPECT_EQ(out.back(), sl4_of_4934(0));
+        }
+    }
+}
+
+TEST(AnalyzeTerrainStage, Ut025) {  // trace: UT-analyze_terrain_stage-025
+    const std::string header =
+        "peak_lat,peak_lon,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,"
+        "analysis_id\n";
+    const std::string row = "32.98985760,134.20943499,130.00,0.00000000,0.00000000,0.00,130.00,true,-1,3-4934\n";
+    for (const char mark : {'a', 'b'}) {
+        SCOPED_TRACE(std::string("(") + mark + ")");
+        const Mesh4934 mesh;
+        cv::Mat dem5a = solid_tile(color_nodata);
+        if (mark == 'a') {
+            dem5a.at<cv::Vec3b>(10, 10) = color_130m;  // (行, 列)
+        }
+        dem5a.at<cv::Vec3b>(100, 100) = color_129m99;
+        put_tile(mesh.tiles, "dem5a_png", 15, 28600, 13200, dem5a);
+        put_tile(mesh.tiles, "dem_png", 14, 14300, 6600, solid_tile(color_nodata));
+        if (mark == 'b') {
+            fs::create_directories(mesh.csv);
+            write_file(mesh.peak_csv, header + row);
+        }
+        const Captured got = mesh.run();
+        EXPECT_EQ(got.exits, 0);
+        EXPECT_EQ(got.err, "");
+        EXPECT_EQ(read_bytes(mesh.peak_csv), mark == 'a' ? header + row : header);
+        for (const std::string& path : {mesh.geojson, mesh.meshset, mesh.png}) {
+            EXPECT_TRUE(is_non_empty_file(path)) << path;
+        }
+        EXPECT_EQ(read_bytes(mesh.meshset), "4934\n");
+        const std::vector<std::string> out = lines_of(got.out);
+        ASSERT_FALSE(out.empty());
+        EXPECT_EQ(out.back(), sl4_of_4934(mark == 'a' ? 1 : 0));
     }
 }
