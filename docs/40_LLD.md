@@ -2307,7 +2307,7 @@ void check_mesh_tiles(const std::set<std::string>& meshes, const std::string& ti
 
 - 公開の宣言は `src/grid.hpp`、定義と内部の関数は `src/grid.cpp` に置く。どちらも先頭のコメントに `// trace: LLD-analyze_terrain_grid` を書き、ヘッダーは次の行を `#pragma once` にする。
 - `src/grid.hpp` は `<opencv2/core.hpp>`（`cv::Mat`・`cv::Vec3b`）・`"convert.hpp"`（`MeshBounds`・`TileXY`・`Z15Pixel`）・`"target.hpp"`（`TargetPeak`）・`<compare>`・`<cstdint>`・`<map>`・`<set>`・`<string>`・`<vector>` を読む。`src/grid.cpp` は `"grid.hpp"`・`"common.hpp"`・`"convert.hpp"`・`<opencv2/imgcodecs.hpp>`・`<algorithm>`・`<cerrno>`・`<climits>`・`<cmath>`・`<cstring>`・`<fcntl.h>`・`<stdexcept>`・`<string>`・`<sys/stat.h>`・`<unistd.h>`・`<utility>`・`<vector>` を読む。OpenCV のヘッダーは core と imgcodecs のものだけを読む（[HLD 2.6.5](30_HLD.md#265-ビルド構成) のモジュールごとのヘッダー。imgproc は使わない）。
-- UT のコードは `tests/src/test_grid.cpp` に置き、`build/test_grid` にビルドする（[2.5](#25-ビルドとテストの名前)）。各テストに `// trace: UT-analyze_terrain_grid-NNN`（確かめる UT 候補の ID）のコメントを付ける。2.4 の表の行を写したテストには、写した表の名前（`2.4 の表 4`・`2.4 の表 7` など）もコメントに書く（[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠)）。テストの枠組みは GoogleTest（[テスト方針書 3.4](02_test_policy.md#34-テストを先に書く進め方)）。`UT-analyze_terrain_grid-021` の (b) のため、`tests/src/test_grid.cpp` は C の名前 `open` の関数を定義し直す（UT の前提条件。実行ファイルの定義が libc の `open` より先に結ばれ、`read_tile` の `open` もこれを通る）。テストは PNG のファイルを `cv::imwrite` で一時のディレクトリに作り、リポジトリに画像を置かない。
+- UT のコードは `tests/src/test_grid.cpp` に置き、`build/test_grid` にビルドする（[2.5](#25-ビルドとテストの名前)）。各テストに `// trace: UT-analyze_terrain_grid-NNN`（確かめる UT 候補の ID）のコメントを付ける。2.4 の表の行を写したテストには、写した表の名前（`2.4 の表 4`・`2.4 の表 7` など）もコメントに書く（[テスト方針書 3.3](02_test_policy.md#33-期待値の根拠)）。テストの枠組みは GoogleTest（[テスト方針書 3.4](02_test_policy.md#34-テストを先に書く進め方)）。`UT-analyze_terrain_grid-021` の (b) のため、`tests/src/test_grid.cpp` は C の名前 `open` の関数を定義し直す（UT の前提条件。`read_tile` の `open` がこの定義を通ることは、`UT-analyze_terrain_grid-021` の (b) が頼る前提で、通らないときは同じケースが落ちる）。テストは PNG のファイルを `cv::imwrite` で一時のディレクトリに作り、リポジトリに画像を置かない。
 
 #### 6.4.2 型とデータ
 
@@ -2433,9 +2433,9 @@ GridResult build_grid_z14(const std::set<std::string>& meshes,
 8. どれにも当たらなければ、読んだ画像、`unreadable` は偽、`reason` は空を返す。
 
 - 読めないタイルの `bgr` は、無いタイルと同じく全画素が `cv::Vec3b(0, 0, 128)`（[HLD 4.4.2](30_HLD.md#442-処理の流れ) の 3「タイルの位置ごとの処理」の「全画素が (128, 0, 0) のタイルとして続ける」）。
-- 署名を先に見るのは HLD 4.4.2 の 3 の「`cv::imdecode` は PNG でない画像の形式も読むため」。4 で署名を見てから 5 で残りを読むので、PNG でない大きなファイルは 8 バイトしか読まない。OpenCV や libpng が標準エラー出力に出す警告は止めない（UT は `read_tile` の標準エラー出力を比べない）。
+- 署名を先に見るのは HLD 4.4.2 の 3 の「`cv::imdecode` は PNG でない画像の形式も読むため」。4 で署名を見てから 5 で残りを読むので、PNG の署名と一致しない大きなファイルは 8 バイトしか読まない（署名が一致すれば、残りを終わりまで読む）。OpenCV や libpng が標準エラー出力に出す警告は止めない（UT は `read_tile` の標準エラー出力を比べない）。
 - パスから読む `cv::imread` を使わず、1 で開いた記述子から読んだ中身を `cv::imdecode` で読むのは、パスを開き直さないため。`cv::imread` はパスを開き直すので、書き手が開いたままの名前付きパイプでは戻らず、シグナルでも止められない（2026-12-08 に OpenCV 4.10.0 で確かめた）。2 で通常のファイルだけを読むので、名前付きパイプなどでは待たない。
-- ファイルを開けない・読めないとき（権限、ディレクトリ、通常のファイルでないもの）の理由を「PNG として読めない」に括弧で添えて入れるのは、6.3 の `check_mesh_tiles` が「ある」とした位置（ディレクトリと権限で読めないものを含む）を、利用者に見えない NODATA にせず、挙げて止めるため。
+- ファイルを開けない・読めないとき（権限、ディレクトリ、通常のファイルでないもの）の理由を「PNG として読めない」に括弧で添えて入れるのは、6.3 の `check_mesh_tiles` が「ある」とした位置（ディレクトリと権限で読めないものを含む）を、利用者に見えない NODATA にせず、挙げて止めるため。2・3・5 の `{reason}` は、失敗した呼び出しの `errno` を `close` の前に控えた値から作る（`close` の結果で上書きしない）。
 - 5 で長さが `INT_MAX` を超えるものを除くのは、`cv::Mat` の列の数が `int` のため（大きさの上限ではない。キャッシュのタイルは数十 KB で、届かない）。
 
 ##### select_dem_rgb
