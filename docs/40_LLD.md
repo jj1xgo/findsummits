@@ -4908,7 +4908,7 @@ dominant_peak = min(candidates, key=key)
 2. 続けて陸のコル。`key_col_resolved` が `'true'` で、`decimal.Decimal(col_lat)` と `decimal.Decimal(col_lon)` が**どちらも** 0 でないピークのコルだけ（ピークの順）。`LocatePoint('col', <親のピークの画素>, col_lat, col_lon)`。海面確定のコルは位置を持たず、緯度経度が 0 になる。片方だけ 0 のコルは入れない。値で比べるので、`'0'`・`'0.0'`・`'0.00000000'` は同じ 0 として扱う。
 3. 続けてすべてのサミット（サミットの順）。`LocatePoint('summit', s.code, s.lat, s.lon)`。
 
-陸のコルの条件は [7.3.3](#733-関数の細部)の `build_peak_features` と [6.8.3](#683-関数の細部)の `write_zone_geojson` の「`col_lat`・`col_lon` がどちらも 0 でない行だけ」と同じにする。HLD の同じ字句「`col_lat`・`col_lon` が 0.0 でない」を LLD がそう読んでいて、[build_summit_features](#build_summit_features)のコルの点の条件ともそろうので、照合したコルと出力するコルの点が食い違わない。並べ方（ピーク → コル → サミット）は HLD 4.9.2 の 7 の列挙の順で、警告 RG1 の順になる。
+陸のコルの条件は [7.3.3](#733-関数の細部)の `build_peak_features` と [6.8.3](#683-関数の細部)の `write_zone_geojson` の「`col_lat`・`col_lon` がどちらも 0 でない行だけ」と同じにする。HLD 4.9.2 の 7 の字句「`col_lat`・`col_lon` がどちらも 0.0 でない」と同じで、[build_summit_features](#build_summit_features)のコルの点の条件ともそろうので、照合したコルと出力するコルの点が食い違わない。並べ方（ピーク → コル → サミット）は HLD 4.9.2 の 7 の列挙の順で、警告 RG1 の順になる。
 
 `locate_regions` の手順:
 
@@ -5422,7 +5422,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 7.5.5 UT 候補
 
-ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-083`）にある。
+ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-084`）にある。
 
 ## 8. CMP6 可視化生成
 
