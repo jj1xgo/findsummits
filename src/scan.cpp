@@ -266,3 +266,65 @@ std::vector<Component> apply_sea_level_rule(std::vector<Component> components) {
     }
     return components;
 }
+
+std::vector<PeakColRow> build_col_list(const std::vector<Component>& components, int width, int height,
+                                       const GridRange& range) {
+    const AnalysisBox& box = range.box;
+    const std::int64_t tile = range.z14 ? 128 : 256;
+    if (width != tile * (static_cast<std::int64_t>(box.x_max) - box.x_min + 1) + 2 ||
+        height != tile * (static_cast<std::int64_t>(box.y_max) - box.y_min + 1) + 2) {
+        throw std::invalid_argument("build_col_list: 幅か高さが解析対象メッシュ範囲情報と合わない: " +
+                                    std::to_string(width) + "×" + std::to_string(height));
+    }
+    const std::int64_t w = width;
+    const std::int64_t pixels = w * height;
+    for (Index i = 0; i < components.size(); ++i) {
+        if (i % (1 << 20) == 0) {
+            check_signal();
+        }
+        const Component& c = components[i];
+        if (c.peak_pixel < 0 || c.peak_pixel >= pixels) {
+            throw std::invalid_argument("build_col_list: ピークの画素の番号が範囲の外: " + std::to_string(i));
+        }
+        if (c.key_col == KeyCol::Undecided && (c.key_col_resolved || !c.border)) {
+            throw std::invalid_argument("build_col_list: 海面確定規則を当てていない成分がある: " + std::to_string(i));
+        }
+        if (c.key_col_resolved && c.key_col == KeyCol::Pixel && (c.col_pixel < 0 || c.col_pixel >= pixels)) {
+            throw std::invalid_argument("build_col_list: Key コルの画素の番号が範囲の外: " + std::to_string(i));
+        }
+    }
+
+    std::vector<PeakColRow> rows;
+    rows.reserve(components.size());
+    for (Index i = 0; i < components.size(); ++i) {
+        if (i % (1 << 20) == 0) {
+            check_signal();
+        }
+        const Component& c = components[i];
+        PeakColRow row;
+        row.peak = {static_cast<int>(c.peak_pixel % w), static_cast<int>(c.peak_pixel / w)};
+        row.peak_elevation = c.peak_elevation;
+        row.key_col_resolved = c.key_col_resolved;
+        if (!c.key_col_resolved) {
+            row.col_margin_px = 1;
+        } else if (c.key_col == KeyCol::Sea) {
+            row.prominence = c.peak_elevation;
+            row.col_margin_px = -1;
+        } else {
+            const int px = static_cast<int>(c.col_pixel % w);
+            const int py = static_cast<int>(c.col_pixel / w);
+            row.col_elevation = c.col_elevation;
+            row.prominence = c.peak_elevation - c.col_elevation;
+            row.col_margin_px = std::min({px, py, width - 1 - px, height - 1 - py});
+            // コルの座標はグリッドの画素の中心（Z14 の 1 画素は z=22 の 1 タイル）
+            const LatLon col =
+                range.z14 ? tile_to_latlon(static_cast<double>(128 * box.x_min + px - 1) + 0.5,
+                                           static_cast<double>(128 * box.y_min + py - 1) + 0.5, 22)
+                          : z15_pixel_center_latlon({256 * box.x_min + px - 1, 256 * box.y_min + py - 1});
+            row.col_lat = col.lat;
+            row.col_lon = col.lon;
+        }
+        rows.push_back(row);
+    }
+    return rows;
+}
