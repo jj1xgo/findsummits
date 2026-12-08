@@ -940,6 +940,8 @@ TEST(AnalyzeTerrainGrid, Ut016) {  // trace: UT-analyze_terrain_grid-016
     const TempDir tmp;
     const std::string tiles = make_tiles_dir(tmp);
     const TileXY tile{28700, 12980};
+    // 前提条件のタイルを置く（呼ぶ側の誤りの検査が先なので読まれない）
+    put_tile(tiles, "dem5a_png", 15, tile.x, tile.y, solid_tile(color_100m));
     const Meshes meshes{"5235"};
     const MeshBounds bbox = tile_range(meshes).bbox;
     {
