@@ -57,15 +57,20 @@ bool _satisfies(std::int64_t key, const ZoneThreshold& threshold) {
     return threshold.exclusive ? key > threshold.key : key >= threshold.key;
 }
 
+// z14 を確かめて、range.box から W・H を求める
+GridSize _grid_size(const char* function, const GridRange& range) {
+    if (range.z14) {
+        throw std::invalid_argument(std::string(function) + ": z14 が真");
+    }
+    const AnalysisBox& box = range.box;
+    return {256 * (static_cast<std::int64_t>(box.x_max) - box.x_min + 1) + 2,
+            256 * (static_cast<std::int64_t>(box.y_max) - box.y_min + 1) + 2};
+}
+
 // z14・グリッドの大きさ・値の数を確かめて、range.box から求めた W・H を返す
 GridSize _check_grid(const char* function, const ElevationGrid& grid, const GridRange& range) {
     const std::string name(function);
-    if (range.z14) {
-        throw std::invalid_argument(name + ": z14 が真");
-    }
-    const AnalysisBox& box = range.box;
-    const GridSize size{256 * (static_cast<std::int64_t>(box.x_max) - box.x_min + 1) + 2,
-                        256 * (static_cast<std::int64_t>(box.y_max) - box.y_min + 1) + 2};
+    const GridSize size = _grid_size(function, range);
     if (grid.width != size.width || grid.height != size.height) {
         throw std::invalid_argument(name + ": グリッドの大きさがタイルの範囲と合わない");
     }
@@ -138,6 +143,31 @@ ZoneThreshold _zone_threshold(const PeakColRow& row, ZoneKind kind, long long ac
     }
     return {limit, false};
 }
+
+// グリッドの角 (cx, cy)。cy は南へ増える
+struct Corner {
+    int cx = 0;
+    int cy = 0;
+};
+
+// 単位の辺の向き。並べ替えの順で、次の値が左に 90 度回した向き
+enum class Heading : std::uint8_t { East, North, West, South };
+
+struct Edge {
+    Corner from;
+    Heading heading = Heading::East;
+    std::uint32_t component = 0;
+};
+
+struct CornerRing {
+    std::vector<Corner> corners;  // 閉じる前
+    std::uint32_t component = 0;
+};
+
+struct CornerPolygon {
+    std::vector<Corner> outer;
+    std::vector<std::vector<Corner>> holes;
+};
 
 }  // namespace
 
@@ -260,4 +290,232 @@ bool judge_area_complete(const std::vector<std::int64_t>& pixels, const ZoneThre
         }
     }
     return true;
+}
+
+std::vector<ZonePolygon> trace_outline(const std::vector<std::int64_t>& pixels,
+                                       const GridRange& range) {
+    // 1. 呼ぶ側の誤り
+    const GridSize size = _grid_size("trace_outline", range);
+    const std::int64_t width = size.width;
+    if (pixels.empty()) {
+        throw std::invalid_argument("trace_outline: pixels が空");
+    }
+    SignalCounter counter;
+    std::vector<std::int64_t> painted(pixels);  // S
+    std::sort(painted.begin(), painted.end());
+    for (Index i = 0; i < painted.size(); ++i) {
+        counter.step();
+        if (painted[i] < 0 || painted[i] >= width * size.height || (i > 0 && painted[i] == painted[i - 1])) {
+            throw std::invalid_argument("trace_outline: 画素の番号がグリッドの外か重なる");
+        }
+    }
+    const auto in_grid = [&size](std::int64_t px, std::int64_t py) {
+        return px >= 0 && px < size.width && py >= 0 && py < size.height;
+    };
+
+    // 2. 4 連結の成分の番号。近傍は北・西・南・東の順の (dx, dy)
+    constexpr int sides[4][2] = {{0, -1}, {-1, 0}, {0, 1}, {1, 0}};
+    constexpr std::uint32_t unnumbered = UINT32_MAX;
+    std::vector<std::uint32_t> component(painted.size(), unnumbered);
+    std::uint32_t components = 0;
+    std::vector<Index> todo;  // S の位置の明示のスタック
+    for (Index i = 0; i < painted.size(); ++i) {
+        counter.step();
+        if (component[i] != unnumbered) {
+            continue;
+        }
+        component[i] = components;
+        todo.push_back(i);
+        while (!todo.empty()) {
+            counter.step();
+            const std::int64_t p = painted[todo.back()];
+            todo.pop_back();
+            for (const auto& [dx, dy] : sides) {
+                const std::int64_t qx = p % width + dx;
+                const std::int64_t qy = p / width + dy;
+                if (!in_grid(qx, qy)) {
+                    continue;
+                }
+                const std::int64_t q = qy * width + qx;
+                const auto it = std::lower_bound(painted.begin(), painted.end(), q);
+                if (it == painted.end() || *it != q) {
+                    continue;
+                }
+                const Index at = static_cast<Index>(it - painted.begin());
+                if (component[at] == unnumbered) {
+                    component[at] = components;
+                    todo.push_back(at);
+                }
+            }
+        }
+        ++components;
+    }
+
+    // 3. 塗った画素を左に見る向きの辺。sides の順の、辺の始まりの角（画素の北西の角から）と向き
+    constexpr int starts[4][2] = {{1, 0}, {0, 0}, {0, 1}, {1, 1}};
+    constexpr Heading headings[4] = {Heading::West, Heading::South, Heading::East, Heading::North};
+    std::vector<Edge> edges;
+    for (Index i = 0; i < painted.size(); ++i) {
+        counter.step();
+        const std::int64_t px = painted[i] % width;
+        const std::int64_t py = painted[i] / width;
+        for (int side = 0; side < 4; ++side) {
+            const std::int64_t qx = px + sides[side][0];
+            const std::int64_t qy = py + sides[side][1];
+            if (in_grid(qx, qy) && std::binary_search(painted.begin(), painted.end(), qy * width + qx)) {
+                continue;
+            }
+            const Corner from{static_cast<int>(px) + starts[side][0], static_cast<int>(py) + starts[side][1]};
+            edges.push_back({from, headings[side], component[i]});
+        }
+    }
+    const auto corner_before = [](const Corner& a, const Corner& b) {
+        return a.cy != b.cy ? a.cy < b.cy : a.cx < b.cx;
+    };
+    std::sort(edges.begin(), edges.end(), [&corner_before](const Edge& a, const Edge& b) {
+        if (corner_before(a.from, b.from)) {
+            return true;
+        }
+        return !corner_before(b.from, a.from) && a.heading < b.heading;
+    });
+
+    // 4. たどって閉じた歩みを作り、5. 同じ角を 2 度通らない環に分ける
+    std::vector<bool> used(edges.size(), false);
+    std::map<std::pair<int, int>, Index> positions;  // 角 (cy, cx) からスタックの位置。古い項目は消さない
+    std::vector<CornerRing> rings;
+    for (Index first = 0; first < edges.size(); ++first) {
+        counter.step();
+        if (used[first]) {
+            continue;
+        }
+        std::vector<Corner> walk{edges[first].from};
+        Index cur = first;
+        while (true) {
+            counter.step();
+            used[cur] = true;
+            const Edge& edge = edges[cur];
+            Corner v = edge.from;  // cur の終わりの角
+            switch (edge.heading) {
+                case Heading::East: ++v.cx; break;
+                case Heading::North: --v.cy; break;
+                case Heading::West: --v.cx; break;
+                case Heading::South: ++v.cy; break;
+            }
+            auto next = std::lower_bound(
+                edges.begin(), edges.end(), v,
+                [&corner_before](const Edge& e, const Corner& c) { return corner_before(e.from, c); });
+            // v から出る辺が 2 本なら、左に 90 度回した向きの辺
+            const auto second = next + 1;
+            if (second != edges.end() && !corner_before(v, second->from)) {
+                const Heading left = static_cast<Heading>((static_cast<int>(edge.heading) + 1) % 4);
+                if (next->heading != left) {
+                    next = second;
+                }
+            }
+            const Index following = static_cast<Index>(next - edges.begin());
+            if (following == first) {
+                break;
+            }
+            walk.push_back(v);
+            cur = following;
+        }
+
+        std::vector<Corner> stack;
+        for (const Corner& c : walk) {
+            counter.step();
+            const std::pair<int, int> key(c.cy, c.cx);
+            const auto found = positions.find(key);
+            if (found != positions.end() && found->second < stack.size() && stack[found->second].cx == c.cx &&
+                stack[found->second].cy == c.cy) {
+                const auto from = stack.begin() + static_cast<std::vector<Corner>::difference_type>(found->second);
+                rings.push_back({{from, stack.end()}, edges[first].component});
+                stack.resize(found->second + 1);
+            } else {
+                positions.insert_or_assign(key, stack.size());
+                stack.push_back(c);
+            }
+        }
+        rings.push_back({std::move(stack), edges[first].component});
+    }
+
+    // 6. 一直線の角を除き、cy が最小で cx が最小の角から始まるように回す
+    for (CornerRing& ring : rings) {
+        const std::vector<Corner>& all = ring.corners;
+        const Index n = all.size();
+        std::vector<Corner> kept;
+        for (Index i = 0; i < n; ++i) {
+            counter.step();
+            const Corner& before = all[(i + n - 1) % n];
+            const Corner& here = all[i];
+            const Corner& after = all[(i + 1) % n];
+            if (here.cx - before.cx != after.cx - here.cx || here.cy - before.cy != after.cy - here.cy) {
+                kept.push_back(here);
+            }
+        }
+        auto start = kept.begin();
+        for (auto it = kept.begin(); it != kept.end(); ++it) {
+            counter.step();
+            if (corner_before(*it, *start)) {
+                start = it;
+            }
+        }
+        std::rotate(kept.begin(), start, kept.end());
+        ring.corners = std::move(kept);
+    }
+
+    // 7. A が正なら外周、負なら穴。成分ごとに 1 つの Polygon
+    std::vector<CornerPolygon> polygons(components);
+    for (CornerRing& ring : rings) {
+        const Index n = ring.corners.size();
+        std::int64_t a = 0;
+        for (Index i = 0; i < n; ++i) {
+            counter.step();
+            const Corner& here = ring.corners[i];
+            const Corner& after = ring.corners[(i + 1) % n];
+            a += static_cast<std::int64_t>(after.cx) * static_cast<std::int64_t>(here.cy) -
+                 static_cast<std::int64_t>(here.cx) * static_cast<std::int64_t>(after.cy);
+        }
+        counter.step();
+        CornerPolygon& polygon = polygons[ring.component];
+        if (a > 0) {
+            polygon.outer = std::move(ring.corners);
+        } else {
+            polygon.holes.push_back(std::move(ring.corners));
+        }
+    }
+    std::stable_sort(polygons.begin(), polygons.end(),
+                     [&corner_before](const CornerPolygon& a, const CornerPolygon& b) {
+                         return corner_before(a.outer.front(), b.outer.front());
+                     });
+    for (CornerPolygon& polygon : polygons) {
+        std::stable_sort(polygon.holes.begin(), polygon.holes.end(),
+                         [&corner_before](const std::vector<Corner>& a, const std::vector<Corner>& b) {
+                             return corner_before(a.front(), b.front());
+                         });
+    }
+
+    // 8. 角を Z15 の画素の角の緯度経度の文字列にし、始まりの角で閉じる
+    const std::int64_t origin_gx = 256 * static_cast<std::int64_t>(range.box.x_min) - 1;
+    const std::int64_t origin_gy = 256 * static_cast<std::int64_t>(range.box.y_min) - 1;
+    const auto vertices = [&](const std::vector<Corner>& corners) {
+        std::vector<ZoneVertex> out;
+        for (const Corner& corner : corners) {
+            counter.step();
+            const LatLon c = tile_to_latlon(static_cast<double>(origin_gx + corner.cx),
+                                            static_cast<double>(origin_gy + corner.cy), 23);
+            out.push_back({format_coord(c.lat), format_coord(c.lon)});
+        }
+        out.push_back(ZoneVertex(out.front()));
+        return out;
+    };
+    std::vector<ZonePolygon> result;
+    for (const CornerPolygon& polygon : polygons) {
+        ZonePolygon zone;
+        zone.outer = vertices(polygon.outer);
+        for (const std::vector<Corner>& hole : polygon.holes) {
+            zone.holes.push_back(vertices(hole));
+        }
+        result.push_back(std::move(zone));
+    }
+    return result;
 }
