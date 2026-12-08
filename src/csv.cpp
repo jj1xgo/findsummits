@@ -19,6 +19,10 @@
 
 namespace {
 
+// 見出しの行（FR-007 の出力カラムの順）
+const char* const _header =
+    "peak_lat,peak_lon,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,analysis_id";
+
 // 数の書き方（LLD 6.7.3）。呼ぶ値は有限で 64 バイトに収まる
 std::string _format_fixed(double value, int digits) {
     char buf[64];
@@ -78,6 +82,87 @@ void _check_analysis_id(const char* function, const std::string& analysis_id) {
     if (!normal && !wide) {
         throw std::invalid_argument(std::string(function) + ": analysis_id が解析識別子の形でない: " + analysis_id);
     }
+}
+
+// 全部書くか、EINTR のほかの失敗まで繰り返す。失敗したら false を返し、errno を残す（LLD 6.9.2 と同じ形）
+bool _write_all(int fd, const std::string& s) {
+    std::string::size_type done = 0;
+    while (done < s.size()) {
+        const ssize_t n = write(fd, s.data() + done, s.size() - done);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<std::string::size_type>(n);
+    }
+    return true;
+}
+
+// 6.2.3 の同じ名前の内部の関数と同じ形（LLD 2.3 の「入力ファイルの開き方」の 3・5）
+bool _read_file(const std::string& path, std::string& data, std::string& reason, bool& missing) {
+    missing = false;
+    reason.clear();
+    data.clear();
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) {
+        const int err = errno;
+        missing = err == ENOENT || err == ENOTDIR;
+        reason = std::strerror(err);
+        return false;
+    }
+    struct stat st{};
+    if (fstat(fd, &st) != 0) {
+        const int err = errno;
+        close(fd);
+        reason = std::strerror(err);
+        return false;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        close(fd);
+        reason = std::strerror(EISDIR);
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        reason = "通常のファイルでない";
+        return false;
+    }
+    std::string buffer(65536, '\0');
+    while (true) {
+        const ssize_t n = read(fd, buffer.data(), buffer.size());
+        if (n > 0) {
+            data.append(buffer, 0, static_cast<std::string::size_type>(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno != EINTR) {
+            const int err = errno;
+            close(fd);
+            reason = std::strerror(err);
+            return false;
+        }
+    }
+    close(fd);
+    return true;
+}
+
+// sep のバイトで分ける（末尾の空の要素も残す）
+std::vector<std::string> _split(const std::string& text, char sep) {
+    std::vector<std::string> parts;
+    std::string::size_type start = 0;
+    for (std::string::size_type end = text.find(sep); end != std::string::npos; end = text.find(sep, start)) {
+        parts.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    parts.push_back(text.substr(start));
+    return parts;
+}
+
+// RB2 を出して止まる（LLD 6.7.4）
+[[noreturn]] void _fail_format(const std::string& path, const std::string& detail, const std::string& redo) {
+    log_error("早期終了の判定に読み戻した per-mesh CSV の書式が違う: " + path + ": " + detail, redo);
+    throw ExitRequest(EXIT_ERROR);
 }
 
 }  // namespace
@@ -151,4 +236,142 @@ std::string format_coord(double value) {
         throw std::invalid_argument("format_coord: 値が有限でないか ±180 の外");
     }
     return _format_fixed(value, 8);
+}
+
+void write_peak_csv(const std::vector<PeakCsvRow>& rows, const std::string& analysis_id,
+                    const std::string& csv_dir) {
+    if (csv_dir.empty() || csv_dir.back() == '/') {
+        throw std::invalid_argument("write_peak_csv: csv_dir が空か / で終わる: " + csv_dir);
+    }
+    _check_analysis_id("write_peak_csv", analysis_id);
+    for (const PeakCsvRow& item : rows) {
+        double value = 0.0;
+        if (!_parse_decimal(item.lat_text, value) || !_parse_decimal(item.lon_text, value)) {
+            throw std::invalid_argument("write_peak_csv: 緯度経度が数として読めない: " + item.lat_text + ", " +
+                                        item.lon_text);
+        }
+        const PeakColRow& row = item.row;
+        // 偽の行の col_elevation・prominence は読まない
+        if (!std::isfinite(row.peak_elevation) || !std::isfinite(row.col_lat) || !std::isfinite(row.col_lon) ||
+            (row.key_col_resolved && (!std::isfinite(row.col_elevation) || !std::isfinite(row.prominence)))) {
+            throw std::invalid_argument("write_peak_csv: 行の値が有限でない");
+        }
+    }
+
+    // ファイルに触れる前に全部を組み立てる（col_lat・col_lon の ±180 の外は format_coord が投げる）
+    std::string body = std::string(_header) + "\n";
+    for (const PeakCsvRow& item : rows) {
+        const PeakColRow& row = item.row;
+        const bool resolved = row.key_col_resolved;
+        body += item.lat_text + "," + item.lon_text + ",";
+        body += _format_fixed(static_cast<double>(row.peak_elevation), 2) + ",";
+        body += format_coord(row.col_lat) + "," + format_coord(row.col_lon) + ",";
+        body += (resolved ? _format_fixed(static_cast<double>(row.col_elevation), 2) : std::string()) + ",";
+        body += (resolved ? _format_fixed(static_cast<double>(row.prominence), 2) : std::string()) + ",";
+        body += std::string(resolved ? "true" : "false") + ",";
+        body += std::to_string(row.col_margin_px) + "," + analysis_id + "\n";
+    }
+
+    const std::string path = csv_dir + "/" + analysis_id + ".csv";
+    const std::string tmp = path + ".tmp";
+    // 一時ファイルを消してから CW1 を出して止まる。err は失敗した呼び出しの errno
+    const auto stop = [&](int err) {
+        unlink(tmp.c_str());
+        const std::string rerun =
+            analysis_id.front() == '3'
+                ? std::string("止まったコマンドを同じ引数で起動し直す（それより前のメッシュの出力は残っていて、"
+                              "起動し直すと書き直す）")
+                : "scripts/run_pipeline.sh --phase 3 --n " + analysis_id.substr(0, 1) +
+                      " を起動し直す（設定ファイルを指定して起動したときは、同じ --config を付ける）";
+        log_error("per-mesh CSV を書けない: " + path + ": " + std::strerror(err),
+                  csv_dir + " の空きと権限を確かめてから、" + rerun);
+        throw ExitRequest(EXIT_ERROR);
+    };
+
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        stop(errno);
+    }
+    if (!_write_all(fd, body) || fsync(fd) != 0) {
+        const int err = errno;
+        close(fd);
+        stop(err);
+    }
+    if (close(fd) != 0) {
+        stop(errno);
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        stop(errno);
+    }
+}
+
+std::set<Z15Pixel> read_back_peak_csv(const std::string& path,
+                                      const std::vector<TargetPeak>& peaks, int n) {
+    if (n != 4 && n != 5 && n != 6) {
+        throw std::invalid_argument("read_back_peak_csv: n が 4・5・6 でない: " + std::to_string(n));
+    }
+    if (peaks.empty()) {
+        throw std::invalid_argument("read_back_peak_csv: peaks が空");
+    }
+    const std::string redo = "ディスクの状態を確かめてから、scripts/run_pipeline.sh --phase 3 --n " +
+                             std::to_string(n) +
+                             " を起動し直して、その段をやり直す（設定ファイルを指定して起動したときは、"
+                             "同じ --config を付ける）";
+    std::string data;
+    std::string reason;
+    bool missing = false;
+    if (!_read_file(path, data, reason, missing)) {
+        log_error("早期終了の判定に読み戻す per-mesh CSV を読めない: " + path + ": " + reason, redo);
+        throw ExitRequest(EXIT_ERROR);
+    }
+    if (data.empty()) {
+        _fail_format(path, "見出しの行が無い", redo);
+    }
+    // BOM と \r は除かない
+    if (data.back() == '\n') {
+        data.pop_back();
+    }
+    const std::vector<std::string> lines = _split(data, '\n');
+    if (lines.front() != _header) {
+        _fail_format(path, "見出しの行が per-mesh CSV の列の並びでない: " + lines.front(), redo);
+    }
+
+    // 全行を確かめてから照合する。確定の行の座標だけを控える
+    std::vector<LatLon> resolved;
+    for (std::vector<std::string>::size_type i = 1; i < lines.size(); ++i) {
+        std::vector<std::string> columns = _split(lines[i], ',');
+        if (columns.size() < 8) {
+            columns.resize(8);  // 無い列は空の文字列とみなす
+        }
+        LatLon at;
+        if (!_parse_decimal(columns[0], at.lat) || !_parse_decimal(columns[1], at.lon)) {
+            _fail_format(path, std::to_string(i + 1) + " 行目の peak_lat か peak_lon が数として読めない: " + lines[i],
+                         redo);
+        }
+        if (columns[7] != "true" && columns[7] != "false") {
+            _fail_format(path,
+                         std::to_string(i + 1) + " 行目の key_col_resolved が true でも false でもない: " + lines[i],
+                         redo);
+        }
+        if (columns[7] == "true") {
+            resolved.push_back(at);
+        }
+    }
+
+    std::set<Z15Pixel> targets;
+    for (const TargetPeak& peak : peaks) {
+        targets.insert(peak.pixel);
+    }
+    std::set<Z15Pixel> confirmed;
+    for (const LatLon& at : resolved) {
+        // 範囲の外は latlon_to_z15_pixel を呼ばない（6.10.3 の latlon_to_tile の渡せる範囲）
+        if (at.lat < -85.0511287798066 || at.lat > 85.0511287798066 || at.lon < -180.0 || at.lon >= 180.0) {
+            continue;
+        }
+        const Z15Pixel pixel = latlon_to_z15_pixel(at.lat, at.lon);
+        if (targets.contains(pixel)) {
+            confirmed.insert(pixel);
+        }
+    }
+    return confirmed;
 }
