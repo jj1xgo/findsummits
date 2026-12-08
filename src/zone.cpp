@@ -169,6 +169,107 @@ struct CornerPolygon {
     std::vector<std::vector<Corner>> holes;
 };
 
+// 通常の解析識別子の形（3-<4 桁>）
+void _check_analysis_id_normal(const char* function, const std::string& analysis_id) {
+    if (analysis_id.size() != 6 || analysis_id.compare(0, 2, "3-") != 0 ||
+        analysis_id.find_first_not_of("0123456789", 2) != std::string::npos) {
+        throw std::invalid_argument(std::string(function) + ": analysis_id が通常の解析識別子の形でない: " +
+                                    analysis_id);
+    }
+}
+
+// 6.7.2 の同じ名前の内部の関数と同じ形（[+-]?数字(.数字)? だけを読む）
+bool _parse_decimal(const std::string& s, double& out) {
+    std::string::size_type pos = 0;
+    const auto skip_digits = [&] {
+        const std::string::size_type before = pos;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+            ++pos;
+        }
+        return pos > before;
+    };
+    if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) {
+        ++pos;
+    }
+    if (!skip_digits()) {
+        return false;
+    }
+    if (pos < s.size() && s[pos] == '.') {
+        ++pos;
+        if (!skip_digits()) {
+            return false;
+        }
+    }
+    if (pos != s.size()) {
+        return false;
+    }
+    const char* const first = s.data() + (s.front() == '+' ? 1 : 0);
+    const char* const last = s.data() + s.size();
+    const std::from_chars_result got = std::from_chars(first, last, out, std::chars_format::fixed);
+    return got.ec == std::errc{} && got.ptr == last;
+}
+
+// 全部書くか、EINTR のほかの失敗まで繰り返す。失敗したら false を返し、errno を残す（LLD 6.9.2 と同じ形）
+bool _write_all(int fd, const std::string& s) {
+    std::string::size_type done = 0;
+    while (done < s.size()) {
+        const ssize_t n = write(fd, s.data() + done, s.size() - done);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<std::string::size_type>(n);
+    }
+    return true;
+}
+
+// 環を 1 つ確かめる（頂点が 4 つ以上で、閉じている）
+void _check_ring(const std::vector<ZoneVertex>& ring, SignalCounter& counter) {
+    counter.step();
+    if (ring.size() < 4 || ring.front().lat_text != ring.back().lat_text ||
+        ring.front().lon_text != ring.back().lon_text) {
+        throw std::invalid_argument("write_zone_geojson: 環の頂点が 4 つ未満か閉じていない");
+    }
+}
+
+// 座標の組 [経度, 緯度] を 1 つ書く
+void _append_point(std::string& body, const std::string& lon_text, const std::string& lat_text,
+                   SignalCounter& counter) {
+    counter.step();
+    body += "[" + lon_text + "," + lat_text + "]";
+}
+
+void _append_ring(std::string& body, const std::vector<ZoneVertex>& ring, SignalCounter& counter) {
+    body += "[";
+    const char* separator = "";
+    for (const ZoneVertex& vertex : ring) {
+        body += separator;
+        _append_point(body, vertex.lon_text, vertex.lat_text, counter);
+        separator = ",";
+    }
+    body += "]";
+}
+
+// 外周の環、穴の環の順
+void _append_rings(std::string& body, const ZonePolygon& polygon, SignalCounter& counter) {
+    _append_ring(body, polygon.outer, counter);
+    for (const std::vector<ZoneVertex>& hole : polygon.holes) {
+        body += ",";
+        _append_ring(body, hole, counter);
+    }
+}
+
+// Feature の頭（geometry の前まで）。前の Feature があれば行末に , を置く
+void _open_feature(std::string& body, bool& first, const PeakCsvRow& row, const char* type,
+                   const std::string& rest) {
+    body += first ? "\n" : ",\n";
+    first = false;
+    body += "{\"type\":\"Feature\",\"properties\":{\"peak_lat\":" + row.lat_text + ",\"peak_lon\":" +
+            row.lon_text + ",\"feature_type\":\"" + type + "\"," + rest + "},\"geometry\":";
+}
+
 }  // namespace
 
 ZoneFill fill_zone(const PeakCsvRow& row, ZoneKind kind, const ElevationGrid& grid,
@@ -518,4 +619,141 @@ std::vector<ZonePolygon> trace_outline(const std::vector<std::int64_t>& pixels,
         result.push_back(std::move(zone));
     }
     return result;
+}
+
+void write_zone_geojson(const std::vector<PeakCsvRow>& rows, const std::vector<RowZones>& zones,
+                        const std::string& analysis_id, const std::string& csv_dir) {
+    // 1. 呼ぶ側の誤り（ファイルに触れる前に確かめる）
+    if (csv_dir.empty() || csv_dir.back() == '/') {
+        throw std::invalid_argument("write_zone_geojson: csv_dir が空か / で終わる: " + csv_dir);
+    }
+    _check_analysis_id_normal("write_zone_geojson", analysis_id);
+    if (zones.size() != rows.size()) {
+        throw std::invalid_argument("write_zone_geojson: ゾーンの数が行の数と合わない");
+    }
+    SignalCounter counter;
+    for (Index i = 0; i < rows.size(); ++i) {
+        counter.step();
+        const PeakCsvRow& item = rows[i];
+        double value = 0.0;
+        if (!_parse_decimal(item.lat_text, value) || !_parse_decimal(item.lon_text, value)) {
+            throw std::invalid_argument("write_zone_geojson: 緯度経度が数として読めない: " + item.lat_text + ", " +
+                                        item.lon_text);
+        }
+        if (item.row.key_col_resolved) {
+            // 有限でないか ±180 の外なら format_coord が投げる
+            format_coord(item.row.col_lat);
+            format_coord(item.row.col_lon);
+        }
+        if (zones[i].delete_zone.empty() || zones[i].activation_zone.empty()) {
+            throw std::invalid_argument("write_zone_geojson: ゾーンが空");
+        }
+        for (const auto* zone : {&zones[i].delete_zone, &zones[i].activation_zone}) {
+            for (const ZonePolygon& polygon : *zone) {
+                _check_ring(polygon.outer, counter);
+                for (const std::vector<ZoneVertex>& hole : polygon.holes) {
+                    _check_ring(hole, counter);
+                }
+            }
+        }
+    }
+
+    // 2. 中身を組み立てる。Feature の順は delete判定ゾーン、アクティベーションゾーン、接続線、コル、ピーク
+    std::string body = "{\"type\":\"FeatureCollection\",\"features\":[";
+    bool first = true;
+    const auto append_zone = [&](const PeakCsvRow& row, const char* type, const std::vector<ZonePolygon>& zone,
+                                 bool complete, const char* style) {
+        _open_feature(body, first, row, type,
+                      std::string("\"area_complete\":") + (complete ? "true," : "false,") + style);
+        if (zone.size() == 1) {
+            body += "{\"type\":\"Polygon\",\"coordinates\":[";
+            _append_rings(body, zone.front(), counter);
+        } else {
+            body += "{\"type\":\"MultiPolygon\",\"coordinates\":[";
+            const char* separator = "[";
+            for (const ZonePolygon& polygon : zone) {
+                body += separator;
+                _append_rings(body, polygon, counter);
+                body += "]";
+                separator = ",[";
+            }
+        }
+        body += "]}}";
+    };
+    for (Index i = 0; i < rows.size(); ++i) {
+        append_zone(rows[i], "delete_zone", zones[i].delete_zone, zones[i].delete_complete,
+                    "\"_color\":\"#ef6c00\",\"_weight\":2,\"_opacity\":1,\"_fill\":false");
+    }
+    for (Index i = 0; i < rows.size(); ++i) {
+        append_zone(rows[i], "activation_zone", zones[i].activation_zone, zones[i].activation_complete,
+                    "\"_color\":\"#2e7d32\",\"_weight\":1,\"_opacity\":1,\"_fillColor\":\"#2e7d32\","
+                    "\"_fillOpacity\":0.3");
+    }
+
+    // 接続線とコルは、Key コルが画素で決まった行だけ
+    const auto has_col = [&counter](const PeakCsvRow& item) {
+        counter.step();
+        return item.row.key_col_resolved && item.row.col_lat != 0.0 && item.row.col_lon != 0.0;
+    };
+    for (const PeakCsvRow& item : rows) {
+        if (!has_col(item)) {
+            continue;
+        }
+        _open_feature(body, first, item, "peak_col_link",
+                      "\"_color\":\"#616161\",\"_weight\":2,\"_opacity\":1");
+        body += "{\"type\":\"LineString\",\"coordinates\":[";
+        _append_point(body, item.lon_text, item.lat_text, counter);
+        body += ",";
+        _append_point(body, format_coord(item.row.col_lon), format_coord(item.row.col_lat), counter);
+        body += "]}}";
+    }
+    for (const PeakCsvRow& item : rows) {
+        if (!has_col(item)) {
+            continue;
+        }
+        _open_feature(body, first, item, "key_col",
+                      "\"_markerType\":\"CircleMarker\",\"_radius\":5,\"_color\":\"#ffffff\",\"_weight\":1,"
+                      "\"_opacity\":1,\"_fillColor\":\"#1565c0\",\"_fillOpacity\":1");
+        body += "{\"type\":\"Point\",\"coordinates\":";
+        _append_point(body, format_coord(item.row.col_lon), format_coord(item.row.col_lat), counter);
+        body += "}}";
+    }
+    for (const PeakCsvRow& item : rows) {
+        _open_feature(body, first, item, "peak",
+                      "\"_markerType\":\"CircleMarker\",\"_radius\":6,\"_color\":\"#ffffff\",\"_weight\":1,"
+                      "\"_opacity\":1,\"_fillColor\":\"#d32f2f\",\"_fillOpacity\":1");
+        body += "{\"type\":\"Point\",\"coordinates\":";
+        _append_point(body, item.lon_text, item.lat_text, counter);
+        body += "}}";
+    }
+    body += "\n]}\n";
+
+    // 3. 一時ファイルに書いて置き換える
+    const std::string path = csv_dir + "/" + analysis_id + ".geojson";
+    const std::string tmp = path + ".tmp";
+    // 一時ファイルを消してから ZW1 を出して止まる。err は失敗した呼び出しの errno
+    const auto stop = [&](int err) {
+        unlink(tmp.c_str());
+        log_error("per-mesh ピーク候補 GeoJSON を書けない: " + path + ": " + std::strerror(err),
+                  csv_dir +
+                      " の空きと権限を確かめてから、止まったコマンドを同じ引数で起動し直す"
+                      "（それより前のメッシュの出力は残っていて、起動し直すと書き直す）");
+        throw ExitRequest(EXIT_ERROR);
+    };
+
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        stop(errno);
+    }
+    if (!_write_all(fd, body) || fsync(fd) != 0) {
+        const int err = errno;
+        close(fd);
+        stop(err);
+    }
+    if (close(fd) != 0) {
+        stop(errno);
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        stop(errno);
+    }
 }
