@@ -673,12 +673,12 @@ class DeriveStabilityTest(SameProcessTest):
 
 
 def table_of_ut16():
-    """UT 16 の表。"""
+    """UT 16 の表。画素の (gy, gx) の昇順と逆の順で入れる（LP4 の並べ替えが効くことを見分けるため）。"""
     table = make_table(
-        peak_row(ROW_U, PIXEL_U),
-        peak_row(ROW_L, PIXEL_L),
-        peak_row(ROW_S, PIXEL_S),
         peak_row(ROW_B10, PIXEL_B10),
+        peak_row(ROW_S, PIXEL_S),
+        peak_row(ROW_L, PIXEL_L),
+        peak_row(ROW_U, PIXEL_U),
     )
     return merge_peaks.derive_stability(table, TARGETS)
 
@@ -783,7 +783,8 @@ class ApplyLandPeaksTest(SameProcessTest):
             self.assertEqual(table, want)
 
     def test_ut_merge_peaks_018(self):  # trace: UT-merge_peaks-018
-        table = make_table(peak_row(ROW_U, PIXEL_U), peak_row(ROW_E2, PIXEL_E2))
+        # 画素の (gy, gx) の昇順（U、E2）と逆の順で入れる
+        table = make_table(peak_row(ROW_E2, PIXEL_E2), peak_row(ROW_U, PIXEL_U))
         path = write_file(
             os.path.join(make_tmp(self), "land.csv"),
             "name,peak_lat,peak_lon\n遠い峰,35.0,135.0\n試験峰,35.36058364,138.72739077\n",
@@ -813,13 +814,15 @@ class FilterByProminenceTest(SameProcessTest):
             unresolved("4-5338-NW", k5, False),
             resolved("150", "5-5338-SE", k6, False),
         )
-        before = dict(table)
+        before = copy.deepcopy(table)
+        original = dict(table)
         kept, dropped, wide_dropped = self.assert_returns(merge_peaks.filter_by_prominence, table, 150)
         self.assertEqual(list(kept), [k1, k4, k5, k6])
         for pixel in kept:
-            self.assertIs(kept[pixel], before[pixel])
+            self.assertIs(kept[pixel], original[pixel])
         self.assertEqual(dropped, 2)
         self.assertEqual(wide_dropped, [before[k3]])
+        self.assertIs(wide_dropped[0], original[k3])
         self.assertEqual(list(table), pixels)
         self.assertEqual(table, before)
 
@@ -1020,10 +1023,6 @@ LAND_U = "試験峰,35.36058364,138.72739077\n"
 LAND_Q = "試験島,35.36058364,138.81322145\n"
 LAND_FAR = "遠い峰,35.0,135.0\n"
 ROW_Q = "35.36058364,138.81322145,120.00,0.00000000,0.00000000,,,false,1,3-5338"
-MERGED_HEADER = (
-    "peak_lat,peak_lon,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,"
-    "analysis_id,analysis_count,expected_count,stability\n"
-)
 TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}"
 
 
