@@ -481,6 +481,17 @@ class BuildFeaturesTest(SameProcessTest):
             self.assertEqual(len(features), 10)
 
 
+class EncodeDepthTest(SameProcessTest):
+    """`_encode` が深い入れ子を再帰の上限に頼らず書けること（取り込み前レビュー F1）。UT の ID には紐づけない。"""
+
+    def test_deeply_nested_array(self):
+        depth = 900
+        value: object = JN("0")
+        for _ in range(depth):
+            value = [value]
+        self.assertEqual(merge_zones._encode(value), "[" * depth + "0" + "]" * depth)
+
+
 class WriteTest(SameProcessTest):
     F1 = {
         "type": "Feature",

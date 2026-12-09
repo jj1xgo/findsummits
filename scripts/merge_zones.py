@@ -253,22 +253,49 @@ def build_peak_features(peaks: _PeakTable, candidates: _CandidateTable) -> list[
 
 
 def _encode(value: object) -> str:
-    """値を 1 行の JSON の文字列にする（空白なし、数は読んだ字句のまま）。"""
-    if isinstance(value, dict):
-        return '{' + ','.join(json.dumps(k) + ':' + _encode(v) for k, v in value.items()) + '}'
-    if isinstance(value, list):
-        return '[' + ','.join(_encode(v) for v in value) + ']'
-    if isinstance(value, cmp5_common.JsonNumber):
-        return value.text
-    if isinstance(value, str):
-        return json.dumps(value)
-    if value is True:
-        return 'true'
-    if value is False:
-        return 'false'
-    if value is None:
-        return 'null'
-    raise TypeError(f'JSON に書けない型: {type(value).__name__}')
+    """値を 1 行の JSON の文字列にする（空白なし、数は読んだ字句のまま）。
+
+    入れ子の深さが再帰の上限に左右されないよう、明示のスタックで左から右へ辿る。
+    """
+    out: list[str] = []
+    # スタックの要素: (True, 書く文字列) は出力にそのまま足す。(False, 値) はこれから書く値
+    stack: list[tuple[bool, object]] = [(False, value)]
+    while stack:
+        is_text, item = stack.pop()
+        if is_text:
+            out.append(str(item))
+        elif isinstance(item, dict):
+            stack.append((True, '}'))
+            first = True
+            for k, v in reversed(list(item.items())):
+                if not first:
+                    stack.append((True, ','))
+                stack.append((False, v))
+                stack.append((True, json.dumps(k) + ':'))
+                first = False
+            stack.append((True, '{'))
+        elif isinstance(item, list):
+            stack.append((True, ']'))
+            first = True
+            for v in reversed(item):
+                if not first:
+                    stack.append((True, ','))
+                stack.append((False, v))
+                first = False
+            stack.append((True, '['))
+        elif isinstance(item, cmp5_common.JsonNumber):
+            out.append(item.text)
+        elif isinstance(item, str):
+            out.append(json.dumps(item))
+        elif item is True:
+            out.append('true')
+        elif item is False:
+            out.append('false')
+        elif item is None:
+            out.append('null')
+        else:
+            raise TypeError(f'JSON に書けない型: {type(item).__name__}')
+    return ''.join(out)
 
 
 def _remove_quietly(path: str) -> None:
