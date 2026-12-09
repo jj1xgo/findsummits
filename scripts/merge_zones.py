@@ -311,3 +311,86 @@ def write_merged_peak_geojson(features: list[dict], out_path: str) -> None:
         _replacing = False  # 置き換わっていない
         _remove_quietly(tmp)
         _write_failed(out_path, e)
+
+
+def _stopped_state() -> str:
+    """ZL2 の {state}。置き換えに入ったかで書き分ける。"""
+    if _replacing:
+        return 'merged_peak.geojson の置き換えに入った後に止まった（書き換えたかは分からない）'
+    return 'merged_peak.geojson は書き換えていない'
+
+
+def main() -> None:
+    """起動の部分（LLD 7.3.3 の main）。"""
+    global _config_opt
+    start = common.StartTime.now()
+    args = _parse_args(sys.argv[1:])
+    config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))
+    data_dir = config.values['data_dir'].value
+    log_dir = config.values['log_dir'].value
+    common.start_log(log_dir, config, 'merge_zones', sys.argv[1:], start)
+    _config_opt = '' if config.path == common.DEFAULT_CONFIG_PATH else ' --config ' + shlex.quote(config.path)
+
+    completed = False
+    code = common.EXIT_OK
+    files_read = peaks = az_false = dz_false = 0
+    counts = {'delete_zone': 0, 'activation_zone': 0, 'peak_col_link': 0, 'key_col': 0, 'peak': 0}
+    try:
+        csv_dir = os.path.join(data_dir, 'results', 'csv')
+        files = select_zone_geojson_files(csv_dir, args.mesh_codes)
+        if not files:
+            _stop(f'統合する per-mesh ピーク候補 GeoJSON が 1 つも無い: {csv_dir}', _redo())
+        merged_path = os.path.join(data_dir, 'results', 'merged_peak.csv')
+        try:
+            table = cmp5_common.index_peaks_by_pixel(
+                cmp5_common.read_merged_peak(merged_path, cmp5_common.MERGED_PEAK_ZONE_COLUMNS)
+            )
+        except cmp5_common.InputError as e:
+            _stop(e.what, _redo())
+        peaks = len(table)
+        if table:
+            _check_peak_lexemes(table)
+            candidates: _CandidateTable = {}
+            for f in files:
+                try:
+                    zones = cmp5_common.read_zone_features(f.path)
+                except cmp5_common.InputError as e:
+                    _stop(e.what, _redo())
+                files_read += 1
+                pick_zones(table, candidates, zones, f.analysis_id)
+                del zones  # 次のファイルを読む間に、前のファイルの並びを持たない
+            check_zones_complete(table, candidates)
+            az_false = sum(
+                1
+                for c in candidates.values()
+                if c.zone.kind == cmp5_common.ACTIVATION_ZONE and not c.zone.area_complete
+            )
+            dz_false = sum(
+                1 for c in candidates.values() if c.zone.kind == cmp5_common.DELETE_ZONE and not c.zone.area_complete
+            )
+            features = build_peak_features(table, candidates)
+        else:
+            features = []
+        for feature in features:
+            counts[feature['properties']['feature_type']] += 1
+        write_merged_peak_geojson(features, os.path.join(data_dir, 'results', 'merged_peak.geojson'))
+        completed = True
+    finally:
+        if completed:
+            common.log_info(
+                f'結果の要約: 読んだ per-mesh ピーク候補 GeoJSON {files_read} 件、ピーク {peaks}、'
+                f'area_complete=false のゾーンしか無かったピーク activation_zone {az_false}・delete_zone {dz_false}、'
+                f'merged_peak.geojson に書いたフィーチャ delete_zone {counts["delete_zone"]}・'
+                f'activation_zone {counts["activation_zone"]}・peak_col_link {counts["peak_col_link"]}・'
+                f'key_col {counts["key_col"]}・peak {counts["peak"]}'
+            )
+        else:
+            common.log_info(
+                f'結果の要約: 途中で止まった（読んだ per-mesh ピーク候補 GeoJSON {files_read} 件、ピーク {peaks}）。'
+                f'{_stopped_state()}'
+            )
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    main()
