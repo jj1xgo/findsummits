@@ -499,7 +499,7 @@ class WriteTest(SameProcessTest):
 
     def test_ut_merge_zones_009(self):  # trace: UT-merge_zones-009
         f1_line = (
-            r'{"type":"Feature","properties":{"peak_lat":35.10,"s":"é\"","n":null,"b":false,"a":[1E5,-0]},'
+            r'{"type":"Feature","properties":{"peak_lat":35.10,"s":"\u00e9\"","n":null,"b":false,"a":[1E5,-0]},'
             r'"geometry":{"type":"Point","coordinates":[138.7274766,35.10]}}'
         )
         f2_line = f1_line.replace('"b":false', '"b":true')
