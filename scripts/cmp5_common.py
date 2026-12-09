@@ -5,6 +5,7 @@
 import csv
 import decimal
 import errno
+import json
 import math
 import os
 import re
@@ -43,6 +44,8 @@ ANALYSIS_NORMAL = 'normal'
 ANALYSIS_WIDE = 'wide'
 ANALYSIS_INVALID = 'invalid'
 
+# ピーク候補 GeoJSON の feature_type の 5 種類（HLD 4.16.2）
+_FEATURE_TYPES = frozenset({'activation_zone', 'delete_zone', 'peak', 'key_col', 'peak_col_link'})
 _DECIMAL_RE = re.compile(r'[+-]?[0-9]+(\.[0-9]+)?')
 _INTEGER_RE = re.compile(r'[+-]?[0-9]+')
 _NORMAL_ID_RE = re.compile(r'3-[0-9]{4}')
@@ -114,10 +117,14 @@ def _open_input(path: str, mode: str, **kwargs) -> IO:
                 pass
 
 
+def _read_reason(e: OSError | UnicodeDecodeError) -> str:
+    """読めないときのメッセージの {reason}（LLD 7.1.3 の前置き）。"""
+    return 'UTF-8 として読めない' if isinstance(e, UnicodeDecodeError) else e.strerror or str(e)
+
+
 def _csv_unreadable(path: str, e: OSError | UnicodeDecodeError) -> InputError:
     """merged_peak.csv を読めないときの MP2。"""
-    reason = 'UTF-8 として読めない' if isinstance(e, UnicodeDecodeError) else e.strerror or str(e)
-    return InputError('MP2', f'merged_peak.csv を読めない: {path}: {reason}')
+    return InputError('MP2', f'merged_peak.csv を読めない: {path}: {_read_reason(e)}')
 
 
 def _csv_format_error(path: str, detail: str) -> InputError:
@@ -242,6 +249,162 @@ def index_peaks_by_pixel(rows: Iterable[MergedPeakRow]) -> dict[tuple[int, int],
             raise _csv_format_error(row.path, detail)
         table[pixel] = row
     return table
+
+
+def _reject_constant(token: str):
+    """NaN・Infinity・-Infinity を誤りにする（json.loads の parse_constant）。"""
+    raise ValueError(f'{token} は JSON の数でない')
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    """同じキーが 2 つ以上あるオブジェクトを誤りにする（json.loads の object_pairs_hook）。"""
+    seen = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError(f'同じオブジェクトにキー {key} が 2 つある')
+        seen.add(key)
+    return dict(pairs)
+
+
+def _zone_unreadable(path: str, e: OSError | UnicodeDecodeError) -> InputError:
+    """ピーク候補 GeoJSON を読めないときの ZF2。"""
+    return InputError('ZF2', f'ピーク候補 GeoJSON を読めない: {path}: {_read_reason(e)}')
+
+
+def _zone_format_error(path: str, detail: str) -> InputError:
+    """ピーク候補 GeoJSON の書式が違うときの ZF3。"""
+    return InputError('ZF3', f'ピーク候補 GeoJSON の書式が違う: {path}: {detail}')
+
+
+def _load_geojson(path: str) -> object:
+    """ピーク候補 GeoJSON を読んで JSON の値にする。数は字句のまま JsonNumber にする。"""
+    try:
+        with _open_input(path, 'rb') as f:
+            data = f.read()
+    except (FileNotFoundError, NotADirectoryError) as e:
+        raise InputError('ZF1', f'ピーク候補 GeoJSON が無い: {path}') from e
+    except OSError as e:
+        raise _zone_unreadable(path, e) from e
+    try:
+        text = data.decode('utf-8')  # BOM は除かない（json.loads が誤りにする）
+    except UnicodeDecodeError as e:
+        raise _zone_unreadable(path, e) from e
+    try:
+        return json.loads(
+            text,
+            parse_float=JsonNumber,
+            parse_int=JsonNumber,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_unique_object,
+        )
+    except ValueError as e:  # json.JSONDecodeError を含む
+        raise _zone_format_error(path, f'JSON として読めない: {e}') from e
+    except RecursionError as e:
+        raise _zone_format_error(path, 'JSON として読めない: 入れ子が深すぎる') from e
+
+
+def _is_position(value: object) -> bool:
+    """位置: 要素がすべて JsonNumber で、2 つ以上あるリスト。"""
+    return isinstance(value, list) and len(value) >= 2 and all(isinstance(v, JsonNumber) for v in value)
+
+
+def _is_ring(value: object) -> bool:
+    """環: 位置が 4 つ以上で、最初と最後の位置が同じ字句のリスト。"""
+    return (
+        isinstance(value, list)
+        and len(value) >= 4
+        and all(_is_position(p) for p in value)
+        and [n.text for n in value[0]] == [n.text for n in value[-1]]
+    )
+
+
+def _is_polygon(value: object) -> bool:
+    """Polygon の coordinates: 環が 1 つ以上のリスト。"""
+    return isinstance(value, list) and len(value) >= 1 and all(_is_ring(r) for r in value)
+
+
+def _is_multi_polygon(value: object) -> bool:
+    """MultiPolygon の coordinates: Polygon の coordinates の形のものが 1 つ以上のリスト。"""
+    return isinstance(value, list) and len(value) >= 1 and all(_is_polygon(p) for p in value)
+
+
+def _zone_feature(path: str, index: int, feature: object) -> ZoneFeature | None:
+    """features の 1 要素を確かめる。ゾーンなら ZoneFeature、点と線なら None。"""
+    if not isinstance(feature, dict) or feature.get('type') != 'Feature':
+        raise _zone_format_error(path, f'{index} 番目の Feature がオブジェクトでないか、type が Feature でない')
+    properties = feature.get('properties')
+    if not isinstance(properties, dict):
+        raise _zone_format_error(path, f'{index} 番目の Feature の properties がオブジェクトでない')
+    kind = properties.get('feature_type')
+    # 配列やオブジェクトは集合で引けないので、先に文字列かを見る
+    if not isinstance(kind, str) or kind not in _FEATURE_TYPES:
+        detail = (
+            f'{index} 番目の Feature の feature_type が '
+            'activation_zone・delete_zone・peak・key_col・peak_col_link のどれでもない'
+        )
+        raise _zone_format_error(path, detail)
+    if kind not in (ACTIVATION_ZONE, DELETE_ZONE):
+        return None
+    label = f'{index} 番目の Feature（{kind}）'
+    for key in ('peak_lat', 'peak_lon', 'area_complete'):
+        if key not in properties:
+            raise _zone_format_error(path, f'{label}の properties に {key} が無い')
+    peak_lat = properties['peak_lat']
+    peak_lon = properties['peak_lon']
+    for key, value, axis in (('peak_lat', peak_lat, 'lat'), ('peak_lon', peak_lon, 'lon')):
+        if not isinstance(value, JsonNumber) or not is_valid_coord(value.text, axis):
+            raise _zone_format_error(path, f'{label}の {key} が座標として読めない')
+    area_complete = properties['area_complete']
+    if type(area_complete) is not bool:
+        raise _zone_format_error(path, f'{label}の area_complete が true か false でない')
+    geometry = feature.get('geometry')
+    if not isinstance(geometry, dict) or geometry.get('type') not in ('Polygon', 'MultiPolygon'):
+        raise _zone_format_error(path, f'{label}のジオメトリが Polygon でも MultiPolygon でもない')
+    shape = geometry['type']
+    has_shape = _is_polygon if shape == 'Polygon' else _is_multi_polygon
+    if not has_shape(geometry.get('coordinates')):
+        raise _zone_format_error(path, f'{label}の coordinates が {shape} の形でない')
+    pixel = latlon_to_z15_pixel(float(peak_lat.text), float(peak_lon.text))
+    return ZoneFeature(index, kind, pixel, area_complete, geometry, properties)
+
+
+def _check_zone_overlap(path: str, zones: list[ZoneFeature]) -> None:
+    """同じ種類と画素のゾーンが 2 つ以上あれば、すべての組を挙げて ZF4。"""
+    # 表の順は組の最初の Feature の順（= 組の中で最も小さい index の順）
+    groups: dict[tuple[str, tuple[int, int]], list[ZoneFeature]] = {}
+    for zone in zones:
+        groups.setdefault((zone.kind, zone.pixel), []).append(zone)
+    found = []
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        first = group[0]
+        lat = first.properties['peak_lat'].text
+        lon = first.properties['peak_lon'].text
+        indexes = '・'.join(str(zone.index) for zone in group)
+        found.append(f'{lat},{lon} の {first.kind}（{indexes} 番目）')
+    if found:
+        pairs = '、'.join(found)
+        what = f'ピーク候補 GeoJSON に同じピークの同じ種類のゾーンが 2 つ以上ある: {path}: {pairs}'
+        raise InputError('ZF4', what)
+
+
+def read_zone_features(path: str) -> list[ZoneFeature]:
+    """ピーク候補 GeoJSON のゾーンの Feature をファイルの順に返す。入力の誤りは InputError（ZF1〜ZF4）。"""
+    document = _load_geojson(path)
+    if (
+        not isinstance(document, dict)
+        or document.get('type') != 'FeatureCollection'
+        or not isinstance(document.get('features'), list)
+    ):
+        raise _zone_format_error(path, 'FeatureCollection でない')
+    zones = []
+    for index, feature in enumerate(document['features'], start=1):
+        zone = _zone_feature(path, index, feature)
+        if zone is not None:
+            zones.append(zone)
+    _check_zone_overlap(path, zones)  # 書式の誤りが無いと分かってから見る
+    return zones
 
 
 def latlon_to_z15_pixel(lat: float, lon: float) -> tuple[int, int]:
