@@ -484,8 +484,8 @@ def derive_stability(table: dict[tuple[int, int], PeakEntry], targets: set[str])
     return table
 
 
-def _by_pixel(item: tuple[tuple[int, int], PeakEntry]) -> tuple[int, int]:
-    """表の項目を画素の (gy, gx) の順に並べる鍵。"""
+def _by_pixel(item: tuple) -> tuple[int, int]:
+    """画素を先頭に持つ組（表の項目など）を画素の (gy, gx) の順に並べる鍵。"""
     gx, gy = item[0]
     return gy, gx
 
@@ -493,19 +493,19 @@ def _by_pixel(item: tuple[tuple[int, int], PeakEntry]) -> tuple[int, int]:
 def apply_land_peaks(table: dict[tuple[int, int], PeakEntry], land: list[LandPeak]) -> list[tuple[str, str]]:
     """陸地最高峰の海面確定を table にその場で当て、警告の (what, action) を返す。"""
     warnings: list[tuple[str, str]] = []
-    ordered = sorted(table.items(), key=_by_pixel)
     for p in land:
         lat, lon = float(p.peak_lat), float(p.peak_lon)
-        hits: list[tuple[float, PeakEntry]] = []
-        for _, e in ordered:
+        hits: list[tuple[tuple[int, int], PeakEntry, float]] = []
+        for pixel, e in table.items():
             d = cmp5_common.great_circle_m(lat, lon, float(e.rep.peak_lat), float(e.rep.peak_lon))
             if d <= _LAND_RADIUS_M:
-                hits.append((d, e))
+                hits.append((pixel, e, d))
+        hits.sort(key=_by_pixel)
         where = f'{p.path} の {p.line_no} 行目'
         row = f'{where} {p.name}（{p.peak_lat},{p.peak_lon}）'
         if len(hits) > 1:
             peaks = '、'.join(
-                f'{e.rep.peak_lat},{e.rep.peak_lon} 標高 {e.rep.peak_elev} 距離 {d:.2f}m' for d, e in hits
+                f'{e.rep.peak_lat},{e.rep.peak_lon} 標高 {e.rep.peak_elev} 距離 {d:.2f}m' for _, e, d in hits
             )
             _stop(
                 f'陸地最高峰リストの行の 30m 以内にピークが 2 つ以上ある: {row}: {peaks}',
