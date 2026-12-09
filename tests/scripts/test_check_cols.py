@@ -626,8 +626,9 @@ class MainTest(unittest.TestCase):
                     else:
                         action = redo_stage(n, t.opt)
                     self.assertEqual(err, err_lines(what, action))
-                    self.assertFalse(os.path.exists(t.list_path(n)))
-                    self.assertFalse(os.path.exists(t.list_path(n) + ".tmp"))
+                    for other in (3, 5):
+                        self.assertFalse(os.path.exists(t.list_path(other)))
+                        self.assertFalse(os.path.exists(t.list_path(other) + ".tmp"))
                     log = t.log_lines()
                     self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {action}", kl3(n, peaks, peaks)])
                     assert_l3(self, log[-1], 1)
