@@ -115,12 +115,15 @@ std::string json_lexeme(const std::string& line, const std::string& key) {
     return line.substr(begin, line.find_first_of(",}", begin) - begin);
 }
 
-// Feature の行の "properties":{ から、その閉じの } まで（値に { } は無い）
+// Feature の行の頭（{"type":"Feature",）の直後の "properties":{ から、その閉じの } まで（値に { } は無い）。
+// 行がその形で始まらなければ空。行のどこかの "properties":{ でなく、Feature 自身の properties を切り出すため
 std::string properties_of(const std::string& line) {
-    const std::size_t begin = line.find("\"properties\":{");
-    if (begin == std::string::npos) {
+    const std::string head = "{\"type\":\"Feature\",";
+    if (line.compare(0, head.size(), head) != 0 ||
+        line.compare(head.size(), std::string("\"properties\":{").size(), "\"properties\":{") != 0) {
         return {};
     }
+    const std::size_t begin = head.size();
     const std::size_t end = line.find('}', begin);
     return end == std::string::npos ? std::string{} : line.substr(begin, end - begin + 1);
 }
