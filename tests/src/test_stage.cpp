@@ -1,6 +1,9 @@
 #include "common.hpp"
+#include "convert.hpp"
 #include "csv.hpp"
+#include "grid.hpp"
 #include "record.hpp"
+#include "scan.hpp"
 #include "stage.hpp"
 #include "window.hpp"
 #include "zone.hpp"
@@ -110,6 +113,16 @@ std::string json_lexeme(const std::string& line, const std::string& key) {
     }
     const std::size_t begin = at + head.size();
     return line.substr(begin, line.find_first_of(",}", begin) - begin);
+}
+
+// Feature の行の "properties":{ から、その閉じの } まで（値に { } は無い）
+std::string properties_of(const std::string& line) {
+    const std::size_t begin = line.find("\"properties\":{");
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = line.find('}', begin);
+    return end == std::string::npos ? std::string{} : line.substr(begin, end - begin + 1);
 }
 
 // 記述子 1 か 2 を一時のファイルに付け替え、抜けるときに戻す
@@ -412,10 +425,10 @@ TEST(AnalyzeTerrainStage, Ut018) {  // trace: UT-analyze_terrain_stage-018
     const std::vector<std::string> types = {"\"delete_zone\"", "\"activation_zone\"", "\"peak\""};
     for (std::size_t i = 0; i < types.size(); ++i) {
         SCOPED_TRACE("Feature " + types[i]);
-        const std::string& feature = geojson[i + 1];
-        EXPECT_EQ(json_lexeme(feature, "feature_type"), types[i]);
-        EXPECT_EQ(json_lexeme(feature, "peak_lat"), peak_lat);
-        EXPECT_EQ(json_lexeme(feature, "peak_lon"), peak_lon);
+        const std::string properties = properties_of(geojson[i + 1]);
+        EXPECT_EQ(json_lexeme(properties, "feature_type"), types[i]);
+        EXPECT_EQ(json_lexeme(properties, "peak_lat"), peak_lat);
+        EXPECT_EQ(json_lexeme(properties, "peak_lon"), peak_lon);
     }
 }
 
