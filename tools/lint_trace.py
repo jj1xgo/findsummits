@@ -47,7 +47,8 @@ IMPLEMENTED_STAGES = frozenset()
 CLOSED_UNITS = ('LLD-common', 'LLD-preprocess_boundaries', 'LLD-fetch_tiles', 'LLD-run_pipeline', 'LLD-resolve_config',
                 'LLD-analyze_terrain_common', 'LLD-analyze_terrain_convert', 'LLD-analyze_terrain_record',
                 'LLD-analyze_terrain_target', 'LLD-analyze_terrain_window', 'LLD-analyze_terrain_grid',
-                'LLD-analyze_terrain_image', 'LLD-analyze_terrain_scan', 'LLD-analyze_terrain_csv')
+                'LLD-analyze_terrain_image', 'LLD-analyze_terrain_scan', 'LLD-analyze_terrain_csv',
+                'LLD-analyze_terrain_zone', 'LLD-analyze_terrain_stage', 'LLD-analyze_terrain_launch')
 
 # 単体テスト仕様書（50_UT.md）にカバレッジ項目の表を必ず置くモジュール（LLD の ID。ADR-OPS-013）。
 # ここにあるモジュールの節は、正しい表がちょうど 1 つ無ければ止める。ほかの節は、表を置いたときだけ照らす
