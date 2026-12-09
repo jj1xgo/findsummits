@@ -11,6 +11,8 @@ import io
 import json
 import math
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -933,13 +935,20 @@ def reap(proc: subprocess.Popen) -> None:
 
 
 def run_child(test: unittest.TestCase, program: str) -> tuple[int, str, str]:
-    """UT 1.2「子で関数を呼ぶ形」と「待ちの上限」。(終了コード, 標準出力, 標準エラー出力) を返す。"""
+    """UT 1.2「子で関数を呼ぶ形」。(終了コード, 標準出力, 標準エラー出力) を返す。"""
+    code = f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n{program}"
+    return run_proc(test, [sys.executable, "-c", code])
+
+
+def run_proc(test: unittest.TestCase, argv: list[str], cwd: str | None = None) -> tuple[int, str, str]:
+    """UT 1.2「待ちの上限」の形で子を起こして待つ。(終了コード, 標準出力, 標準エラー出力) を返す。"""
     deadline = time.monotonic() + CHILD_LIMIT
     proc = subprocess.Popen(
-        [sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n{program}"],
+        argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        cwd=cwd,
         process_group=0,
     )
     test.addCleanup(reap, proc)
@@ -1003,6 +1012,375 @@ print(json.dumps([dataclasses.asdict(r) for r in rows]))
             what, action = pm2(path, "通常のファイルでない")
             self.assertEqual(code, 1, err)
             self.assertEqual(err, f"ERROR: {what}\n対処: {action}\n")
+
+
+# UT 7.2 の「子のプロセス」
+LAND_HEADER = "name,peak_lat,peak_lon\n"
+LAND_U = "試験峰,35.36058364,138.72739077\n"
+LAND_Q = "試験島,35.36058364,138.81322145\n"
+LAND_FAR = "遠い峰,35.0,135.0\n"
+ROW_Q = "35.36058364,138.81322145,120.00,0.00000000,0.00000000,,,false,1,3-5338"
+MERGED_HEADER = (
+    "peak_lat,peak_lon,peak_elev,col_lat,col_lon,col_elev,prominence,key_col_resolved,col_margin_px,"
+    "analysis_id,analysis_count,expected_count,stability\n"
+)
+TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}"
+
+
+class Tree:
+    """一時のソースツリー <tmp>/src と、設定・データ・作業の置き場。"""
+
+    def __init__(self, test: unittest.TestCase):
+        self.test = test
+        self.tmp = make_tmp(test)
+        tmp = self.tmp
+        os.makedirs(f"{tmp}/src/scripts")
+        os.makedirs(f"{tmp}/src/params")
+        for name in ("merge_peaks.py", "common.py", "cmp5_common.py"):
+            shutil.copy(ROOT / "scripts" / name, f"{tmp}/src/scripts/{name}")
+        write_file(f"{tmp}/src/params/mesh_list_japan.txt", "".join(f"{c}\n" for c in sorted(TARGETS | {"5438"})))
+        write_file(f"{tmp}/src/params/land_highest_peaks.csv", LAND_HEADER)
+        self.write_ini()
+        os.makedirs(f"{tmp}/data/boundaries")
+        write_file(f"{tmp}/data/boundaries/nt_excluded_meshes.txt", "5438\n")
+        os.makedirs(f"{tmp}/data/results/csv")
+        os.makedirs(f"{tmp}/work")
+
+    def write_ini(self, extra: str = ""):
+        write_file(f"{self.tmp}/c.ini", f"[paths]\ndata_dir = {self.tmp}/data\nlog_dir = {self.tmp}/logs\n{extra}")
+
+    @property
+    def land_path(self) -> str:
+        return f"{self.tmp}/src/params/land_highest_peaks.csv"
+
+    @property
+    def csv_dir(self) -> str:
+        return f"{self.tmp}/data/results/csv"
+
+    @property
+    def merged_path(self) -> str:
+        return f"{self.tmp}/data/results/merged_peak.csv"
+
+    @property
+    def redo(self) -> str:
+        opt = f" --config {self.tmp}/c.ini"
+        return f"scripts/run_pipeline.sh{opt} を --phase なしで起動して、フェーズ2 から通しでやり直す"
+
+    def put_csv(self, name: str, *lines: str):
+        write_file(f"{self.csv_dir}/{name}", PEAK_HEADER + "\n" + "".join(f"{x}\n" for x in lines))
+
+    def run(self, *args: str, config: str | None = None) -> tuple[int, str, str]:
+        """起動口を、UT 7.2 の形で起動する。"""
+        config = f"{self.tmp}/c.ini" if config is None else config
+        return run_proc(
+            self.test,
+            [sys.executable, f"{self.tmp}/src/scripts/merge_peaks.py", "--config", config, *args],
+            f"{self.tmp}/work",
+        )
+
+    def run_driver(self, patch: str, *args: str) -> tuple[int, str, str]:
+        """UT 7.2 の 023 (d)・029 のドライバを -c で起動する。"""
+        program = (
+            "import sys\n"
+            f"sys.path.insert(0, {self.tmp + '/src/scripts'!r})\n"
+            f"sys.argv = ['merge_peaks.py', '--config', {self.tmp + '/c.ini'!r}, *{list(args)!r}]\n"
+            "import errno, os, signal, merge_peaks\n"
+            f"{patch}\n"
+            "merge_peaks.main()\n"
+        )
+        return run_proc(self.test, [sys.executable, "-c", program], f"{self.tmp}/work")
+
+    def log_lines(self) -> list[str]:
+        """ログファイルの行から、先頭の時刻と空白 1 つを照らして除いたもの。"""
+        names = os.listdir(f"{self.tmp}/logs")
+        self.test.assertEqual(len(names), 1, names)
+        text = Path(f"{self.tmp}/logs/{names[0]}").read_text(encoding="utf-8")
+        lines = []
+        for line in text.splitlines():
+            m = re.match(rf"({TIME_RE}) ", line)
+            self.test.assertIsNotNone(m, line)
+            lines.append(line[m.end() :])
+        return lines
+
+    def merged(self) -> bytes:
+        return Path(self.merged_path).read_bytes()
+
+
+def err_lines(what: str, action: str, kind: str = "ERROR") -> str:
+    return f"{kind}: {what}\n対処: {action}\n"
+
+
+def assert_l3(test: unittest.TestCase, line: str, code: int, signame: str | None = None):
+    how = f"（{signame} を受けて止まった）" if signame else ""
+    pattern = rf"^終了: 終了コード {code}{re.escape(how)}、終了時刻 {TIME_RE}、所要時間 \d+\.\d{{3}} 秒$"
+    test.assertRegex(line, pattern)
+
+
+def ml3(items: str, state: str = "merged_peak.csv は書き換えていない") -> str:
+    return f"結果の要約: 途中で止まった（{items}）。{state}"
+
+
+class MainTest(unittest.TestCase):
+    def test_ut_merge_peaks_022(self):  # trace: UT-merge_peaks-022
+        t = Tree(self)
+        write_file(t.land_path, LAND_HEADER + LAND_U + LAND_Q + LAND_FAR)
+        t.put_csv("3-5338.csv", ROW_U, ROW_L, ROW_S, ROW_Q)
+        t.put_csv("4-5338-NW.csv", edit_row(ROW_B10, prominence="140.00", analysis_id="4-5338-NW"))
+        write_file(f"{t.csv_dir}/5338.csv", "x")
+        code, _, err = t.run()
+        self.assertEqual(code, 0, err)
+        want_err = (
+            err_lines(
+                f"名前が解析識別子の形に合わない .csv を読まなかった: {t.csv_dir}/5338.csv",
+                f"要らないファイルなら {t.csv_dir} の外へ移すか消す",
+                "WARNING",
+            )
+            + err_lines(
+                f"陸地最高峰リストの行の 30m 以内にピークが無い: {t.land_path} の 4 行目 遠い峰（35.0,135.0）",
+                f"--mesh で範囲を絞った統合なら対処は要らない。全国の統合なら、{t.land_path} の 4 行目の座標を確かめる",
+                "WARNING",
+            )
+            + err_lines(
+                "広域解析で確定したピークを最終フィルタで落とした（プロミネンスが小さく出た見込みがある）: "
+                "35.36023365,138.72739077 ピーク標高 1800.00 コル標高 1000.00 プロミネンス 140.00 4-5338-NW",
+                "一覧のピークを地形図で確かめる（merged_peak.csv は変えていない）",
+                "WARNING",
+            )
+        )
+        self.assertEqual(err, want_err)
+        sea_u = "35.36058364,138.72739077,1500.00,0.00000000,0.00000000,0.00,1500.00,true,-1,3-5338,1,8,unstable"
+        want = MERGED_HEADER + f"{sea_u}\n{ROW_L},1,8,unstable\n{ROW_S},1,8,unstable\n"
+        self.assertEqual(t.merged(), want.encode("utf-8"))
+        lines = t.log_lines()
+        self.assertEqual(
+            lines[-2],
+            "結果の要約: 読んだ per-mesh CSV 1 件（通常）・1 件（広域）、行 5、ピーク 5、海面確定 2、"
+            "最終フィルタで落とした 2、merged_peak.csv に書いた行 3",
+        )
+        assert_l3(self, lines[-1], 0)
+
+    def test_ut_merge_peaks_023(self):  # trace: UT-merge_peaks-023
+        bad_csv = "lat,lon,elev\n"
+        for label, land, count in (("a", LAND_HEADER + LAND_U + LAND_Q, 2), ("b", LAND_HEADER, 0)):
+            with self.subTest(label):
+                t = Tree(self)
+                write_file(f"{t.csv_dir}/3-5338.csv", bad_csv)
+                write_file(t.land_path, land)
+                code, _, err = t.run("--check-land-peaks")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(t.log_lines()[-2], f"結果の要約: 陸地最高峰リストの書式を確かめた（{count} 件）")
+                self.assertNotIn("per-mesh CSV の書式が違う", err)
+                self.assertFalse(os.path.exists(t.merged_path))
+        with self.subTest("c"):
+            t = Tree(self)
+            write_file(f"{t.csv_dir}/3-5338.csv", bad_csv)
+            write_file(t.land_path, "name,lat,lon\n")
+            code, _, err = t.run("--check-land-peaks")
+            detail = "見出しの行が name,peak_lat,peak_lon でない: name,lat,lon"
+            what = f"陸地最高峰リストの書式が違う: {t.land_path}: {detail}"
+            action = f"{t.land_path} を name,peak_lat,peak_lon の見出しと 1 行 1 件の形に直してから、{RERUN}"
+            self.assertEqual(code, 1, err)
+            self.assertEqual(err, err_lines(what, action))
+            lines = t.log_lines()
+            want = [f"ERROR: {what}", f"対処: {action}", ml3("陸地最高峰リストの件数はまだ数えていない")]
+            self.assertEqual(lines[-4:-1], want)
+            assert_l3(self, lines[-1], 1)
+            self.assertFalse(os.path.exists(t.merged_path))
+            self.assertNotIn("per-mesh CSV の書式が違う", err)
+        with self.subTest("d"):
+            t = Tree(self)
+            write_file(f"{t.csv_dir}/3-5338.csv", bad_csv)
+            write_file(t.land_path, LAND_HEADER + LAND_U + LAND_Q)
+            patch = (
+                "real = merge_peaks.read_land_peaks\n"
+                "def fake(path):\n"
+                "    result = real(path)\n"
+                "    os.kill(os.getpid(), signal.SIGTERM)\n"
+                "    return result\n"
+                "merge_peaks.read_land_peaks = fake\n"
+            )
+            code, _, err = t.run_driver(patch, "--check-land-peaks")
+            self.assertEqual(code, 143, err)
+            self.assertEqual([x for x in err.splitlines() if x.startswith("ERROR:")], [], err)
+            lines = t.log_lines()
+            self.assertEqual(lines[-2], ml3("陸地最高峰リスト 2 件"))
+            assert_l3(self, lines[-1], 143, "SIGTERM")
+            self.assertFalse(os.path.exists(t.merged_path))
+            self.assertNotIn("per-mesh CSV の書式が違う", err)
+
+    def test_ut_merge_peaks_024(self):  # trace: UT-merge_peaks-024
+        with self.subTest("a"):
+            t = Tree(self)
+            t.write_ini("[analysis]\nprominence_primary_m = 150\n")
+            self.assertFalse(os.path.exists(f"{t.tmp}/logs"))
+            code, out, err = t.run()
+            self.assertEqual(code, 2, err)
+            what = (
+                "プロミネンス一次フィルタ閾値が最終フィルタ閾値以上: "
+                "[analysis] prominence_primary_m = 150（ファイル）、"
+                f"[merge] prominence_final_m = 150（デフォルト）（{t.tmp}/c.ini）"
+            )
+            action = (
+                "[analysis] prominence_primary_m を [merge] prominence_final_m より小さくする"
+                "（100 以上 150 未満の整数）"
+            )
+            self.assertEqual(err, err_lines(what, action))
+            self.assertEqual(out, "")
+            self.assertFalse(os.path.exists(f"{t.tmp}/logs"))
+        with self.subTest("b"):
+            t = Tree(self)
+            self.assertFalse(os.path.exists(f"{t.tmp}/logs"))
+            code, out, err = t.run(config="c.ini")
+            self.assertEqual(code, 2, err)
+            what = "--config のパスが絶対パスでない: c.ini"
+            self.assertEqual(err, err_lines(what, "--config に設定ファイルの絶対パスを渡す"))
+            self.assertEqual(out, "")
+            self.assertFalse(os.path.exists(f"{t.tmp}/logs"))
+
+    def test_ut_merge_peaks_025(self):  # trace: UT-merge_peaks-025
+        zero = "読み終えた per-mesh CSV 0 件（通常）・0 件（広域）、行 0、ピーク 0"
+        for label in "abcd":
+            with self.subTest(label):
+                t = Tree(self)
+                write_file(t.merged_path, "old")
+                path = f"{t.csv_dir}/3-5338.csv"
+                items = zero
+                if label == "a":
+                    what, action = f"統合する per-mesh CSV が 1 つも無い: {t.csv_dir}", t.redo
+                elif label == "b":
+                    t.put_csv("3-5338.csv", edit_row(ROW_L, analysis_id="3-5339"))
+                    what = f"per-mesh CSV の書式が違う: {path}: 2 行目の analysis_id が ファイル名と違う: 3-5339"
+                    action = t.redo
+                elif label == "c":
+                    nt = f"{t.tmp}/data/boundaries/nt_excluded_meshes.txt"
+                    os.remove(nt)
+                    opt = f" --config {t.tmp}/c.ini"
+                    what = f"メッシュコードのリストが無い: {nt}"
+                    action = (
+                        "権限か種類（ディレクトリなど）が原因で読めないときは、それを直してから、"
+                        f"scripts/run_pipeline.sh{opt} を --phase なしで起動して、フェーズ2 から通しでやり直す。"
+                        "無いか、中身が壊れている（UTF-8 として読めない、4 桁の数字でない行がある）ときは、"
+                        f"venv/bin/python3 scripts/preprocess_boundaries.py{opt} --rebuild を起動して正常に終えてから、"
+                        f"venv/bin/python3 scripts/fetch_tiles.py{opt} を起動し"
+                        "（作り直すと取得完了の記録も消えるので、取得は日本全土をやり直す）、"
+                        f"scripts/run_pipeline.sh{opt} を --phase なしで起動して、フェーズ2 から通しでやり直す"
+                    )
+                else:
+                    t.put_csv("3-5338.csv", ROW_L, edit_row(ROW_L, analysis_id="3-5339"))
+                    what = f"per-mesh CSV の書式が違う: {path}: 3 行目の analysis_id が ファイル名と違う: 3-5339"
+                    action = t.redo
+                    items = "読み終えた per-mesh CSV 0 件（通常）・0 件（広域）、行 1、ピーク 1"
+                code, _, err = t.run()
+                self.assertEqual(code, 1, err)
+                self.assertEqual(err, err_lines(what, action))
+                lines = t.log_lines()
+                self.assertEqual(lines[-4:-1], [f"ERROR: {what}", f"対処: {action}", ml3(items)])
+                assert_l3(self, lines[-1], 1)
+                self.assertEqual(t.merged(), b"old")
+
+    def test_ut_merge_peaks_026(self):  # trace: UT-merge_peaks-026
+        t = Tree(self)
+        t.put_csv("3-5338.csv", ROW_L)
+        t.put_csv("4-5338-NW.csv", edit_row(ROW_B10, analysis_id="4-5338-NW"))
+        want = (MERGED_HEADER + f"{ROW_L},1,8,unstable\n").encode("utf-8")
+        with self.subTest("1"):
+            code, _, err = t.run("--mesh", "5338")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+            self.assertEqual(t.merged(), want)
+        write_file(f"{t.tmp}/m.txt", "5338\n5339\n")
+        pw2 = err_lines(
+            "--mesh のコードに対応する通常の per-mesh CSV が無い: 5339",
+            "フェーズ2 の解析のログで、そのメッシュを解析しなかった理由を確かめる",
+            "WARNING",
+        )
+        with self.subTest("2"):
+            code, _, err = t.run("--mesh", f"{t.tmp}/m.txt")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, pw2)
+            self.assertEqual(t.merged(), want)
+        write_file(f"{t.csv_dir}/5338.csv", "x")
+        pw1 = err_lines(
+            f"名前が解析識別子の形に合わない .csv を読まなかった: {t.csv_dir}/5338.csv",
+            f"要らないファイルなら {t.csv_dir} の外へ移すか消す",
+            "WARNING",
+        )
+        with self.subTest("3"):
+            code, _, err = t.run("--mesh", f"{t.tmp}/m.txt")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, pw1 + pw2)
+            self.assertEqual(t.merged(), want)
+
+    def test_ut_merge_peaks_027(self):  # trace: UT-merge_peaks-027
+        t = Tree(self)
+        t.put_csv("3-5338.csv")
+        code, _, err = t.run()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        self.assertEqual(t.merged(), MERGED_HEADER.encode("utf-8"))
+        self.assertEqual(
+            t.log_lines()[-2],
+            "結果の要約: 読んだ per-mesh CSV 1 件（通常）・0 件（広域）、行 0、ピーク 0、海面確定 0、"
+            "最終フィルタで落とした 0、merged_peak.csv に書いた行 0",
+        )
+
+    def test_ut_merge_peaks_029(self):  # trace: UT-merge_peaks-029
+        state_after = "merged_peak.csv の置き換えに入った後に止まった（書き換えたかは分からない）"
+        items = "読み終えた per-mesh CSV 1 件（通常）・0 件（広域）、行 0、ピーク 0"
+        after_write = (
+            "real = merge_peaks.write_merged_peak\n"
+            "def fake(*a, **k):\n"
+            "    result = real(*a, **k)\n"
+            "    os.kill(os.getpid(), signal.SIGnnn)\n"
+            "    return result\n"
+            "merge_peaks.write_merged_peak = fake\n"
+        )
+        replace_fails = (
+            "real_replace = os.replace\n"
+            "def fake_replace(src, dst, *a, **k):\n"
+            "    if os.path.basename(dst) == 'merged_peak.csv':\n"
+            "        raise OSError(errno.EIO, 'Input/output error')\n"
+            "    return real_replace(src, dst, *a, **k)\n"
+            "os.replace = fake_replace\n"
+        )
+        kill_on_remove = (
+            "real_remove = os.remove\n"
+            "def fake_remove(path, *a, **k):\n"
+            "    real_remove(path, *a, **k)\n"
+            "    if os.path.basename(str(path)) == 'merged_peak.csv.tmp':\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "os.remove = fake_remove\n"
+        )
+        cases = {
+            "a": (after_write.replace("SIGnnn", "SIGTERM"), 143, "SIGTERM"),
+            "b": (after_write.replace("SIGnnn", "SIGINT"), 130, "SIGINT"),
+            "c": (replace_fails, 1, None),
+            "d": (replace_fails + kill_on_remove, 143, "SIGTERM"),
+        }
+        for label, (patch, want_code, signame) in cases.items():
+            with self.subTest(label):
+                t = Tree(self)
+                t.put_csv("3-5338.csv")
+                write_file(t.merged_path, "old")
+                code, _, err = t.run_driver(patch)
+                self.assertEqual(code, want_code, err)
+                self.assertEqual([n for n in os.listdir(f"{t.tmp}/data/results") if n.endswith(".tmp")], [])
+                lines = t.log_lines()
+                assert_l3(self, lines[-1], want_code, signame)
+                if label in "ab":
+                    self.assertEqual(t.merged(), MERGED_HEADER.encode("utf-8"))
+                    self.assertEqual([x for x in err.splitlines() if x.startswith("ERROR:")], [], err)
+                    self.assertEqual(lines[-2], ml3(items, state_after))
+                    continue
+                self.assertEqual(t.merged(), b"old")
+                if label == "c":
+                    what = f"merged_peak.csv を書けない: {t.merged_path}: Input/output error"
+                    action = f"{t.tmp}/data/results の空きと権限を確かめてから、{RERUN}"
+                    self.assertEqual(err, err_lines(what, action))
+                    self.assertEqual(lines[-4:-1], [f"ERROR: {what}", f"対処: {action}", ml3(items)])
+                else:
+                    self.assertEqual([x for x in err.splitlines() if x.startswith("ERROR:")], [], err)
+                    self.assertEqual(lines[-2], ml3(items))
 
 
 if __name__ == "__main__":

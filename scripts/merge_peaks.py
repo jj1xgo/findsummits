@@ -616,3 +616,105 @@ def write_merged_peak(table: dict[tuple[int, int], PeakEntry], out_path: str) ->
         _remove_quietly(tmp)
         _write_failed(out_path, e)
     return len(table)
+
+
+def _stopped_items(args: _Args, normal_files: int, wide_files: int, rows: int, peaks: int) -> str:
+    """ML3 の {items}。止まった時点までに終えた分の件数。"""
+    if args.check_land_peaks:
+        if _land_count is None:
+            return '陸地最高峰リストの件数はまだ数えていない'
+        return f'陸地最高峰リスト {_land_count} 件'
+    return f'読み終えた per-mesh CSV {normal_files} 件（通常）・{wide_files} 件（広域）、行 {rows}、ピーク {peaks}'
+
+
+def _stopped_state() -> str:
+    """ML3 の {state}。置き換えに入ったかで書き分ける。"""
+    if _replacing:
+        return 'merged_peak.csv の置き換えに入った後に止まった（書き換えたかは分からない）'
+    return 'merged_peak.csv は書き換えていない'
+
+
+def main() -> None:
+    """起動の部分（LLD 7.2.3 の main）。"""
+    global _config_opt
+    start = common.StartTime.now()
+    args = _parse_args(sys.argv[1:])
+    config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))
+    data_dir = config.values['data_dir'].value
+    log_dir = config.values['log_dir'].value
+    final_m = config.values['prominence_final_m'].value
+    _check_cross(config)
+    common.start_log(log_dir, config, 'merge_peaks', sys.argv[1:], start)
+    _config_opt = '' if config.path == common.DEFAULT_CONFIG_PATH else ' --config ' + shlex.quote(config.path)
+
+    completed = False
+    code = common.EXIT_OK
+    table: dict[tuple[int, int], PeakEntry] = {}
+    normal_files = wide_files = rows = peaks = sea = dropped = written = 0
+    land_count = 0
+    try:
+        land = read_land_peaks(_LAND_PEAKS_PATH)
+        if args.check_land_peaks:
+            land_count = len(land)
+            completed = True
+        else:
+            nt_path = os.path.join(data_dir, 'boundaries', 'nt_excluded_meshes.txt')
+            targets = read_target_meshes(_JAPAN_MESH_LIST_PATH, nt_path)
+            csv_dir = os.path.join(data_dir, 'results', 'csv')
+            files, skipped, missing = select_peak_csv_files(csv_dir, args.mesh_codes)
+            if skipped:
+                common.log_warning(
+                    f'名前が解析識別子の形に合わない .csv を読まなかった: {"、".join(skipped)}',
+                    f'要らないファイルなら {csv_dir} の外へ移すか消す',
+                )
+            if missing:
+                common.log_warning(
+                    f'--mesh のコードに対応する通常の per-mesh CSV が無い: {"・".join(missing)}',
+                    'フェーズ2 の解析のログで、そのメッシュを解析しなかった理由を確かめる',
+                )
+            if not files:
+                _stop(f'統合する per-mesh CSV が 1 つも無い: {csv_dir}', _redo())
+            for f in files:
+                for row in read_peak_rows(f.path, f.analysis_id, f.is_normal):
+                    rows += 1
+                    pick_representative(table, row)
+                if f.is_normal:
+                    normal_files += 1
+                else:
+                    wide_files += 1
+            peaks = len(table)
+            derive_stability(table, targets)
+            for what, action in apply_land_peaks(table, land):
+                common.log_warning(what, action)
+            sea = sum(1 for e in table.values() if e.sea_fixed)
+            kept, dropped, wide_dropped = filter_by_prominence(table, final_m)
+            if wide_dropped:
+                listed = '、'.join(
+                    f'{e.rep.peak_lat},{e.rep.peak_lon} ピーク標高 {e.rep.peak_elev} コル標高 {e.rep.col_elev} '
+                    f'プロミネンス {e.rep.prominence} {e.rep.analysis_id}'
+                    for e in wide_dropped
+                )
+                fw1 = '広域解析で確定したピークを最終フィルタで落とした（プロミネンスが小さく出た見込みがある）'
+                common.log_warning(
+                    f'{fw1}: {listed}',
+                    '一覧のピークを地形図で確かめる（merged_peak.csv は変えていない）',
+                )
+            written = write_merged_peak(kept, os.path.join(data_dir, 'results', 'merged_peak.csv'))
+            completed = True
+    finally:
+        if not completed:
+            items = _stopped_items(args, normal_files, wide_files, rows, len(table))
+            common.log_info(f'結果の要約: 途中で止まった（{items}）。{_stopped_state()}')
+        elif args.check_land_peaks:
+            common.log_info(f'結果の要約: 陸地最高峰リストの書式を確かめた（{land_count} 件）')
+        else:
+            common.log_info(
+                f'結果の要約: 読んだ per-mesh CSV {normal_files} 件（通常）・{wide_files} 件（広域）、'
+                f'行 {rows}、ピーク {peaks}、海面確定 {sea}、最終フィルタで落とした {dropped}、'
+                f'merged_peak.csv に書いた行 {written}'
+            )
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    main()
