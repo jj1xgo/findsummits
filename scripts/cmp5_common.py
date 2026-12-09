@@ -90,32 +90,28 @@ class InputError(Exception):
 
 
 def _open_input(path: str, mode: str, **kwargs) -> IO:
-    """ローカルの入力ファイルを開く（LLD 2.3「入力ファイルの開き方」の 3・4）。呼ぶ側は with で閉じる。
+    """ローカルの入力ファイルを開く（LLD 2.3「入力ファイルの開き方」の 3・4。2.1 の同名の関数と同じ形）。
 
     名前付きパイプでも待たないよう O_NONBLOCK で開き、fstat で種類を見る。ディレクトリと通常のファイルでない
-    ものは、記述子を閉じてから IsADirectoryError・OSError(EINVAL) を上げる。
+    ものは、記述子を閉じてから IsADirectoryError・OSError(EINVAL) を上げる。呼ぶ側は with で閉じる。
     """
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    owned = False  # ファイルオブジェクトに渡したら真。渡す前に止まったとき（シグナルを含む）だけ閉じる
     try:
         st = os.fstat(fd)
-    except OSError:
-        os.close(fd)
-        raise
-    if stat.S_ISDIR(st.st_mode):
-        os.close(fd)
-        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
-    if not stat.S_ISREG(st.st_mode):
-        os.close(fd)
-        raise OSError(errno.EINVAL, '通常のファイルでない', path)
-    try:
-        return os.fdopen(fd, mode, **kwargs)
-    except BaseException:
-        # fdopen が記述子を引き取る前に失敗したときの後始末。引き取った後の失敗なら既に閉じている。
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, '通常のファイルでない', path)
+        f = os.fdopen(fd, mode, **kwargs)
+        owned = True
+        return f
+    finally:
+        if not owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _csv_unreadable(path: str, e: OSError | UnicodeDecodeError) -> InputError:
