@@ -4,10 +4,12 @@
 """
 
 import contextlib
+import copy
 import dataclasses
 import importlib
 import io
 import json
+import math
 import os
 import signal
 import subprocess
@@ -16,6 +18,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -427,6 +430,460 @@ class SelectPeakCsvFilesTest(SameProcessTest):
             self.assertEqual(got, ([peak_file(f"{tmp}/link/../csv2/3-5437.csv", "3-5437", True)], [], []))
 
 
+# UT 7.2 の行の画素と、UT 14 の画素 P
+PIXEL_U = (7426886, 3312429)
+PIXEL_L = (7426896, 3312429)
+PIXEL_S = (7427886, 3312429)
+PIXEL_E2 = (7426888, 3312429)
+PIXEL_B10 = (7426886, 3312439)
+# UT 15 の targets（5338 の 3×3 から 5438 を除いた 8 つ）と、それを解析識別子にした「8 つの識別子」
+TARGETS = {"5237", "5238", "5239", "5337", "5338", "5339", "5437", "5439"}
+EIGHT_IDS = ("3-5237", "3-5238", "3-5239", "3-5337", "3-5338", "3-5339", "3-5437", "3-5439")
+
+
+def peak_row(line, pixel, is_normal=True):
+    """per-mesh CSV の行の字句から、PeakRow を位置の引数で作る。画素は UT の値を渡す。"""
+    v = line.split(",")
+    return merge_peaks.PeakRow(*v[:7], v[7] == "true", v[8], v[9], pixel, is_normal)
+
+
+def edit_row(line, **columns):
+    """行の字句の、指定した列だけを替える。"""
+    values = dict(zip(PEAK_HEADER.split(","), line.split(","), strict=True))
+    values.update(columns)
+    return ",".join(values.values())
+
+
+# UT 14 の行
+U3 = peak_row(ROW_U, PIXEL_U)
+U4 = peak_row(edit_row(ROW_U, analysis_id="3-5339"), PIXEL_U)
+W5 = peak_row(edit_row(ROW_U, analysis_id="4-5338-NW"), PIXEL_U, False)
+
+
+def _resolved_at_u(col_elev, analysis_id, is_normal):
+    line = edit_row(ROW_L, peak_lon="138.72739077", col_elev=col_elev, analysis_id=analysis_id)
+    return peak_row(line, PIXEL_U, is_normal)
+
+
+R_A = _resolved_at_u("1000.0", "3-5339", True)
+R_B = _resolved_at_u("1000.00", "4-5338-NW", False)
+R_C = _resolved_at_u("1000.5", "5-5338-SE", False)
+R_D = _resolved_at_u("1000.0", "3-5338", True)
+R_E = _resolved_at_u("1000.0000000000000000000000001", "3-5339", True)
+R_F = _resolved_at_u("1000.0000000000000000000000002", "4-5338-NW", False)
+
+
+def make_table(*rows):
+    """空の表に PeakRow を順に pick_representative で渡して作る。"""
+    table = {}
+    for row in rows:
+        table = merge_peaks.pick_representative(table, row)
+    return table
+
+
+def pm2(path, reason):
+    return f"per-mesh CSV を読めない: {path}: {reason}", f"{path} の権限を確かめてから、{REDO}"
+
+
+def pm3(path, detail):
+    return f"per-mesh CSV の書式が違う: {path}: {detail}", REDO
+
+
+class ReadPeakRowsTest(SameProcessTest):
+    def read_all(self, path, analysis_id="3-5338", is_normal=True):
+        return list(merge_peaks.read_peak_rows(path, analysis_id, is_normal))
+
+    def test_ut_merge_peaks_010(self):  # trace: UT-merge_peaks-010
+        tmp = make_tmp(self)
+        normal = write_file(os.path.join(tmp, "3-5338.csv"), "\n".join((PEAK_HEADER, ROW_U, ROW_L, ROW_S)) + "\n")
+        wide = write_file(os.path.join(tmp, "4-5338-NW.csv"), PEAK_HEADER + "\n")
+        row = merge_peaks.PeakRow
+        want = [
+            row(
+                "35.36058364",
+                "138.72739077",
+                "1500.00",
+                "0.00000000",
+                "0.00000000",
+                "",
+                "",
+                False,
+                "1",
+                "3-5338",
+                (7426886, 3312429),
+                True,
+            ),
+            row(
+                "35.36058364",
+                "138.72781992",
+                "1600.00",
+                "35.34308245",
+                "138.74884844",
+                "1000.00",
+                "600.00",
+                True,
+                "20",
+                "3-5338",
+                (7426896, 3312429),
+                True,
+            ),
+            row(
+                "35.36058364",
+                "138.77030611",
+                "800.00",
+                "0.00000000",
+                "0.00000000",
+                "0.00",
+                "800.00",
+                True,
+                "-1",
+                "3-5338",
+                (7427886, 3312429),
+                True,
+            ),
+        ]
+        self.assertEqual(self.assert_returns(self.read_all, normal, "3-5338", True), want)
+        self.assertEqual(self.assert_returns(self.read_all, wide, "4-5338-NW", False), [])
+
+    def test_ut_merge_peaks_011(self):  # trace: UT-merge_peaks-011
+        cases = (
+            ("a", edit_row(ROW_U, col_elev="1000.00"), "col_elev が 空欄でない: 1000.00"),
+            ("b", edit_row(ROW_U, prominence="500.00"), "prominence が 空欄でない: 500.00"),
+            ("c", edit_row(ROW_U, col_lat="35.34308245"), "col_lat が 数として 0 でない: 35.34308245"),
+            ("d", edit_row(ROW_U, col_lon="138.74884844"), "col_lon が 数として 0 でない: 138.74884844"),
+            ("e", edit_row(ROW_L, analysis_id="3-5339"), "analysis_id が ファイル名と違う: 3-5339"),
+            ("f", edit_row(ROW_L, peak_elev="NaN"), "peak_elev が 有限の 10 進の数でない: NaN"),
+            ("g", edit_row(ROW_L, prominence="Infinity"), "prominence が 有限の 10 進の数でない: Infinity"),
+            ("h", edit_row(ROW_L, peak_lat="85.10000000"), "peak_lat が 座標として読めない: 85.10000000"),
+            ("i", edit_row(ROW_L, key_col_resolved="True"), "key_col_resolved が true か false でない: True"),
+            ("j", edit_row(ROW_L, col_margin_px="20.0"), "col_margin_px が 整数でない: 20.0"),
+            ("k", edit_row(ROW_L, col_elev=""), "col_elev が 有限の 10 進の数でない: "),
+            (
+                "l",
+                edit_row(ROW_L, col_lat="x", key_col_resolved="yes"),
+                "key_col_resolved が true か false でない: yes",
+            ),
+            ("m", edit_row(ROW_U, col_lat="1", col_lon="x"), "col_lat が 数として 0 でない: 1"),
+        )
+        for label, line, detail in cases:
+            with self.subTest(label):
+                path = write_file(os.path.join(make_tmp(self), "3-5338.csv"), f"{PEAK_HEADER}\n{line}\n")
+                self.assert_stops(self.read_all, (path,), 1, *pm3(path, f"2 行目の {detail}"))
+
+    def test_ut_merge_peaks_012(self):  # trace: UT-merge_peaks-012
+        def after_header(*lines):
+            return "".join(f"{line}\n" for line in (PEAK_HEADER, *lines)).encode()
+
+        bom = b"\xef\xbb\xbf"
+        cases = (
+            ("a", b"", pm3, "見出しの行が無い"),
+            ("b", b"lat,lon,elev\n", pm3, "見出しの行が 10 列の並びでない: lat,lon,elev"),
+            ("c", bom + after_header(ROW_U), pm3, f"見出しの行が 10 列の並びでない: ﻿{PEAK_HEADER}"),
+            ("d", after_header(ROW_U.rsplit(",", 1)[0]), pm3, "2 行目の列の数が 9 で、見出しの行の 10 と違う"),
+            ("e", after_header("", ROW_U), pm3, "2 行目の列の数が 0 で、見出しの行の 10 と違う"),
+            (
+                "f",
+                after_header(edit_row(ROW_U, peak_lat='"35.36058364"x')),
+                pm3,
+                "2 行目を CSV として読めない: ',' expected after '\"'",
+            ),
+            ("g", "directory", pm2, "Is a directory"),
+            ("h", "missing", pm2, "No such file or directory"),
+            ("i", b"\xff\xfe", pm2, "UTF-8 として読めない"),
+        )
+        for label, content, message, detail in cases:
+            with self.subTest(label):
+                tmp = make_tmp(self)
+                path = os.path.join(tmp, "3-5338.csv")
+                if content == "directory":
+                    path = tmp
+                elif content != "missing":
+                    write_file(path, content)
+                self.assert_stops(self.read_all, (path,), 1, *message(path, detail))
+
+    def test_ut_merge_peaks_013(self):  # trace: UT-merge_peaks-013
+        second = edit_row(ROW_L, peak_lat="35.36058000", peak_lon="138.72781992")
+        path = write_file(os.path.join(make_tmp(self), "3-5338.csv"), f"{PEAK_HEADER}\n{ROW_L}\n{second}\n")
+        got = []
+
+        def read():
+            for row in merge_peaks.read_peak_rows(path, "3-5338", True):
+                got.append(row)
+
+        what, action = pm3(path, "2 行目と 3 行目が同じ Z15 の画素 (7426896, 3312429) の行")
+        self.assert_stops(read, (), 1, what, action)
+        self.assertEqual(got, [peak_row(ROW_L, PIXEL_L)])
+
+
+class PickRepresentativeTest(SameProcessTest):
+    def test_ut_merge_peaks_014(self):  # trace: UT-merge_peaks-014
+        cases = (
+            ("a", (U3, W5), U3, 1, True),
+            ("b", (U4, U3, W5), U3, 2, True),
+            ("c", (R_A, R_B), R_A, 1, False),
+            ("d", (R_A, R_D), R_D, 2, False),
+            ("e", (R_A, R_B, R_C), R_C, 1, False),
+            ("f", (U3, R_B), R_B, 1, True),
+            ("g", (R_E, R_F), R_F, 1, False),
+        )
+        for label, rows, rep, normal_count, normal_unresolved in cases:
+            for order, ordered in (("入力の順", rows), ("逆の順", rows[::-1])):
+                with self.subTest(label, order=order):
+                    table = {}
+                    for row in ordered:
+                        got = merge_peaks.pick_representative(table, row)
+                        self.assertIs(got, table)
+                    self.assertEqual(list(table), [PIXEL_U])
+                    entry = table[PIXEL_U]
+                    self.assertEqual(entry.rep, rep)
+                    self.assertEqual(entry.normal_count, normal_count)
+                    self.assertIs(entry.normal_unresolved, normal_unresolved)
+
+
+class DeriveStabilityTest(SameProcessTest):
+    def test_ut_merge_peaks_015(self):  # trace: UT-merge_peaks-015
+        def with_ids(row, ids):
+            return [dataclasses.replace(row, analysis_id=i) for i in ids]
+
+        south_west = dataclasses.replace(U3, peak_lat="0.50000000", peak_lon="100.50000000")
+        cases = (
+            ("a", with_ids(U3, EIGHT_IDS), TARGETS, ("8", "8", "unstable")),
+            ("b", [U3], TARGETS, ("1", "8", "unstable")),
+            ("c", with_ids(R_D, EIGHT_IDS), TARGETS, ("8", "8", "confirmed")),
+            ("d", [W5], TARGETS, ("0", "", "unstable")),
+            ("e", [R_B], TARGETS, ("0", "", "-")),
+            ("f", [*with_ids(R_D, EIGHT_IDS[:7]), *with_ids(U3, ["3-5439"])], TARGETS, ("8", "8", "unstable")),
+            ("g", with_ids(R_D, EIGHT_IDS[:7]), TARGETS, ("7", "8", "unstable")),
+            ("h", [R_A, R_C], TARGETS, ("1", "", "-")),
+            ("i", [south_west], {"0000", "0001", "0100", "0101"}, ("1", "4", "unstable")),
+        )
+        for label, rows, targets, want in cases:
+            with self.subTest(label):
+                table = make_table(*rows)
+                got = self.assert_returns(merge_peaks.derive_stability, table, targets)
+                self.assertIs(got, table)
+                entry = table[PIXEL_U]
+                self.assertEqual((entry.analysis_count, entry.expected_count, entry.stability), want)
+        with self.subTest("j"):
+            table = make_table(dataclasses.replace(U3, peak_lat="70.00000000", peak_lon="139.00000000"))
+            with self.assertRaises(ValueError):
+                merge_peaks.derive_stability(table, TARGETS)
+
+
+def table_of_ut16():
+    """UT 16 の表。"""
+    table = make_table(
+        peak_row(ROW_U, PIXEL_U),
+        peak_row(ROW_L, PIXEL_L),
+        peak_row(ROW_S, PIXEL_S),
+        peak_row(ROW_B10, PIXEL_B10),
+    )
+    return merge_peaks.derive_stability(table, TARGETS)
+
+
+def land_peak(lat, lon, line_no, path):
+    return merge_peaks.LandPeak("試験峰", lat, lon, line_no, path)
+
+
+def lw1(path, line_no, lat, lon):
+    return (
+        f"陸地最高峰リストの行の 30m 以内にピークが無い: {path} の {line_no} 行目 試験峰（{lat},{lon}）",
+        f"--mesh で範囲を絞った統合なら対処は要らない。全国の統合なら、{path} の {line_no} 行目の座標を確かめる",
+    )
+
+
+def lw2(path, line_no):
+    """行 L と同じ座標の行が、陸のコルで確定した行 L に当たったときの LW2。"""
+    return (
+        "陸地最高峰リストの行に当たったピークは陸のコルで確定しているので書き換えなかった: "
+        f"{path} の {line_no} 行目 試験峰（35.36058364,138.72781992）: "
+        "ピーク 35.36058364,138.72781992、コル 35.34308245,138.74884844 標高 1000.00",
+        f"{path} の {line_no} 行目が島の最高峰を指しているかを確かめる",
+    )
+
+
+def lp4(path, line_no, peaks):
+    """行 U と同じ座標のリストの行の LP4。"""
+    return (
+        "陸地最高峰リストの行の 30m 以内にピークが 2 つ以上ある: "
+        f"{path} の {line_no} 行目 試験峰（35.36058364,138.72739077）: {peaks}",
+        f"{path} の {line_no} 行目の座標を、当てたいピークの緯度経度に直してから、{RERUN}。"
+        "当たったピークどうしも 30m 以内にあって直せないときは、解析の欠陥として起票する",
+    )
+
+
+class ApplyLandPeaksTest(SameProcessTest):
+    def test_ut_merge_peaks_016(self):  # trace: UT-merge_peaks-016
+        path = os.path.join(make_tmp(self), "land.csv")
+        at_u = ("35.36058364", "138.72739077")
+        at_s = ("35.36058364", "138.77030611")
+        at_l = ("35.36058364", "138.72781992")
+        north_over = ("35.36085344", "138.72739077")
+        north_under = ("35.36085343", "138.72739077")
+        cases = (
+            ("a", [land_peak(*at_u, 2, path)], True, []),
+            ("b", [land_peak(*at_s, 2, path)], False, []),
+            ("c", [land_peak(*at_l, 2, path)], False, [lw2(path, 2)]),
+            ("d", [land_peak(*north_over, 2, path)], False, [lw1(path, 2, *north_over)]),
+            ("e", [land_peak(*north_under, 2, path)], True, []),
+            ("f", [land_peak(*at_u, 2, path), land_peak(*at_u, 3, path)], True, []),
+            ("g", [land_peak(*at_l, 2, path), land_peak(*at_l, 3, path)], False, [lw2(path, 2), lw2(path, 3)]),
+        )
+        for label, land, fixed, warnings in cases:
+            with self.subTest(label):
+                table = table_of_ut16()
+                want = copy.deepcopy(table)
+                if fixed:
+                    want[PIXEL_U].rep = dataclasses.replace(
+                        want[PIXEL_U].rep,
+                        key_col_resolved=True,
+                        col_elev="0.00",
+                        prominence="1500.00",
+                        col_lat="0.00000000",
+                        col_lon="0.00000000",
+                        col_margin_px="-1",
+                    )
+                    want[PIXEL_U].sea_fixed = True
+                self.assertEqual(self.assert_returns(merge_peaks.apply_land_peaks, table, land), warnings)
+                self.assertEqual(table, want)
+                if fixed:
+                    entry = table[PIXEL_U]
+                    self.assertEqual(
+                        (entry.rep.peak_lat, entry.rep.peak_lon, entry.rep.peak_elev, entry.rep.analysis_id),
+                        ("35.36058364", "138.72739077", "1500.00", "3-5338"),
+                    )
+                    self.assertEqual(
+                        (entry.analysis_count, entry.expected_count, entry.stability), ("1", "8", "unstable")
+                    )
+
+    def test_ut_merge_peaks_017(self):  # trace: UT-merge_peaks-017
+        path = os.path.join(make_tmp(self), "land.csv")
+        land = [land_peak("35.36058364", "138.72739077", 2, path)]
+        with self.subTest("a"):
+            table = table_of_ut16()
+            peaks = "、".join(
+                (
+                    "35.36058364,138.72739077 標高 1500.00 距離 30.00m",
+                    "35.36058364,138.72781992 標高 1600.00 距離 30.00m",
+                    "35.36058364,138.77030611 標高 800.00 距離 30.00m",
+                    "35.36023365,138.72739077 標高 1800.00 距離 30.00m",
+                )
+            )
+            with mock.patch.object(merge_peaks.cmp5_common, "great_circle_m", lambda *args: 30.0):
+                self.assert_stops(merge_peaks.apply_land_peaks, (table, land), 1, *lp4(path, 2, peaks))
+        with self.subTest("b"):
+            table = table_of_ut16()
+            want = copy.deepcopy(table)
+            over = math.nextafter(30.0, math.inf)
+            with mock.patch.object(merge_peaks.cmp5_common, "great_circle_m", lambda *args: over):
+                got = self.assert_returns(merge_peaks.apply_land_peaks, table, land)
+            self.assertEqual(got, [lw1(path, 2, "35.36058364", "138.72739077")])
+            self.assertEqual(table, want)
+
+    def test_ut_merge_peaks_018(self):  # trace: UT-merge_peaks-018
+        table = make_table(peak_row(ROW_U, PIXEL_U), peak_row(ROW_E2, PIXEL_E2))
+        path = write_file(
+            os.path.join(make_tmp(self), "land.csv"),
+            "name,peak_lat,peak_lon\n遠い峰,35.0,135.0\n試験峰,35.36058364,138.72739077\n",
+        )
+        land = self.assert_returns(merge_peaks.read_land_peaks, path)
+        peaks = "35.36058364,138.72739077 標高 1500.00 距離 0.00m、35.36058364,138.72747660 標高 1490.00 距離 7.78m"
+        # assert_stops は標準エラー出力の全体を照らすので、遠い峰の LW1 が出ないことも確かめる
+        self.assert_stops(merge_peaks.apply_land_peaks, (table, land), 1, *lp4(path, 3, peaks))
+
+
+class FilterByProminenceTest(SameProcessTest):
+    def test_ut_merge_peaks_019(self):  # trace: UT-merge_peaks-019
+        def resolved(prominence, analysis_id, pixel, is_normal=True):
+            line = edit_row(ROW_L, prominence=prominence, analysis_id=analysis_id)
+            return peak_row(line, pixel, is_normal)
+
+        def unresolved(analysis_id, pixel, is_normal):
+            return peak_row(edit_row(ROW_U, analysis_id=analysis_id), pixel, is_normal)
+
+        pixels = [(7426886 + i, 3312429) for i in range(6)]
+        k1, k2, k3, k4, k5, k6 = pixels
+        table = make_table(
+            resolved("150.00", "3-5338", k1),
+            resolved("149.99", "3-5338", k2),
+            resolved("140.00", "4-5338-NW", k3, False),
+            unresolved("3-5338", k4, True),
+            unresolved("4-5338-NW", k5, False),
+            resolved("150", "5-5338-SE", k6, False),
+        )
+        before = dict(table)
+        kept, dropped, wide_dropped = self.assert_returns(merge_peaks.filter_by_prominence, table, 150)
+        self.assertEqual(list(kept), [k1, k4, k5, k6])
+        for pixel in kept:
+            self.assertIs(kept[pixel], before[pixel])
+        self.assertEqual(dropped, 2)
+        self.assertEqual(wide_dropped, [before[k3]])
+        self.assertEqual(list(table), pixels)
+        self.assertEqual(table, before)
+
+
+def table_of_ut20():
+    """UT 20 の (a) の表。行 S・行 B10・行 L の代表をこの順に入れる。"""
+    return {
+        pixel: merge_peaks.PeakEntry(
+            rep=peak_row(line, pixel), analysis_count="1", expected_count="8", stability="confirmed"
+        )
+        for line, pixel in ((ROW_S, PIXEL_S), (ROW_B10, PIXEL_B10), (ROW_L, PIXEL_L))
+    }
+
+
+MERGED_HEADER = f"{PEAK_HEADER},analysis_count,expected_count,stability\n"
+
+
+class WriteMergedPeakTest(SameProcessTest):
+    def make_results(self):
+        results = os.path.join(make_tmp(self), "results")
+        os.mkdir(results)
+        return os.path.join(results, "merged_peak.csv")
+
+    def test_ut_merge_peaks_020(self):  # trace: UT-merge_peaks-020
+        with self.subTest("a"):
+            out_path = self.make_results()
+            write_file(out_path, "old")
+            write_file(out_path + ".tmp", "x")
+            self.assertEqual(self.assert_returns(merge_peaks.write_merged_peak, table_of_ut20(), out_path), 3)
+            want = MERGED_HEADER + "".join(f"{line},1,8,confirmed\n" for line in (ROW_L, ROW_S, ROW_B10))
+            self.assertEqual(Path(out_path).read_bytes(), want.encode("utf-8"))
+            self.assertFalse(os.path.lexists(out_path + ".tmp"))
+            self.assertIs(merge_peaks._replacing, True)
+        with self.subTest("b"):
+            out_path = self.make_results()
+            self.assertEqual(self.assert_returns(merge_peaks.write_merged_peak, {}, out_path), 0)
+            self.assertEqual(Path(out_path).read_bytes(), MERGED_HEADER.encode("utf-8"))
+
+    def test_ut_merge_peaks_021(self):  # trace: UT-merge_peaks-021
+        def stops(out_path, reason):
+            merge_peaks._replacing = False
+            self.assert_stops(
+                merge_peaks.write_merged_peak,
+                (table_of_ut20(), out_path),
+                1,
+                f"merged_peak.csv を書けない: {out_path}: {reason}",
+                f"{os.path.dirname(out_path)} の空きと権限を確かめてから、{RERUN}",
+            )
+
+        with self.subTest("a"):
+            stops(os.path.join(make_tmp(self), "results", "merged_peak.csv"), "No such file or directory")
+        with self.subTest("b"):
+            out_path = self.make_results()
+            os.mkdir(out_path)
+            stops(out_path, "Is a directory")
+            self.assertFalse(os.path.lexists(out_path + ".tmp"))
+            self.assertIs(merge_peaks._replacing, False)
+        with self.subTest("c"):
+            out_path = self.make_results()
+            write_file(out_path, "old")
+            with mock.patch("os.fsync", side_effect=OSError(28, "No space left on device")):
+                stops(out_path, "No space left on device")
+            self.assertFalse(os.path.lexists(out_path + ".tmp"))
+            self.assertEqual(Path(out_path).read_bytes(), b"old")
+
+
 def place_input(test: unittest.TestCase, kind: str, name: str, content: str) -> str:
     """UT 1.2「入力ファイルの開き方の置き方」の 4 つの置き方。呼ぶごとに <tmp> を作り直し、渡すパスを返す。"""
     tmp = make_tmp(test)
@@ -538,6 +995,14 @@ print(json.dumps([dataclasses.asdict(r) for r in rows]))
                     action = f"{path} の読み取りの権限と、UTF-8 で保存されていることを確かめてから、{RERUN}"
                 self.assertEqual(code, 1, err)
                 self.assertEqual(err, f"ERROR: {what}\n対処: {action}\n")
+        with self.subTest("e", func="read_peak_rows"):
+            path = place_input(self, "pipe", "3-5339.csv", "")
+            code, _, err = run_child(
+                self, f"import merge_peaks\nlist(merge_peaks.read_peak_rows({path!r}, '3-5339', True))\n"
+            )
+            what, action = pm2(path, "通常のファイルでない")
+            self.assertEqual(code, 1, err)
+            self.assertEqual(err, f"ERROR: {what}\n対処: {action}\n")
 
 
 if __name__ == "__main__":
