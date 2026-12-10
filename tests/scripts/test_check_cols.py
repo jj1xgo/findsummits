@@ -322,7 +322,7 @@ class WriteTest(SameProcessTest):
                 check_cols._replacing = False
                 tmp = make_tmp(self)
                 real_results = os.path.join(tmp, "results")
-                # (g) は out_dir に `<tmp>/link/../results` を渡す（リンクをたどると <tmp>/real/results で、作らない）
+                # (g) は out_dir に `<tmp>/link/../results` を渡す（リンクの先が無い）
                 results = os.path.join(tmp, "link", "..", "results") if label == "g" else real_results
                 n = 3 if label == "e" else 4
                 path = os.path.join(results, f"key_col_unresolved_peaks-{n}.csv")
@@ -339,8 +339,8 @@ class WriteTest(SameProcessTest):
                     write_file(results, "")
                 elif label == "g":
                     os.makedirs(real_results)
-                    os.makedirs(os.path.join(tmp, "real", "child"))
-                    os.symlink(os.path.join(tmp, "real", "child"), os.path.join(tmp, "link"))
+                    os.makedirs(os.path.join(tmp, "real", "results"))
+                    os.symlink(os.path.join(tmp, "real", "missing"), os.path.join(tmp, "link"))
                 what = f"key_col_unresolved_peaks-{n}.csv を書けない: {path}: {reasons[label]}"
                 redo = redo_phase2("") if label == "e" else redo_stage(4, "")
                 action = f"{results} の空きと権限を確かめてから、{redo}"
@@ -359,8 +359,9 @@ class WriteTest(SameProcessTest):
                     self.assertTrue(os.path.exists(tmp_path))
                     self.assertFalse(os.path.exists(path))
                 if label == "g":
-                    self.assertFalse(os.path.exists(os.path.join(real_results, "key_col_unresolved_peaks-4.csv")))
-                    self.assertFalse(os.path.exists(os.path.join(real_results, "key_col_unresolved_peaks-4.csv.tmp")))
+                    for d in (real_results, os.path.join(tmp, "real", "results")):
+                        self.assertFalse(os.path.exists(os.path.join(d, "key_col_unresolved_peaks-4.csv")))
+                        self.assertFalse(os.path.exists(os.path.join(d, "key_col_unresolved_peaks-4.csv.tmp")))
                 self.assertIs(check_cols._replacing, False)
 
 
@@ -643,10 +644,8 @@ class MainTest(unittest.TestCase):
                     log = t.log_lines()
                     self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {action}", kl3(n, peaks, peaks)])
                     assert_l3(self, log[-1], 1)
-        self.check_008_g()
 
-    def check_008_g(self):
-        """UT-check_cols-008 の (g): 引用の要る設定ファイルのパスを `{config_opt}` に入れる。"""
+        # (g): 引用の要る設定ファイルのパスを `{config_opt}` に入れる
         with self.subTest("g-5"):
             t = Tree(self)
             os.makedirs(f"{t.tmp}/a b")
