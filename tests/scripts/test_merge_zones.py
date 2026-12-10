@@ -291,9 +291,10 @@ class CheckLexemesTest(SameProcessTest):
             ("b", table_of(ROW_P, peak_lat="+35.36058364"), zn1("peak_lat", "+35.36058364")),
             ("c", table_of(ROW_P, peak_lon="0138.72739077"), zn1("peak_lon", "0138.72739077")),
             ("d", table_of(ROW_P, col_lon="+138.74884844"), zn1("col_lon", "+138.74884844")),
-            ("e", table_of(ROW_U, col_lat="+0"), None),
+            ("e", table_of(ROW_U, col_lat="+35.34308245", col_lon="+138.74884844"), None),
             ("f", table_of(ROW_S, col_lat="-0.0", col_lon="+0.00000000"), None),
-            ("g", table_of(ROW_P, col_lat="0.0"), None),
+            ("g", table_of(ROW_P, col_lat="+0", col_lon="+138.74884844"), None),
+            ("h", table_of(ROW_P, col_lat="+35.34308245", col_lon="+0"), None),
         )
         for label, table, want in cases:
             with self.subTest(label):
@@ -479,6 +480,15 @@ class BuildFeaturesTest(SameProcessTest):
         with self.subTest("c"):
             features = self.check((ROW_L, ROW_S2), [PIX_E2000, PIX_E1000], {PIX_E2000, PIX_E1000})
             self.assertEqual(len(features), 10)
+        # (d)(e) 片方だけ 0 のコル、(f) false の行で座標が 0 でない。どれも接続線とコルを出さない（Feature は 3 個）
+        for label, row, pix in (
+            ("d", replace_cols(ROW_L, col_lon="0"), PIX_E2000),
+            ("e", replace_cols(ROW_L, col_lat="-0.0"), PIX_E2000),
+            ("f", replace_cols(ROW_U, col_lat="35.34308245", col_lon="138.74884844"), PIX_G0),
+        ):
+            with self.subTest(label):
+                features = self.check((row,), [pix], set())
+                self.assertEqual(len(features), 3)
 
 
 class EncodeDepthTest(SameProcessTest):
