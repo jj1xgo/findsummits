@@ -9,6 +9,7 @@ import importlib
 import io
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -58,7 +59,8 @@ ROW_L = "35.36058364,138.81322145,1500.00,35.34308245,138.74884844,1000.00,500.0
 ROW_P = "35.36058364,138.72739077,1500.00,35.34308245,138.74884844,1000.00,500.00,true,20,3-5338,1,9,unstable"
 ROW_S2 = "35.36058364,138.77030611,800.00,35.34308245,138.74884844,1000.00,500.00,true,20,3-5338,1,9,unstable"
 ROW_M1 = ROW_P  # 行 L の座標を G0 にしたもの
-ROW_M2 = ROW_S2  # 行 L の座標を E1000 にしたもの
+# 行 L の座標を E1000 にしたもの
+ROW_M2 = "35.36058364,138.77030611,1500.00,35.34308245,138.74884844,1000.00,500.00,true,20,3-5338,1,9,unstable"
 ROW_M3 = ROW_L  # 行 L の座標を E2000 にしたもの
 
 # 画素（UT 7.3 の末尾の注）
@@ -115,7 +117,23 @@ def zone(pixel: tuple[int, int], kind: str, n: int, area_complete: bool = True) 
         "type": "Polygon",
         "coordinates": [[[JN(str(n)), JN("0")], [JN(str(n)), JN("1")], [JN(str(n)), JN("2")], [JN(str(n)), JN("0")]]],
     }
-    properties = {"feature_type": kind, "area_complete": area_complete, "n": JN(str(n))}
+    lon = {PIX_G0: "138.72739077", PIX_E10: "138.72781992", PIX_E1000: "138.77030611", PIX_E2000: "138.81322145"}[pixel]
+    if kind == cmp5_common.DELETE_ZONE:
+        style = {"_color": "#ef6c00", "_weight": JN("2"), "_opacity": JN("1"), "_fill": False}
+    else:
+        style = {
+            "_color": "#2e7d32",
+            "_weight": JN("1"),
+            "_opacity": JN("1"),
+            "_fillColor": "#2e7d32",
+            "_fillOpacity": JN("0.3"),
+        }
+    properties = {
+        "peak_lat": JN("35.36058364"),
+        "peak_lon": JN(lon),
+        "feature_type": kind,
+        "area_complete": area_complete,
+    } | style
     return cmp5_common.ZoneFeature(n, kind, pixel, area_complete, geometry, properties)
 
 
@@ -787,7 +805,7 @@ class Tree:
 
     @property
     def redo(self) -> str:
-        opt = f"scripts/run_pipeline.sh --config {self.tmp}/c.ini"
+        opt = "scripts/run_pipeline.sh --config " + shlex.quote(f"{self.tmp}/c.ini")
         return f"{opt} を --phase なしで起動して、フェーズ2 から通しでやり直す"
 
     def put_peaks(self, *rows: str):
@@ -908,12 +926,25 @@ class MainTest(unittest.TestCase):
 
     def test_ut_merge_zones_013(self):  # trace: UT-merge_zones-013
         both_p = [zone_line(LON_U, "delete_zone", "1"), zone_line(LON_U, "activation_zone", "2")]
-        for label in "abcd":
+        for label in "abcde":
             with self.subTest(label):
                 t = Tree(self)
                 write_file(t.out_path, "old")
-                if label == "a":
+                redo = t.redo
+                config = None
+                if label in "ae":
                     t.put_zones("3-5338.geojson", both_p)
+                    if label == "e":
+                        os.makedirs(f"{t.tmp}/a b")
+                        shutil.copy(f"{t.tmp}/c.ini", f"{t.tmp}/a b/c.ini")
+                        config = f"{t.tmp}/a b/c.ini"
+                        quoted = shlex.quote(config)
+                        redo = (
+                            f"scripts/run_pipeline.sh --config {quoted} を --phase なしで起動して、"
+                            "フェーズ2 から通しでやり直す"
+                        )
+                        if shlex.quote(t.tmp) == t.tmp:
+                            self.assertIn("'" + config + "'", redo)
                     what = f"merged_peak.csv が無い: {t.merged_path}"
                     items = (0, 0)
                 elif label == "b":
@@ -949,12 +980,12 @@ class MainTest(unittest.TestCase):
                         "2 行目の peak_lat が JSON の数の書き方でない: +35.36058364"
                     )
                     items = (0, 1)
-                code, _, err = t.run()
+                code, _, err = t.run(config=config)
                 self.assertEqual(code, 1, err)
                 self.assertEqual(t.out_text(), "old")
-                self.assertEqual(err, err_lines(what, t.redo))
+                self.assertEqual(err, err_lines(what, redo))
                 log = t.log_lines()
-                self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {t.redo}", zl2(*items)])
+                self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {redo}", zl2(*items)])
                 assert_l3(self, log[-1], 1)
 
     def test_ut_merge_zones_014(self):  # trace: UT-merge_zones-014
@@ -968,9 +999,11 @@ class MainTest(unittest.TestCase):
 
     def test_ut_merge_zones_015(self):  # trace: UT-merge_zones-015
         both_p = [zone_line(LON_U, "delete_zone", "1"), zone_line(LON_U, "activation_zone", "2")]
-        for label, args, n, files, false_n in (
-            ("a", (), ("1", "2"), 2, 0),
-            ("b", ("--mesh", "5339"), ("3", "4"), 1, 1),
+        for label, args, n, files, dz_c, az_c in (
+            ("a", (), ("1", "2"), 2, False, False),
+            ("b", ("--mesh", "5339"), ("3", "4"), 1, False, False),
+            ("c", ("--mesh", "5339"), ("3", "4"), 1, True, False),
+            ("d", ("--mesh", "5339"), ("3", "4"), 1, False, True),
         ):
             with self.subTest(label):
                 t = Tree(self)
@@ -978,16 +1011,17 @@ class MainTest(unittest.TestCase):
                 t.put_zones("3-5338.geojson", both_p)
                 t.put_zones(
                     "3-5339.geojson",
-                    [zone_line(LON_U, "delete_zone", "3", False), zone_line(LON_U, "activation_zone", "4", False)],
+                    [zone_line(LON_U, "delete_zone", "3", dz_c), zone_line(LON_U, "activation_zone", "4", az_c)],
                 )
                 code, _, err = t.run(*args)
                 self.assertEqual(code, 0, err)
-                complete = false_n == 0
-                dz = zone_line(LON_U, "delete_zone", n[0], complete)
-                az = zone_line(LON_U, "activation_zone", n[1], complete)
+                if label == "a":
+                    dz_c = az_c = True
+                dz = zone_line(LON_U, "delete_zone", n[0], dz_c)
+                az = zone_line(LON_U, "activation_zone", n[1], az_c)
                 want = collection([dz, az, link_line(LON_U), col_line(LON_U), peak_line(LON_U)])
                 self.assertEqual(t.out_text(), want)
-                self.assertEqual(t.log_lines()[-2], zl1(files, 1, false_n, false_n, (1, 1, 1, 1, 1)))
+                self.assertEqual(t.log_lines()[-2], zl1(files, 1, int(not az_c), int(not dz_c), (1, 1, 1, 1, 1)))
 
     def test_ut_merge_zones_016(self):  # trace: UT-merge_zones-016
         state_after = "merged_peak.geojson の置き換えに入った後に止まった（書き換えたかは分からない）"
@@ -1015,11 +1049,21 @@ class MainTest(unittest.TestCase):
             "        os.kill(os.getpid(), signal.SIGTERM)\n"
             "os.remove = fake_remove\n"
         )
+        replace_kill = (
+            "real_replace = os.replace\n"
+            "def fake_replace(src, dst, *a, **k):\n"
+            "    result = real_replace(src, dst, *a, **k)\n"
+            "    if os.path.basename(dst) == 'merged_peak.geojson':\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return result\n"
+            "os.replace = fake_replace\n"
+        )
         cases = {
             "a": (after_write.replace("SIGnnn", "SIGTERM"), 143, "SIGTERM"),
             "b": (after_write.replace("SIGnnn", "SIGINT"), 130, "SIGINT"),
             "c": (replace_fails, 1, None),
             "d": (replace_fails + kill_on_remove, 143, "SIGTERM"),
+            "e": (replace_kill, 143, "SIGTERM"),
         }
         for label, (patch, want_code, signame) in cases.items():
             with self.subTest(label):
@@ -1032,7 +1076,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual([n for n in os.listdir(f"{t.tmp}/data/results") if n.endswith(".tmp")], [])
                 lines = t.log_lines()
                 assert_l3(self, lines[-1], want_code, signame)
-                if label in "ab":
+                if label in "abe":
                     self.assertEqual(Path(t.out_path).read_bytes(), EMPTY_GEOJSON.encode("ascii"))
                     self.assertEqual([x for x in err.splitlines() if x.startswith("ERROR:")], [], err)
                     self.assertEqual(lines[-2], zl2(0, 0, state_after))

@@ -8,6 +8,7 @@ import importlib
 import io
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -314,12 +315,15 @@ class WriteTest(SameProcessTest):
             "d": "No space left on device",
             "e": "No space left on device",
             "f": "Not a directory",
+            "g": "No such file or directory",
         }
-        for label in "abcdef":
+        for label in "abcdefg":
             with self.subTest(label):
                 check_cols._replacing = False
                 tmp = make_tmp(self)
-                results = os.path.join(tmp, "results")
+                real_results = os.path.join(tmp, "results")
+                # (g) は out_dir に `<tmp>/link/../results` を渡す（リンクをたどると <tmp>/real/results で、作らない）
+                results = os.path.join(tmp, "link", "..", "results") if label == "g" else real_results
                 n = 3 if label == "e" else 4
                 path = os.path.join(results, f"key_col_unresolved_peaks-{n}.csv")
                 tmp_path = path + ".tmp"
@@ -333,6 +337,10 @@ class WriteTest(SameProcessTest):
                         patches.append(mock.patch("os.remove", side_effect=OSError(13, "Permission denied")))
                 elif label == "f":
                     write_file(results, "")
+                elif label == "g":
+                    os.makedirs(real_results)
+                    os.makedirs(os.path.join(tmp, "real", "child"))
+                    os.symlink(os.path.join(tmp, "real", "child"), os.path.join(tmp, "link"))
                 what = f"key_col_unresolved_peaks-{n}.csv を書けない: {path}: {reasons[label]}"
                 redo = redo_phase2("") if label == "e" else redo_stage(4, "")
                 action = f"{results} の空きと権限を確かめてから、{redo}"
@@ -350,6 +358,9 @@ class WriteTest(SameProcessTest):
                 if label == "d":
                     self.assertTrue(os.path.exists(tmp_path))
                     self.assertFalse(os.path.exists(path))
+                if label == "g":
+                    self.assertFalse(os.path.exists(os.path.join(real_results, "key_col_unresolved_peaks-4.csv")))
+                    self.assertFalse(os.path.exists(os.path.join(real_results, "key_col_unresolved_peaks-4.csv.tmp")))
                 self.assertIs(check_cols._replacing, False)
 
 
@@ -488,7 +499,7 @@ class Tree:
 
     @property
     def opt(self) -> str:
-        return f" --config {self.tmp}/c.ini"
+        return " --config " + shlex.quote(f"{self.tmp}/c.ini")
 
     def put_merged(self, *rows: str):
         write_file(self.merged_path, merged_text(*rows))
@@ -632,6 +643,33 @@ class MainTest(unittest.TestCase):
                     log = t.log_lines()
                     self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {action}", kl3(n, peaks, peaks)])
                     assert_l3(self, log[-1], 1)
+        self.check_008_g()
+
+    def check_008_g(self):
+        """UT-check_cols-008 の (g): 引用の要る設定ファイルのパスを `{config_opt}` に入れる。"""
+        with self.subTest("g-5"):
+            t = Tree(self)
+            os.makedirs(f"{t.tmp}/a b")
+            shutil.copy(f"{t.tmp}/c.ini", f"{t.tmp}/a b/c.ini")
+            conf = f"{t.tmp}/a b/c.ini"
+            code, _, err = run_proc(
+                self,
+                [sys.executable, f"{t.tmp}/src/scripts/check_cols.py", "--config", conf, "--n", "5"],
+                f"{t.tmp}/work",
+            )
+            self.assertEqual(code, 1, err)
+            opt = " --config " + shlex.quote(conf)
+            if shlex.quote(t.tmp) == t.tmp:
+                self.assertEqual(opt, " --config '" + conf + "'")
+            what = f"merged_peak.csv が無い: {t.merged_path}"
+            action = redo_missing(opt)
+            self.assertEqual(err, err_lines(what, action))
+            for other in (3, 5):
+                self.assertFalse(os.path.exists(t.list_path(other)))
+                self.assertFalse(os.path.exists(t.list_path(other) + ".tmp"))
+            log = t.log_lines()
+            self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {action}", kl3(5, 0, 0)])
+            assert_l3(self, log[-1], 1)
 
     def test_ut_check_cols_009(self):  # trace: UT-check_cols-009
         for label, n in (("a", "2"), ("b", "7")):
@@ -697,11 +735,21 @@ class MainTest(unittest.TestCase):
             "        os.kill(os.getpid(), signal.SIGTERM)\n"
             "os.remove = fake_remove\n"
         )
+        replace_kill = (
+            "real_replace = os.replace\n"
+            "def fake_replace(src, dst, *a, **k):\n"
+            "    result = real_replace(src, dst, *a, **k)\n"
+            "    if os.path.basename(dst) == 'key_col_unresolved_peaks-4.csv':\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return result\n"
+            "os.replace = fake_replace\n"
+        )
         cases = {
             "a": (after_write.replace("SIGnnn", "SIGTERM"), 143, "SIGTERM"),
             "b": (after_write.replace("SIGnnn", "SIGINT"), 130, "SIGINT"),
             "c": (replace_fails, 1, None),
             "d": (replace_fails + kill_on_remove, 143, "SIGTERM"),
+            "e": (replace_kill, 143, "SIGTERM"),
         }
         for label, (patch, want_code, signame) in cases.items():
             with self.subTest(label):
@@ -713,7 +761,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual([n for n in os.listdir(t.results) if n.endswith(".tmp")], [])
                 lines = t.log_lines()
                 assert_l3(self, lines[-1], want_code, signame)
-                if label in "ab":
+                if label in "abe":
                     self.assertEqual(Path(t.list_path()).read_bytes(), LIST_R.encode("utf-8"))
                     self.assertEqual(error_lines(err), [], err)
                     self.assertEqual(lines[-2], kl3(4, 5, 4, state_after))
