@@ -5638,7 +5638,7 @@ dominant_peak = min(candidates, key=key)
   - `_storage_prefix = 'findsummits:1:'`（世代のキーの接頭辞と保存の形の版。[HLD 4.19.2](30_HLD.md#4192-処理の流れ)の「ブラウザへの保存」）。
   - `_storage_key_re = /^findsummits:1:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/`（引き継ぎ元の候補にするキーの形。HLD の「`YYYY-MM-DDTHH:MM:SSZ` の形」。`[0-9]` は ASCII の数字だけに合い、全角の数字に合わない。旗の無い正規表現の `$` は文字列の末尾にだけ合うので、末尾の改行と空白を受けない。日付として正しいか〈月が 13 など〉は見ない。HLD は「形」とだけ書くため）。
 - 内部の定数（出力の群が使う）: `_list_columns`。[FR-012](20_SRS.md#fr-012-サミット一覧申請内容反映版生成)の出力カラムの表の 37 の名前をその順に並べた配列（`category`・`match_status`・`review_reason`・`review_group_id`・`review_decision`・`review_note`・`application_exclusion`・`exclusion_note`・`pending_match`・`pending_note`・`pending_return`・`stability`・`summit_code`・`summit_name`・`summit_name_jp`・`peak_lat`・`peak_lon`・`peak_elev`・`points`・`col_lat`・`col_lon`・`col_elev`・`prominence`・`key_col_resolved`・`col_margin_px`・`analysis_count`・`expected_count`・`sota_lat`・`sota_lon`・`sota_alt_m`・`sota_points`・`is_band_change_candidate`・`municipality`・`region_name`・`area_complete`・`dominant_peak_code`・`dominant_peak_dist_m`。37 の数を検算する）。`build_list_xlsx` が見出しの行にも使う。
-- 書けない文字列（`TextError`）: `{kind: 'unwritable_text', sheet: string, cell: string, problem: 'control_character' | 'too_long'}`（キーはこの順）。`sheet` は `'Sheet1'`（申請書）か `'サミット一覧'`（一覧）、`cell` は当たったセルの番地（`'I6'` など）。プログラムの誤りではなく、入力の値（利用者がビューアで書いた山岳名・根拠・メモなど）が XLSX に値を変えずに書けないことを示す（`build_application_xlsx` と `build_list_xlsx` の細部の「書けない文字列で止める」）。
+- 書けない文字列（`TextError`）: `{kind: 'unwritable_text', sheet: string, cell: string, row_label: string, problem: 'unwritable_character' | 'escape_sequence' | 'too_long', detail: string | null}`（キーはこの順）。`sheet` は `'Sheet1'`（申請書）か `'サミット一覧'`（一覧）、`cell` は当たったセルの番地（`'I6'` など）、`row_label` はその行の印（`_text_errors` に渡した `row_labels` の、その行の値）。`problem` と `detail` は `_text_problem` が返す値（`detail` は、`'unwritable_character'` なら `'U+000D'` の形、`'escape_sequence'` なら当たった字句、`'too_long'` なら null）。プログラムの誤りではなく、入力の値（利用者がビューアで書いた山岳名・根拠・メモ・除外の理由や、取り込んだ除外判断ファイルの理由など）が XLSX に値を変えずに書けないことを示す（[DEC199](30_HLD.md#4124-設計判断)「XLSX に値を変えずに書けない文字列で止める」。`build_application_xlsx` と `build_list_xlsx` の細部の「書けない文字列で止める」）。
 - XLSX の結果（`XlsxResult`）: `{ok: true, bytes: Uint8Array} | {ok: false, errors: Array<ProgramError | TextError>}`（キーはこの順）。`build_list_xlsx` が返し、`build_application_xlsx`・`build_evidence_zip` は、これを Promise で返す（`build_evidence_zip` の `bytes` は ZIP のバイト列）。
 - 内部の定数（申請書が使う）: `_application_header`。申請書の見出しのセルの番地と値の組の配列 13 個（`['A1', 'SOTA山岳データ修正案フォーマット']`・`['A3', 'アクション']`・`['B3', '既存山岳ID \nもしくは 県名']`（`ID` の後に半角の空白 1 つ、改行 1 つ）・`['C3', '変更前']`・`['F3', '変更後']`・`['I3', '変更の根拠、Webサイトなど補足状況']`・`['J3', 'MT使用欄']`・`['C4', '山岳名（日本語）']`・`['D4', '山岳名（英文読み）']`・`['E4', '標高m']`・`['F4', '山岳名（日本語）']`・`['G4', '山岳名（英文読み）']`・`['H4', '標高m']`。13 の数を検算する）。文字列は [HLD 4.11.2](30_HLD.md#4112-処理の流れ)の 5 と様式（`ref/SOTA-Summit-list-revision-request.xlsx`）の同じセルの値と 1 字も違えない。
 - 内部の定数（申請書が使う）: `_application_merges = ['A3:A4', 'B3:B4', 'C3:E3', 'F3:H3', 'I3:I4', 'J3:J4']`。
@@ -6262,7 +6262,7 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 [HLD 4.11.2](30_HLD.md#4112-処理の流れ)の 2「申請する行を残す」・3「列 A〜J の値を取る」である（[DEC118](30_HLD.md#4114-設計判断)「申請書の行は DEC97 の順のまま、申請する行だけを残す」）。`rows` が配列でなければ `TypeError` を投げる。
 
 1. **行を選ぶプロパティの確かめ**: すべての行（申請しない行も）の行を生む点について、`category`・`application_exclusion`・`pending_match`・`pending_return` のキーが `properties` にあるかを、この順に `Object.prototype.hasOwnProperty.call` で見る。無いキーごとに `{kind: 'row_missing_property', row, summit_code, index: row, feature_type, property}` を入れる（行の順、行の中はこの順）。1 件でもあれば、2・3 を行わずに `{ok: false, errors}` を返す（2 で残らない行の取り元を 3 で見ないため）。
-2. **申請する行を残す**: 行を生む点の `category` が `'add'`・`'band_change'`・`'delete'` のどれかで、`application_exclusion === ''` で、かつ「`pending_match === 'same'` で `pending_return === false`」ではない行を、`rows` の順のまま残す（[FR-011](20_SRS.md#fr-011-申請書-xlsx-生成)の申請出力の条件）。
+2. **申請する行を残す**: `_is_application_row(<行>)` が真の行を、`rows` の順のまま残す（[FR-011](20_SRS.md#fr-011-申請書-xlsx-生成)の申請出力の条件。条件は [`build_application_xlsx`](#build_application_xlsx) の細部の `_is_application_row`）。
 3. **列の値を取る**: 残した行ごとに、`category` で次の表の取り元から 10 の値を取る。「点」は行を生む点（`point`）、「AZ の中のサミットの点」は `az_summit`。値は加工せずに写す（H だけは下の floor）。表で「空」の列は null。
 
    | 列 | `add` | `band_change` | `delete` |
@@ -6292,7 +6292,7 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 
 1. `join_row_features(state, select_row_points(state))` を呼ぶ（`state` が配列でなければ、`select_row_points` が投げる `TypeError` で reject する）。`ok` が false なら `{ok: false, errors: <その errors>}` を返す。
 2. `build_application_rows(<1 の rows>)` を呼ぶ。`ok` が false なら `{ok: false, errors: <その errors>}` を返す。
-3. 書けない文字列を確かめる（下の「書けない文字列で止める」）: `_text_errors(<2 の rows>, 'Sheet1', 6, <添字 4・7 の数だけ数のセルにする関数>, <番地は 'ABCDEFGHIJ'[c] + <行番号>>)` が空でなければ `{ok: false, errors: <それ>}` を返す。
+3. 書けない文字列を確かめる（下の「書けない文字列で止める」）: `_text_errors(<2 の rows>, 'Sheet1', 6, <添字 4・7 の数だけ数のセルにする関数>, <番地は 'ABCDEFGHIJ'[c] + <行番号>>, _application_row_labels(<1 の rows>))` が空でなければ `{ok: false, errors: <それ>}` を返す。
 4. `_application_sheet(<2 の rows>)` で `Sheet1` を作り、`XLSX.utils.book_new()` のブックに `XLSX.utils.book_append_sheet(<ブック>, <シート>, 'Sheet1')` で 1 枚だけ足す（出典のシートは置かない。ブックに文書のプロパティ〈`Props`〉を付けない）。
 5. `_freeze_application_pane(_write_xlsx(<ブック>))` の結果（`XlsxResult`）を返す（`_write_xlsx` は [`build_list_xlsx`](#build_list_xlsx) の細部）。
 
@@ -6300,7 +6300,7 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 
 - `_application_sheet(rows: Array<Array<*>>) -> object`（SheetJS のシートのオブジェクト）:
   - `_application_header` の 13 のセルを、文字列のセル `{t: 's', v: <値>}` で置く（2 行目と 5 行目は置かない）。
-  - `rows` の `k` 番目の行（0 から）を行番号 `k + 6` に、列 A〜J（値の添字 0〜9）の順に置く。値 `v` が null か空文字ならセルを置かない（[DEC112](30_HLD.md#4124-設計判断)「空文字と null はどちらも空のセルにする」。`build_application_rows` で空とした列も null）。列 E（添字 4）と列 H（添字 7）で `typeof v === 'number'` なら数のセル `{t: 'n', v}`（表示形式を付けない）。ほかは文字列のセルで、`v` が文字列ならそのまま、ほかは `String(v)` を `{t: 's', v}` に入れる（列 E・H の数でない値も文字列のセル）。I 列の改行は文字列のまま。
+  - `rows` の `k` 番目の行（0 から）を行番号 `k + 6` に、列 A〜J（値の添字 0〜9）の順に置く。値 `v` が null か空文字ならセルを置かない（[DEC112](30_HLD.md#4124-設計判断)「空文字と null はどちらも空のセルにする」。`build_application_rows` で空とした列も null）。列 E（添字 4）と列 H（添字 7）で `typeof v === 'number'` なら数のセル `{t: 'n', v}`（表示形式を付けない）。ほかは文字列のセルで、`v` が文字列ならそのまま、ほかは `String(v)` を `{t: 's', v}` に入れる（列 E・H の数でない値も文字列のセル）。I 列の改行（LF）は文字列のまま（CR は「書けない文字列で止める」で止まる）。
   - `'!ref'` を、行が 1 以上なら `'A1:J' + (rows.length + 5)`、0 なら `'A1:J4'` にする。
   - `'!merges'` を `_application_merges.map(function (a) { return XLSX.utils.decode_range(a); })` にする（`map` に `XLSX.utils.decode_range` を直に渡さない。`map` は 2 つ目の引数に添字を渡すため）。
 - `_insert_freeze_pane(xml: string) -> {ok: true, xml: string} | {ok: false, count: number}`（同期。JSZip を使わない。UT から直に呼ぶので名前と形を変えない）:
@@ -6315,14 +6315,17 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 
 `<sheetView` の数が 1 でないときは、2 以上でも止める（最初の 1 つに足さない）。版を固定した出力では 1 つだけで、2 つ以上は出力の形が変わった印のため。
 
-**書けない文字列で止める**: 申請書と一覧のセルに文字列として書く値（文字列のセルにする値。`String(v)` にした後の字句。数のセルにする数、真偽値、null、空文字は見ない。見出しは定数なので見ない）が、次のどちらかに当たれば、すべての行を見てから、当たったセルを行の順・行の中は列の順にすべて並べて止める（`{ok: false, errors: Array<TextError>}`）。シートは作らない。
+**書けない文字列で止める**（[DEC199](30_HLD.md#4124-設計判断)「XLSX に値を変えずに書けない文字列で止める」）: 申請書と一覧のセルに文字列として書く値（文字列のセルにする値。`String(v)` にした後の字句。数のセルにする数、真偽値、null、空文字は見ない。見出しは定数なので見ない）が `_text_problem` に当たれば、すべての行を見てから、当たったセルを行の順・行の中は列の順にすべて並べて止める（`{ok: false, errors: Array<TextError>}`）。シートは作らない。
 
-- `_text_problem(value: string) -> 'control_character' | 'too_long' | null`: 正規表現 `/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/` に当たれば `'control_character'`（openpyxl 3.1.5 の `ILLEGAL_CHARACTERS_RE` と同じ範囲。タブ・LF・CR は当たらない）、`value.length > 32767` なら `'too_long'`（`length` は UTF-16 の単位の数。SheetJS CE 0.20.3 が `Text length must not exceed 32767 characters` で例外を投げる条件と同じ。32,767 ちょうどは書ける）、どちらでもなければ null を返す。制御文字を先に見る（両方に当たる値は `'control_character'` だけ）。
-- `_text_errors(rows: Array<Array<*>>, sheet: string, first_row: number, is_number_cell: function(number) -> boolean, cell_name: function(number, number) -> string) -> Array<TextError>`: `rows` の `r` 番目の行の列の添字 `c` の値 `v` について、null・空文字・真偽値と、`typeof v === 'number'` で `is_number_cell(c)` が真のものを飛ばす。ほかは `_text_problem(<v が文字列ならそのまま、ほかは String(v)>)` が null でなければ `{kind: 'unwritable_text', sheet, cell: cell_name(r + first_row, c), problem}` を足す。申請書は `first_row` が 6、列の番地が `'ABCDEFGHIJ'[c] + <行番号>`、数のセルは添字 4・7。一覧は `first_row` が 2、列の番地が `XLSX.utils.encode_cell({r: <行番号> - 1, c})`、数のセルはどの列も。
-- 順: 結び付かない行とプロパティの欠け（`ProgramError`）があれば、それだけを返し、書けない文字列は見ない（プログラムの誤りを先に直すため。[7.5](#75-match_summits)の XS1 と XS2 と同じ順）。
-- 理由: SheetJS CE 0.20.3 は、制御文字を `_x000b_` の形に書き換えて書き（SheetJS で読み返すと元に戻るが、openpyxl では `_x000b_` の字句のまま読める）、32,768 字以上では例外を投げる。値を黙って変えず、ライブラリの例外の生の出力にもしないため、[7.5](#75-match_summits)の XS2 と同じ扱いにそろえる。
-- 暫定: [HLD 4.11.3](30_HLD.md#4113-異常系)・[4.12.3](30_HLD.md#4123-異常系)・[4.21.3](30_HLD.md#4213-異常系)と [FR-011](20_SRS.md#fr-011-申請書-xlsx-生成)・[FR-012](20_SRS.md#fr-012-サミット一覧申請内容反映版生成)・[FR-021](20_SRS.md#fr-021-申請エビデンス-zip-生成)は、入力データ起因の異常系を持たないとしていて、この場面の行が無い。7.5 と同じく HLD と SRS は直さず、この止まり方は LLD の暫定の扱いとし、扱いは [#330](https://github.com/jj1xgo/findsummits/issues/330)「SOTA サミットリストなどの文字列が XLSX に値を変えずに書けないときの扱いを HLD 4.9.3 に決める」で決める。
-- 誤りの位置は、セルの番地で示す。申請書の行の値は `build_application_rows` が申請する行だけに絞った後の配列で、行を生む点の位置を持たないため。番地なら、利用者が出力の様式の上で場所を言える。
+- 内部の定数: `_unwritable_char_re = /[\u0000-\u0008\u000b-\u001f\ud800-\udfff\u{FFFE}\u{FFFF}]/u`（DEC199 の (1)。`u` の旗で対のサロゲートを 1 つの符号位置として読むので、`\ud800-\udfff` に合うのは対になっていないサロゲートだけ。`u` を外すと絵文字の半分に合う）、`_escape_lexeme_re = /_[xX][0-9A-Fa-f]{4}_|&(?:[Qq][Uu][Oo][Tt]|[Aa][Pp][Oo][Ss]|[Gg][Tt]|[Ll][Tt]|[Aa][Mm][Pp]|#[Xx]?[0-9A-Fa-f]+);|<!\[CDATA\[/`（同じく (2)。旗は持たない。大文字小文字は文字クラスで書く）、`_cell_text_max = 32767`（同じく (3)）。
+- `_text_problem(value: string) -> {problem: 'unwritable_character' | 'escape_sequence' | 'too_long', detail: string | null} | null`（キーはこの順）: 次の順に見て、最初に当たったものを返す。(1) `m = _unwritable_char_re.exec(value)` が null でなければ `{problem: 'unwritable_character', detail: 'U+' + value.codePointAt(m.index).toString(16).toUpperCase().padStart(4, '0')}`。(2) `m = _escape_lexeme_re.exec(value)` が null でなければ `{problem: 'escape_sequence', detail: m[0]}`。(3) `value.length > _cell_text_max`（`length` は UTF-16 の単位の数。SheetJS CE 0.20.3 が `Text length must not exceed 32767 characters` で例外を投げる条件と同じ）なら `{problem: 'too_long', detail: null}`。どれでもなければ null。2 つの正規表現は `g` の旗を持たないので、`exec` はいつも値の先頭から探す（値の中で最初に当たったものになる）。
+- `_text_errors(rows: Array<Array<*>>, sheet: string, first_row: number, is_number_cell: function(number) -> boolean, cell_name: function(number, number) -> string, row_labels: Array<string>) -> Array<TextError>`: `rows` の `r` 番目の行の列の添字 `c` の値 `v` について、null・空文字・真偽値と、`typeof v === 'number'` で `is_number_cell(c)` が真のものを飛ばす。ほかは `p = _text_problem(<v が文字列ならそのまま、ほかは String(v)>)` が null でなければ `{kind: 'unwritable_text', sheet, cell: cell_name(r + first_row, c), row_label: row_labels[r], problem: p.problem, detail: p.detail}` を足す。申請書は `first_row` が 6、列の番地が `'ABCDEFGHIJ'[c] + <行番号>`、数のセルは添字 4・7、`row_labels` は `_application_row_labels(<1 の rows>)`（`rows` と同じ長さ）。一覧は `first_row` が 2、列の番地が `XLSX.utils.encode_cell({r: <行番号> - 1, c})`、数のセルはどの列も、`row_labels` は `rows` の各行に `_list_row_label` を当てた配列。
+- `_is_application_row(row: JoinedRow) -> boolean`: 行を生む点（`row.point.feature`）の `properties` の `category` が `'add'`・`'band_change'`・`'delete'` のどれかで、`application_exclusion === ''` で、かつ「`pending_match === 'same'` で `pending_return === false`」ではないとき真（[FR-011](20_SRS.md#fr-011-申請書-xlsx-生成)の申請出力の条件。[`build_application_rows`](#build_application_rows) の 2 と `_application_row_labels` が同じ条件を使う）。
+- `_application_row_labels(rows: Array<JoinedRow>) -> Array<string>`: `rows`（`build_application_xlsx` の 1 の結んだ行）のうち `_is_application_row` が真の行を、並びのまま、アクションと行を生む点の `summit_code` を `・` でつないだ文字列にする。アクションは `category` が `'add'` なら `追加`、`'band_change'` なら `変更`、`'delete'` なら `削除`。`summit_code` が null か空文字なら `なし`（例 `追加・T-001`、`削除・JA/SO-001`）。`build_application_rows` の 2 と同じ行を同じ順に残すので、k 番目が申請書の k 番目の行の印になる。追加の行も仮サミットコードで示すので、同じ県の追加の行どうしも分かれる（申請書の B 列は県名で、仮サミットコードを書かない。[FR-011](20_SRS.md#fr-011-申請書-xlsx-生成)の ※6）。
+- `_list_row_label(row: Array<*>) -> string`: 添字 12（`summit_code`）の値が null でも空文字でもなければ、その値。そうでなければ `なし`（行を生む点はどれも `summit_code` を持つので、ふだんは当たらない）。
+- 順: 結び付かない行とプロパティの欠け（`ProgramError`）があれば、それだけを返し、書けない文字列は見ない（プログラムの誤りを先に直すため。示すものは [7.5](#75-match_summits)の XS1 と XS2 と同じ。7.5 は書けない文字列も確かめてから XS1 だけを示す）。
+- 理由: SheetJS CE 0.20.3 は、制御文字と CR と U+FFFE を `_x000d_` の形の字句にして書き（`openpyxl` では字句のまま読める。U+FFFE は SheetJS で読み返しても別の値になる）、対になっていないサロゲートを隣の文字を巻き込んで崩し、`_x0041_` の形の字句を字句のまま書いて読み返すと別の文字（`A`）にし、文字参照の形と `<![CDATA[` を SheetJS で読み返すと別の値にし（`x&amp;y` は `x&y`、`<![CDATA[A]]>` は `A`。`openpyxl` で読めば元の値）、32,768 単位以上では例外を投げる。値を黙って変えず、ライブラリの例外の生の出力にもしないため、[7.5](#75-match_summits)の XS2 と同じ範囲で止める（DEC199）。
+- 誤りの位置は、セルの番地と行の印で示す。止まったときは XLSX を作らないので、番地だけでなく、利用者がビューアで値を探せる行の印（行を生む点の `summit_code`）を添える。申請書の行の値は `build_application_rows` が申請する行だけに絞った後の配列で、行を生む点を持たないので、申請書の行の印は 1 の結んだ行から `_application_row_labels` で作る。
 
 決定性: 同じ現在の状態から、同じバイト列を返す（端末の時刻と時差によらない）。`Props` を付けず、SheetJS CE の XLSX の中のエントリの時刻は空で、書き直したエントリの時刻を元のままにし、フォルダのエントリを足さないため（ADR-HLD-010 と調査の記録〈`docs/decisions/research/library-file-scheme-probe.md`〉）。メモリ: ブック・シート・展開した XML を関数の中だけで持ち、返すのはバイト列だけ（HLD 4.11.2 のメモリ）。
 
@@ -6359,7 +6362,7 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 
 1. `join_row_features(state, select_row_points(state))` を呼ぶ（`state` が配列でなければ `select_row_points` が `TypeError` を投げる）。`ok` が false なら `{ok: false, errors: <その errors>}` を返す。
 2. `build_list_rows(<1 の rows>)` を呼ぶ。`ok` が false なら `{ok: false, errors: <その errors>}` を返す。
-3. 書けない文字列を確かめる（[`build_application_xlsx`](#build_application_xlsx) の細部の「書けない文字列で止める」）: `_text_errors(<2 の rows>, 'サミット一覧', 2, <どの列の添字でも真を返す関数>, <番地は XLSX.utils.encode_cell({r: <行番号> - 1, c})>)` が空でなければ `{ok: false, errors: <それ>}` を返す。
+3. 書けない文字列を確かめる（[`build_application_xlsx`](#build_application_xlsx) の細部の「書けない文字列で止める」）: `_text_errors(<2 の rows>, 'サミット一覧', 2, <どの列の添字でも真を返す関数>, <番地は XLSX.utils.encode_cell({r: <行番号> - 1, c})>, <2 の rows の各行に _list_row_label を当てた配列>)` が空でなければ `{ok: false, errors: <それ>}` を返す。
 4. `_list_sheet(<2 の rows>)` で 1 枚目のシートを作る。
 5. `XLSX.utils.book_new()` でブックを作り、`XLSX.utils.book_append_sheet(<ブック>, <4 のシート>, 'サミット一覧')`、続けて `XLSX.utils.book_append_sheet(<ブック>, {A1: {t: 's', v: _source_sheet_text}, '!ref': 'A1'}, '出典')` で 2 枚を足す。ブックに文書のプロパティ（`Props`）を付けない（作成日時が入らないように。調査の記録〈`docs/decisions/research/library-file-scheme-probe.md`〉）。
 6. `{ok: true, bytes: _write_xlsx(<ブック>)}` を返す。
@@ -6369,7 +6372,7 @@ HLD 4.19.2 の「除外判断を読み込む」の 4 である。`current` は�
 - `_write_xlsx(wb: object) -> Uint8Array`: `new Uint8Array(XLSX.write(wb, {type: 'array', bookType: 'xlsx', compression: true}))` を返す（`type: 'array'` は `ArrayBuffer` を返すので `Uint8Array` で包む。`compression: true` は DEFLATE。ほかのオプションを付けない）。申請書と一覧の両方が使う。
 - `_list_sheet(rows: Array<Array<*>>) -> object`（SheetJS のシートのオブジェクト）:
   - 1 行目（行の添字 0）に、`_list_columns` の 37 の名前を順に文字列のセルで置く。セルの番地は `XLSX.utils.encode_cell({r, c})`（`r`・`c` は 0 から）。
-  - `rows` の `k` 番目の行（0 から）を行の添字 `k + 1` に、列の添字 `c`（0〜36）の順に置く。値 `v` が null か空文字ならセルを置かない（DEC112）。`typeof v === 'number'` なら数のセル `{t: 'n', v}` にし、その列の名前（`_list_columns[c]`）が `_list_number_formats` のキーなら `z: <その値>` を足す（キーの順は `t`・`v`・`z`）。`typeof v === 'boolean'` なら文字列のセル `{t: 's', v: v ? 'true' : 'false'}`。ほかは文字列のセル `{t: 's', v: <v が文字列ならそのまま、ほかは String(v)>}`（改行は文字列のまま）。
+  - `rows` の `k` 番目の行（0 から）を行の添字 `k + 1` に、列の添字 `c`（0〜36）の順に置く。値 `v` が null か空文字ならセルを置かない（DEC112）。`typeof v === 'number'` なら数のセル `{t: 'n', v}` にし、その列の名前（`_list_columns[c]`）が `_list_number_formats` のキーなら `z: <その値>` を足す（キーの順は `t`・`v`・`z`）。`typeof v === 'boolean'` なら文字列のセル `{t: 's', v: v ? 'true' : 'false'}`。ほかは文字列のセル `{t: 's', v: <v が文字列ならそのまま、ほかは String(v)>}`（改行〈LF〉は文字列のまま。CR は「書けない文字列で止める」で止まる）。
   - `'!ref'` を `'A1:' + XLSX.utils.encode_cell({r: rows.length, c: 36})` にする（行が 0 なら `'A1:AK1'`）。
 
 決定性: 同じ現在の状態から、同じバイト列を返す（端末の時刻と時差によらない）。理由は `build_application_xlsx` と同じ（`Props` を付けず、SheetJS CE の XLSX の中のエントリの時刻は空のため）。メモリ: ブックとシートは関数の中だけで持ち、返すのはバイト列だけ（HLD 4.12.2 のメモリ）。
@@ -6829,7 +6832,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
 
 #### 9.1.5 UT 候補
 
-ケースは単体テスト仕様書の [9.1](50_UT.md#91-index_calc)（`UT-index_calc-001`〜`UT-index_calc-097`）にある。
+ケースは単体テスト仕様書の [9.1](50_UT.md#91-index_calc)（`UT-index_calc-001`〜`UT-index_calc-098`）にある。
 
 ### 9.2 `index_screen`
 
@@ -7284,7 +7287,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
    - 1 行目は `SheetJS: <印の文字>`、2 行目は `JSZip: <印の文字>`。印の文字は [9.2.4](#924-メッセージ文面)の `読み込み中`・`使える`・`使えない`。
    - 3 行目は案内。どちらかが `'unavailable'` なら「ページを開き直す」、そうでなければ（読み込み中だけなら）「読み込みが終わってから押し直す」。
 6. プログラムの誤り（HLD の 2）: `_derived.errors` が空でなければ、`notify('stop', {title: <「プログラムの誤りで出力できない」の題>, lines: <誤りごとに _program_error_text(e)>})` を出して終える。確認画面は出さない。
-   - 内部の関数 `_program_error_text(e: ProgramError | TextError) -> string` は、9.1.2 の 7 つの `ProgramError` の `kind` と `TextError` の `'unwritable_text'` ごとに、[9.2.4](#924-メッセージ文面)の文に識別値（位置・コード・プロパティの名前・シートとセル）を入れる。知らない `kind` は、`<kind>` の字句をそのまま入れた文にする。
+   - 内部の関数 `_program_error_text(e: ProgramError | TextError) -> string` は、9.1.2 の 7 つの `ProgramError` の `kind` と `TextError` の `'unwritable_text'` ごとに、[9.2.4](#924-メッセージ文面)の文に識別値（位置・コード・プロパティの名前・シートとセルと行の印）を入れる。知らない `kind` は、`<kind>` の字句をそのまま入れた文にする。
 7. 警告（HLD の 3・4）: `w = collect_export_warnings(_derived.state, _derived.ledger, _derived.pending_returns, _derived.parent_pending_deletes, kind)`。`w` が空なら確かめない。空でなければ、確認のオーバーレイを出して答えを待つ。
    - `_show_overlay(<組み立て>, <on_discard>)` を使い、箱は `confirm_inherit` と同じ形にする（`<div class="overlay-box" role="alertdialog" aria-modal="true">`、`<h2 class="overlay-title">`、`<ul class="overlay-lines">`、ボタン `<button type="button" class="overlay-button" data-action="<名>">`）。
    - 題は [9.2.4](#924-メッセージ文面)の「出力の前の確認」（kind ごと）。行は警告ごとに、`_warning_text(w_i)` で作った文を 1 行ずつ。ボタンは `data-action="export"` の `出力する`、`data-action="cancel"` の `やめる` の順。
@@ -7293,7 +7296,7 @@ HLD 4.19.2 の「等高線」の読んだタイルの記録と、「ブラウザ
 8. 作る（HLD の 5）: `notify('result', {text: <「作っています」>})` を出してから作る。
    - `'application'` なら `r = await build_application_xlsx(_derived.state)`、`'evidence'` なら `r = await build_evidence_zip(_derived.state, _batch.metadata, time)`。
    - 例外か reject を受けたら、`notify('stop', {title: <「作れなかった」の題。kind ごと>, lines: [<止めた理由の行>]})` を出して終える。止めた理由の行は、例外の `message` が空でない文字列ならその値、そうでなければ `String(<例外>)`。9.1 の出力の群の (3)（ライブラリの中の想定外の失敗）に当たり、画面が示して止める。
-   - `r.ok` が偽なら、`notify('stop', {title: <6 と同じ題>, lines: <r.errors の要素ごとに _program_error_text>})` を出して終える。
+   - `r.ok` が偽なら、`r.errors` の要素がどれも `TextError`（`kind` が `'unwritable_text'`）のときは、`notify('stop', {title: <「書けない値で出力できない」の題>, lines: <r.errors の要素ごとに _program_error_text で作った行の後に、「書けない値で出力できない」の案内の行を 1 つ足したもの>})`、そうでなければ `notify('stop', {title: <6 と同じ題>, lines: <r.errors の要素ごとに _program_error_text>})` を出して終える。`build_application_xlsx`・`build_list_xlsx` は、`ProgramError` があれば `TextError` を混ぜないので、2 つが混ざった配列は来ない。
    - `r.ok` が真なら `_download(<名前>, r.bytes, <型>)` を呼び、「作った」を `notify('result', …)` で出す。
      - 名前: `sota_revision_request_<YYYYMMDD>.xlsx`、または `sota_evidence_<YYYYMMDD>.zip`。`YYYYMMDD` は `time` の端末の現地時刻の年月日（`getFullYear`・`getMonth() + 1`・`getDate()` を 0 で埋める。[DEC119](30_HLD.md#4114-設計判断)「ファイル名の日付はエクスポートした日の端末の現地時刻」・[DEC122](30_HLD.md#4214-設計判断)「ZIP の名前の日付は端末の現地時刻」）。
      - 型: `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`、または `application/zip`。
@@ -7784,6 +7787,7 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 7 �
 | 当てなかった名前と根拠（結果） | `名前と根拠を当てなかった（対象が見つからない）: <識別>`。識別は `_record_label` |
 | 出力できない題と行（`run_export` の 5） | 題 `申請書を出力できません`・`申請エビデンスを出力できません`。行 `SheetJS: <印の文字>`・`JSZip: <印の文字>`、案内 `ページを開き直してください`（どちらかが `使えない`）・`読み込みが終わってから押し直してください`（読み込み中だけ） |
 | プログラムの誤りで出力できない題 | `プログラムの誤りのため出力できません` |
+| 書けない値で出力できない題と案内（`run_export` の 8） | 題 `書けない値があるため出力できません`、案内の行 `ビューアで当たった値を直すか、値を取り込んだファイルを直して取り込み直してから、押し直してください` |
 | 出力の前の確認の題とボタン | 題 `申請書を出力する前に確認してください`・`申請エビデンスを出力する前に確認してください`、ボタン `出力する`・`やめる` |
 | 作成中（ボタンの字） | `作成中` |
 | 作成中（結果） | `エクスポートを作っています。終わるまでお待ちください` |
@@ -7808,7 +7812,7 @@ HLD 3.7.3 の「地図の描画」の表のうち置き場が「画面」の 7 �
 | `missing_category` | `カテゴリが無い: 位置 <index>・<feature_type>・<summit_code>` |
 | `bad_category` | `カテゴリの値が決まりに合わない: 位置 <index>・<feature_type>・<summit_code>・<JSON.stringify(category)>` |
 | `freeze_pane_failed` | `申請書のウィンドウ枠の固定を書けない: <reason の文>`。`reason` の文は `not_zip` が `ZIP として開けない`、`no_sheet` が `シートが無い`、`sheet_view_count` が `シートの表示の要素が 1 つでない（<count> 個）` |
-| `unwritable_text` | `書けない文字: <sheet> の <cell>（<problem の文>）`。`problem` の文は `control_character` が `制御文字を含む`、`too_long` が `長すぎる` |
+| `unwritable_text` | `書けない値: <sheet> の <cell>（<row_label> の行）: <problem の文>`。`problem` の文は、`unwritable_character` が `書けない文字 <detail> を含む`、`escape_sequence` が `別の文字と読まれる字句 <detail> を含む`、`too_long` が `32767 字を超える`（[7.5.4](#754-メッセージ文面)の XS2 の `{why}` と同じ字句） |
 | 知らない `kind` | `未知の誤り: <kind>` |
 
 警告の行（`_warning_text`。[9.2.3](#923-関数の細部)の `run_export` の 7。`items` の要素のキーは 9.1 の `collect_export_warnings` の表。`<コード>` は `summit_code` で、`null` なら `コードなし`。`<座標>` は `緯度 <lat>・経度 <lon>`（`<lat>`・`<lon>` は `String(<数>)`。例: `35.75` は `35.75`、`139` は `139`。`_record_label` と同じ文字にする）。`<件の識別>` は `exclusion_note_missing` の行だけが使い、`target` が `'existing'` なら `summit_code`、`'new'` なら `<コード>（<座標>）`〈新設は今の仮サミットコードの `summit_code`〉で、`_record_label` を使わない。`<識別>` は `exclusion_not_applied`・`pending_return_not_applied` の行だけが使い、要素の `target` によらず `_record_label(<要素>)` の文字列をそのまま使う（`target` が `'new'` でも `<コード>（<座標>）` にしない。例: `exclusion_not_applied` で `target` が `'new'`・`lat` が 35.75・`lon` が 139.25・理由が `target_missing` の要素 1 件は `未適用の除外判断: 1 件（新設 緯度 35.75・経度 139.25 の追加: 対象不在）`）。`<台帳の理由>` は上の表の「台帳の理由」の字句。どの行も件数は `count`）:
