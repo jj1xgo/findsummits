@@ -129,6 +129,68 @@ def ux1(directory):
     )
 
 
+def ux2_action(path):
+    """UT 7.5 の UX2 の 2 行目。"""
+    return f"{path} の読み取りの権限を確かめてから、{RERUN4}"
+
+
+# UT 7.5 の共通の準備「登録変更リストの XHTML」。値は XML の字句のまま埋める（012 (g) の <br/> を含む）
+XHTML_HEAD = '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><table><tbody>'
+XHTML_TAIL = "</tbody></table></body></html>"
+
+
+def tr(*cells):
+    """<td> の並びの <tr>。cells は <td> の中身。"""
+    return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+
+
+def xhtml(*rows):
+    """xhtml(*rows)。rows は <tr> の文字列（head() は 2 行分）。"""
+    return XHTML_HEAD + "".join(rows) + XHTML_TAIL
+
+
+def title(y):
+    return tr("", f"{y}年", "山岳データ登録変更リスト")
+
+
+def upd(d):
+    return tr("", d, "Update")
+
+
+def marker():
+    return tr("", "", "↑↑↑↑↑ ここまでは2025年7月1日版に反映済 ↑↑↑↑↑")
+
+
+def head():
+    """見出しの 2 行。"""
+    row1 = (
+        '<tr><td rowspan="2">アクション</td><td rowspan="2">既存山岳ID もしくは 県名</td>'
+        '<td colspan="3">変更前</td><td colspan="3">変更後</td><td rowspan="2">備考</td>'
+        '<td rowspan="2">申請者・申請日</td><td colspan="6">新規追加詳細</td></tr>'
+    )
+    names = ("山岳名(日本語)", "山岳名(英文読み)", "標高m") * 2
+    row2 = tr(*names, "位置", "所在地", "コル位置", "比較SOTA-ID", "コル標高", "プロミネンス")
+    return row1 + row2
+
+
+def app(action, target, elev, who, pos, note=""):
+    """16 個の <td>。0 列目 action、1 列目 target、7 列目 elev、8 列目 note、9 列目 who、10 列目 pos。"""
+    cells = [""] * 16
+    cells[0], cells[1], cells[7], cells[8], cells[9], cells[10] = action, target, elev, note, who, pos
+    return tr(*cells)
+
+
+def replaced(test, text, old, new):
+    """text の最初の old を new に替える。old が無ければ不合格（準備の誤りを見逃さない）。"""
+    test.assertIn(old, text)
+    return text.replace(old, new, 1)
+
+
+def updatelist_file(test, data):
+    """新しい <tmp> に sota_updatelist_2026.xhtml を書いて絶対パスを返す。"""
+    return write_file(os.path.join(make_tmp(test), "sota_updatelist_2026.xhtml"), data)
+
+
 def place_link(tmp):
     """UT 7.5「リンクの置き場」。<tmp>/real/child を作り、<tmp>/link から指す。<tmp>/link/.. は <tmp>/real になる。"""
     os.makedirs(os.path.join(tmp, "real", "child"))
@@ -469,6 +531,454 @@ class FindUpdatelistTest(SameProcessTest):
             self.assertEqual(got, f"{tmp_d}/link/../ref/sota_updatelist_2025.xhtml")
 
 
+def zen(text):
+    """ASCII の ! 〜 ~ を chr(ord(c) + 0xFEE0) の全角にし、空白を U+3000 にする（UT 7.5 010）。"""
+    return "".join("\u3000" if c == " " else chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+
+# UT 7.5 014 (f) の監査フック。フックは外せないので、1 度だけ登録して旗で記録を切り替える
+AUDIT_PREFIXES = (
+    "socket.",
+    "urllib.",
+    "subprocess.",
+    "os.system",
+    "os.exec",
+    "os.spawn",
+    "os.posix_spawn",
+    "os.fork",
+    "os.forkpty",
+    "pty.",
+)
+audit_state = {"added": False, "on": False, "events": []}
+
+
+def audit_hook(event, _args):
+    if audit_state["on"] and event.startswith(AUDIT_PREFIXES):
+        audit_state["events"].append(event)
+
+
+UX3_HEAD = "登録変更リストが XHTML として読めない: "
+UX4_HEAD = "登録変更リストの表を読めず、使う列を見出しの文字で特定できない: "
+# UT 7.5 012 などの (a) の申請の行と、その Application
+APP_A = ("追加", "県", "", "A 2026/1/1", "35.1,138.2")
+BASE_2026 = (title(2026), upd("2026-10-14"), head())
+
+
+def app_a_expected():
+    return match_summits.Application(
+        "add", None, "35.1", "138.2", None, "A", "2026-01-01", (2026,), (2026, 1), "追加", "県"
+    )
+
+
+class ReadUpdatelistTest(SameProcessTest):
+    def read(self, path):
+        """read_updatelist を呼び、止まらずに戻ることを照らして戻り値を返す（属性は呼ぶときに引く）。"""
+        return self.assert_returns(match_summits.read_updatelist, path)
+
+    def assert_ux(self, head_text, path, detail):
+        """終了コード 1 と、UX3・UX4 の 2 行（2 行目は {update_advice}、{dir} は <tmp>）の全文。"""
+        self.assert_stops(
+            match_summits.read_updatelist,
+            (path,),
+            1,
+            f"{head_text}{path}: {detail}",
+            update_advice(os.path.dirname(path)),
+        )
+
+    def test_ut_match_summits_009(self):  # trace: UT-match_summits-009
+        a = match_summits.Application
+        data = xhtml(
+            title(2026),
+            upd("2026-10-14"),
+            head(),
+            app("追加", "東京都", "", "7M3XYZ 2026/10/19", "35.1,138.2"),
+            app("変更", "JA/HS-185", "468m", "JK1VUZ 2026/02/14", ""),
+            app("削除", "JA/YG-263", "", "JA1ABC 2026/3/5", ""),
+            marker(),
+            title(2025),
+            upd("2026-02-04"),
+            head(),
+            app("追加", "東京都", "", "7M3XYZ 2026/10/19", "35.10,138.20"),
+            app("変更", "JA/HS-185", "468", "JK1VUZ 2026/02/14", ""),
+        )
+        tmp_b = make_tmp(self)
+        place_link(tmp_b)
+        write_file(os.path.join(tmp_b, "real", "sota_updatelist_2026.xhtml"), data)
+        want = match_summits.UpdateList(
+            "sota_updatelist_2026.xhtml",
+            [
+                a(
+                    "add",
+                    None,
+                    "35.1",
+                    "138.2",
+                    None,
+                    "7M3XYZ",
+                    "2026-10-19",
+                    (2026, 2025),
+                    (2026, 1),
+                    "追加",
+                    "東京都",
+                ),
+                a(
+                    "change",
+                    "JA/HS-185",
+                    None,
+                    None,
+                    "468",
+                    "JK1VUZ",
+                    "2026-02-14",
+                    (2026, 2025),
+                    (2026, 2),
+                    "変更",
+                    "JA/HS-185",
+                ),
+                a(
+                    "delete",
+                    "JA/YG-263",
+                    None,
+                    None,
+                    None,
+                    "JA1ABC",
+                    "2026-03-05",
+                    (2026,),
+                    (2026, 3),
+                    "削除",
+                    "JA/YG-263",
+                ),
+            ],
+            [match_summits.YearUpdate(2026, "2026-10-14"), match_summits.YearUpdate(2025, "2026-02-04")],
+            [],
+            5,
+        )
+        inputs = (
+            ("a", updatelist_file(self, data)),
+            ("b", os.path.join(tmp_b, "link", "..", "sota_updatelist_2026.xhtml")),
+        )
+        for label, path in inputs:
+            with self.subTest(label):
+                got = self.read(path)
+                self.assertIsInstance(got, match_summits.UpdateList)
+                self.assertEqual(got, want)
+
+    def test_ut_match_summits_010(self):  # trace: UT-match_summits-010
+        rows = (
+            app("追加", "県", "", zen("7M3XYZ 2026/10/19"), zen("35.1,138.2")),
+            app("追加", "県", "", "A 2026/1/2", "35.1、138.2"),
+            app("追加", "県", "", "B 2026/1/3", "35.1 138.2"),
+            app("変更", "JA/HS-185", zen("123m"), "C 2026/1/4", ""),
+            app("変更", "JA/HS-186", "123 m", "D 2026/1/5", ""),
+            app("追加", "県", "", "E 2026/10/190", "35.1,138.2"),
+            app("追加", "県", "", "JG2WGK 2025/01/08JQ3AJX", "35.2,138.3"),
+            app("追加", "県", "", "2026/1/6", "35.3,138.4"),
+            app("追加", "県", "", "F 12026/1/7", "35.4,138.5"),
+            app("追加", "県", "", "G /2026/1/8", "35.5,138.6"),
+            app("追加", "県", "", "H 2026/1/9/", "35.6,138.7"),
+        )
+        got = self.read(updatelist_file(self, xhtml(*BASE_2026, *rows)))
+        apps = got.applications
+        self.assertEqual(len(apps), 7)
+        # 順は (1)(2)(3)(4)(5)(7)(8)
+        self.assertEqual([x.applicant for x in apps], ["7M3XYZ", "A", "B", "C", "D", "JG2WGK JQ3AJX", ""])
+        self.assertEqual((apps[0].lat, apps[0].lon, apps[0].applied_on), ("35.1", "138.2", "2026-10-19"))
+        self.assertEqual((apps[1].lat, apps[1].lon, apps[1].applied_on), ("35.1", "138.2", "2026-01-02"))
+        self.assertEqual((apps[2].lat, apps[2].lon, apps[2].applied_on), ("35.1", "138.2", "2026-01-03"))
+        self.assertEqual(apps[3].new_elev, "123")
+        self.assertEqual(apps[4].new_elev, "123")
+        self.assertEqual(apps[5].applied_on, "2025-01-08")
+        self.assertEqual(apps[6].applied_on, "2026-01-06")
+        n = match_summits.Notice
+        date = "申請日が読めない"
+        self.assertEqual(
+            got.notices,
+            [
+                n("unreadable_row", date, 2026, 6, "追加", "県", "E 2026/10/190", "", "E 2026/10/190"),
+                n("unreadable_row", date, 2026, 9, "追加", "県", "F 12026/1/7", "", "F 12026/1/7"),
+                n("unreadable_row", date, 2026, 10, "追加", "県", "G /2026/1/8", "", "G /2026/1/8"),
+                n("unreadable_row", date, 2026, 11, "追加", "県", "H 2026/1/9/", "", "H 2026/1/9/"),
+            ],
+        )
+        self.assertEqual(got.row_count, 11)
+
+    def test_ut_match_summits_011(self):  # trace: UT-match_summits-011
+        rows = (
+            app("追加", "県", "", "A 2026/1/1", "abc"),
+            app("追加", "県", "", "A 2026/1/2", "35.1,138.2,5"),
+            app("変更", "JA/HS", "100", "A 2026/1/3", ""),
+            app("変更", "JA/HS-185", "1.2.3", "A 2026/1/4", ""),
+            app("削除", "JA/YG-263", "", "", ""),
+            app("移動", "JA/YG-263", "", "A 2026/1/6", ""),
+            app("変更", "", "", "", ""),
+            app("変更", "JA/HS-185", "", "2026/13/45", ""),
+            app("", "", "", "memo", ""),
+            app("追加", "県", "", "A 2026/1/10", "35.5,138.5"),
+            app("削除", "JA/YG-263", "", "A 2026/1/11", ""),
+            app("追加", "県", "", "2026/13/1", "abc"),
+            app("変更", "JA/HS", "1.2.3", "2026/13/2", ""),
+        )
+        got = self.read(updatelist_file(self, xhtml(*BASE_2026, *rows)))
+        n = match_summits.Notice
+        pos = "追加の位置が 緯度,経度 の形で読めない"
+        sid = "山岳 ID が アソシエーション/地域コード-番号 の形で読めない"
+        notices = got.notices
+        self.assertEqual(len(notices), 8)
+        # 通し番号 1〜6・12・13 の 8 件（(7)(8)(9) は知らせない）
+        self.assertEqual([x.row for x in notices], [1, 2, 3, 4, 5, 6, 12, 13])
+        self.assertEqual(notices[0], n("unreadable_row", pos, 2026, 1, "追加", "県", "A", "2026-01-01", "abc"))
+        self.assertEqual((notices[1].reason, notices[1].value), (pos, "35.1,138.2,5"))
+        self.assertEqual(notices[1].applied_on, "2026-01-02")
+        self.assertEqual((notices[2].reason, notices[2].value, notices[2].target), (sid, "JA/HS", "JA/HS"))
+        self.assertEqual((notices[3].reason, notices[3].value), ("変更後の標高が数として読めない", "1.2.3"))
+        self.assertEqual(notices[4], n("unreadable_row", "申請日が読めない", 2026, 5, "削除", "JA/YG-263", "", "", ""))
+        self.assertEqual(
+            (notices[5].reason, notices[5].action, notices[5].value, notices[5].applied_on),
+            ("アクションの欄の語が 追加・変更・削除 のどれでもない", "移動", "移動", "2026-01-06"),
+        )
+        self.assertEqual(notices[6], n("unreadable_row", pos, 2026, 12, "追加", "県", "2026/13/1", "", "abc"))
+        self.assertEqual(notices[7], n("unreadable_row", sid, 2026, 13, "変更", "JA/HS", "2026/13/2", "", "JA/HS"))
+        # applications は (10)(11) の 2 件
+        self.assertEqual([x.first_seen for x in got.applications], [(2026, 10), (2026, 11)])
+        self.assertEqual(got.row_count, 11)
+
+    def test_ut_match_summits_012(self):  # trace: UT-match_summits-012
+        a = match_summits.Application
+        app_a = app(*APP_A)
+        row_e = replaced(
+            self, app("追加", "県", "", "C 2026/1/4", "35.3,138.4"), "</tr>", "<td></td>" * 5 + "<td>削除</td></tr>"
+        )
+        row_f = replaced(
+            self,
+            app("追加", "県", "", "D 2026/1/5", "35.4,138.5"),
+            "<tr><td>追加</td>",
+            '<tr><td rowspan="4">追加</td>',
+        )
+        inputs = {
+            "a": xhtml(*BASE_2026, app_a),
+            "b": xhtml("<tr><td>2026年 山岳データ登録変更リスト</td></tr>", upd("2026-10-14"), head(), app_a),
+            "c": xhtml(*BASE_2026, app_a, app("変更", "JA/HS-185", "468", "A 2026/1/2", "", "2022年分再申請")),
+            "d": xhtml(*BASE_2026, app_a, marker(), app("追加", "県", "", "B 2026/1/3", "35.2,138.3")),
+            "e": xhtml(*BASE_2026, row_e),
+            "f": xhtml(
+                *BASE_2026,
+                row_f,
+                title(2025),
+                upd("2025-01-31"),
+                head(),
+                app("追加", "県", "", "E 2025/1/6", "35.5,138.6"),
+            ),
+            "g": xhtml(*BASE_2026, app("追加", "県", "", "F<br/>2026/1/7", "35.6,138.7")),
+        }
+        for label, data in inputs.items():
+            with self.subTest(label):
+                got = self.read(updatelist_file(self, data))
+                if label in ("a", "b"):
+                    self.assertEqual(got.applications, [app_a_expected()])
+                    self.assertEqual(got.updates, [match_summits.YearUpdate(2026, "2026-10-14")])
+                    self.assertEqual(got.notices, [])
+                    self.assertEqual(got.row_count, 1)
+                elif label == "c":
+                    self.assertEqual(
+                        got.applications[1],
+                        a(
+                            "change",
+                            "JA/HS-185",
+                            None,
+                            None,
+                            "468",
+                            "A",
+                            "2026-01-02",
+                            (2026,),
+                            (2026, 2),
+                            "変更",
+                            "JA/HS-185",
+                        ),
+                    )
+                elif label == "d":
+                    self.assertEqual(got.applications[1].first_seen, (2026, 3))
+                    self.assertEqual(got.row_count, 2)
+                    self.assertEqual(got.notices, [])
+                elif label == "e":
+                    self.assertEqual(len(got.applications), 1)
+                    self.assertEqual(got.applications[0].action, "add")
+                elif label == "f":
+                    self.assertEqual(
+                        [x for x in got.applications if x.first_seen[0] == 2025],
+                        [a("add", None, "35.5", "138.6", None, "E", "2025-01-06", (2025,), (2025, 1), "追加", "県")],
+                    )
+                    self.assertEqual(len(got.updates), 2)
+                else:
+                    self.assertEqual(
+                        (got.applications[0].applicant, got.applications[0].applied_on), ("F", "2026-01-07")
+                    )
+
+    def test_ut_match_summits_013(self):  # trace: UT-match_summits-013
+        app_a = app(*APP_A)
+        action_cell = '<td rowspan="2">アクション</td>'
+        name_cell = "<td>山岳名(日本語)</td>"
+        base = "".join(BASE_2026)
+        stops = {
+            "b": ('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p></body></html>', "表が無い"),
+            "c": (xhtml(head(), app_a), "年の表の題の行が無い"),
+            "d": (
+                xhtml(title(2026), upd("2026-10-14")),
+                "2026 年の表に見出しの行（アクション のセルを持つ行）が無い",
+            ),
+            "e": (
+                xhtml(title(2026), upd("2026-10-14"), replaced(self, head(), "申請者・申請日", "申請者")),
+                "2026 年の表の見出しで 申請者・申請日 の列を特定できない",
+            ),
+            "h": (
+                xhtml(replaced(self, base, action_cell, '<td rowspan="101">アクション</td>')),
+                "rowspan か colspan の値が 100 を超える: 101",
+            ),
+            "i": (
+                xhtml(replaced(self, base, name_cell, '<td colspan="8">山岳名(日本語)</td>')),
+                "セルが重なる",
+            ),
+            "j": (xhtml(*BASE_2026, app_a, *BASE_2026), "2026 年の表が 2 つある"),
+            "k": (
+                xhtml(replaced(self, base, name_cell, '<td colspan="101">山岳名(日本語)</td>')),
+                "rowspan か colspan の値が 100 を超える: 101",
+            ),
+            "l": (
+                xhtml(
+                    *BASE_2026,
+                    app_a,
+                    title(2025),
+                    upd("2025-10-14"),
+                    head(),
+                    app("追加", "県", "", "A 2025/1/1", "35.1,138.2"),
+                    *BASE_2026,
+                ),
+                "2026 年の表が 2 つある",
+            ),
+        }
+        with self.subTest("a"):
+            got = self.read(updatelist_file(self, xhtml(*BASE_2026)))
+            self.assertEqual(got.applications, [])
+            self.assertEqual(got.updates, [match_summits.YearUpdate(2026, "2026-10-14")])
+            self.assertEqual(got.notices, [])
+            self.assertEqual(got.row_count, 0)
+        no_update = {
+            "f": xhtml(title(2026), head(), app_a),
+            "g": xhtml(title(2026), upd("2026-13-45"), head(), app_a),
+        }
+        for label, data in no_update.items():
+            with self.subTest(label):
+                got = self.read(updatelist_file(self, data))
+                self.assertEqual(got.updates, [match_summits.YearUpdate(2026, "")])
+                self.assertEqual(
+                    got.notices,
+                    [
+                        match_summits.Notice(
+                            "unreadable_update", "Update の日付が読めない", 2026, None, "", "", "", "", ""
+                        )
+                    ],
+                )
+                self.assertEqual(len(got.applications), 1)
+        for label, (data, detail) in stops.items():
+            with self.subTest(label):
+                self.assert_ux(UX4_HEAD, updatelist_file(self, data), detail)
+
+    def test_ut_match_summits_014(self):  # trace: UT-match_summits-014
+        outer = (
+            '<?xml version="1.0" encoding="{enc}"?>{doctype}<html xmlns="http://www.w3.org/1999/xhtml">'
+            "<body>{body}<table><tbody>{rows}</tbody></table></body></html>"
+        )
+        internal = '<!DOCTYPE html [<!ENTITY e "X">]>'
+        external = (
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1 plus MathML 2.0//EN" '
+            '"http://www.w3.org/Math/DTD/mathml2/xhtml-math11-f.dtd">'
+        )
+
+        def doc(enc, doctype, body="", rows=""):
+            return outer.format(enc=enc, doctype=doctype, body=body, rows=rows)
+
+        utf16 = doc("UTF-16", internal)
+        rows_f = "".join(BASE_2026)
+        subset = {
+            "a": doc("UTF-8", internal).encode("utf-8"),
+            "b": utf16.encode("utf-16"),
+            "c": utf16.encode("utf-16-le"),
+            "d": utf16.encode("utf-16-be"),
+            "e": doc("UTF-8", "<!DOCTYPE html [<!ELEMENT html ANY>]>").encode("utf-8"),
+        }
+        for label, data in subset.items():
+            with self.subTest(label):
+                self.assert_ux(UX3_HEAD, updatelist_file(self, data), "内部サブセットがある")
+        with self.subTest("f"):
+            if not audit_state["added"]:
+                sys.addaudithook(audit_hook)
+                audit_state["added"] = True
+            path = updatelist_file(self, doc("UTF-8", external, rows=rows_f).encode("utf-8"))
+            func = match_summits.read_updatelist
+            audit_state["events"] = []
+            audit_state["on"] = True
+            try:
+                code, got, _, err = self.call(func, path)
+            finally:
+                audit_state["on"] = False
+            self.assertIsNone(code, err)
+            self.assertEqual(len(got.updates), 1)
+            self.assertEqual(audit_state["events"], [])
+        prefixed = {
+            "g": (doc("UTF-8", external, body="<p>a&nbsp;b</p>", rows=rows_f).encode("utf-8"), "undefined entity"),
+            "h": (b"<html><body></html>", "mismatched tag"),
+            "i": (b"", "no element found"),
+        }
+        for label, (data, start) in prefixed.items():
+            with self.subTest(label):
+                path = updatelist_file(self, data)
+                self.assert_stops_with_prefix(
+                    match_summits.read_updatelist,
+                    (path,),
+                    1,
+                    f"{UX3_HEAD}{path}: {start}",
+                    update_advice(os.path.dirname(path)),
+                )
+        with self.subTest("j"):
+            path = updatelist_file(self, doc("x-unknown", "").encode("utf-8"))
+            self.assert_ux(UX3_HEAD, path, "unknown encoding: x-unknown")
+
+    def test_ut_match_summits_015(self):  # trace: UT-match_summits-015
+        tmp_b = make_tmp(self)
+        directory = os.path.join(tmp_b, "d")
+        os.mkdir(directory)
+        inputs = (
+            ("a", os.path.join(make_tmp(self), "none.xhtml"), "No such file or directory"),
+            ("b", directory, "Is a directory"),
+        )
+        for label, path, reason in inputs:
+            with self.subTest(label):
+                self.assert_stops(
+                    match_summits.read_updatelist,
+                    (path,),
+                    1,
+                    f"登録変更リストを読めない: {path}: {reason}",
+                    ux2_action(path),
+                )
+
+    def test_ut_match_summits_020(self):  # trace: UT-match_summits-020
+        four = (*BASE_2026, app(*APP_A))
+        head_c = replaced(self, head(), '<td rowspan="2">アクション</td>', '<td rowspan="100">アクション</td>')
+        inputs = {
+            "a": xhtml('<tr><td rowspan="101">前書き</td><td>x</td></tr>', *four),
+            "b": xhtml('<tr><td>x</td><td rowspan="2">a</td></tr><tr><td colspan="3">b</td></tr>', *four),
+            "c": xhtml(title(2026), upd("2026-10-14"), head_c),
+        }
+        for label, data in inputs.items():
+            with self.subTest(label):
+                got = self.read(updatelist_file(self, data))
+                self.assertEqual(got.updates, [match_summits.YearUpdate(2026, "2026-10-14")])
+                if label == "c":
+                    self.assertEqual(got.applications, [])
+                    self.assertEqual(got.row_count, 0)
+                else:
+                    self.assertEqual(got.applications, [app_a_expected()])
+                    self.assertEqual(got.notices, [])
+                    self.assertEqual(got.row_count, 1)
+
+
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
 
 
@@ -570,6 +1080,14 @@ print(match_summits.find_updatelist({directory!r}))
 """
         return run_child(self, program)
 
+    def read_updatelist_in_child(self, path):
+        """子で read_updatelist を呼ぶ。戻れば戻り値を標準出力に書く。"""
+        program = f"""
+import match_summits
+print(repr(match_summits.read_updatelist({path!r})))
+"""
+        return run_child(self, program)
+
     def assert_child_stops(self, got, what, action):
         code, _, err = got
         self.assertEqual(code, 1, err)
@@ -616,6 +1134,31 @@ print(match_summits.find_updatelist({directory!r}))
             os.mkfifo(os.path.join(ref, "sota_updatelist_2026.xhtml"))
             what, action = ux1(ref)
             self.assert_child_stops(self.find_updatelist_in_child(ref), what, action)
+        # read_updatelist の (l)(m)
+        with self.subTest("l", func="read_updatelist"):
+            path = place_input(self, "pipe", "sota_updatelist_2026.xhtml", "")
+            self.assert_child_stops(
+                self.read_updatelist_in_child(path),
+                f"登録変更リストを読めない: {path}: 通常のファイルでない",
+                ux2_action(path),
+            )
+        with self.subTest("m", func="find_updatelist, read_updatelist"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限の拒否を受けない")
+            ref = os.path.join(make_tmp(self), "ref")
+            os.mkdir(ref)
+            write_file(os.path.join(ref, "sota_updatelist_2026.xhtml"), "")
+            os.chmod(ref, 0o400)
+            self.addCleanup(os.chmod, ref, 0o755)
+            path = f"{ref}/sota_updatelist_2026.xhtml"
+            code, out, err = self.find_updatelist_in_child(ref)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out, f"{path}\n")
+            self.assert_child_stops(
+                self.read_updatelist_in_child(out.removesuffix("\n")),  # 返ったパスを渡す
+                f"登録変更リストを読めない: {path}: Permission denied",
+                ux2_action(path),
+            )
 
 
 if __name__ == "__main__":

@@ -4,11 +4,15 @@
 
 import csv
 import datetime
+import decimal
 import errno
 import os
 import re
 import stat
 import sys
+import unicodedata
+import xml.etree.ElementTree as ET
+import xml.parsers.expat
 from dataclasses import dataclass
 from typing import IO
 
@@ -26,6 +30,33 @@ _INTEGER_RE = re.compile(r'[+-]?[0-9]+')
 _SUMMIT_CODE_RE = re.compile(r'([^/]+)/([^-]+)-.+')
 # 登録変更リスト（LLD 7.5.2）。ファイル名の全体。
 _UPDATELIST_RE = re.compile(r'sota_updatelist_([0-9]{4})\.xhtml')
+# 題の行・Update の日付・申請日・rowspan と colspan・山岳 ID・変更後の標高・アクション（LLD 7.5.2）
+_TITLE_YEAR_RE = re.compile(r'([0-9]{4})年')
+_TITLE_FULL_RE = re.compile(r'([0-9]{4})年 ?山岳データ登録変更リスト')
+_TITLE_TEXT = '山岳データ登録変更リスト'
+_UPDATE_DATE_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+_APPLIED_RE = re.compile(r'(?<![0-9/])([0-9]{4})/([0-9]{1,2})/([0-9]{1,2})(?![0-9/])')
+_SPAN_RE = re.compile(r'[1-9][0-9]*')
+_SPAN_MAX = 100  # rowspan・colspan の上限（read_updatelist の 4）
+_SUMMIT_ID_RE = re.compile(r'[A-Z0-9]+/[A-Z0-9]+-[0-9]+')
+_ELEV_RE = re.compile(r'[0-9]+(\.[0-9]+)?')
+_ACTIONS = {'追加': 'add', '変更': 'change', '削除': 'delete'}
+# 見出しで列を引く条件（LLD 7.5.2 の見出しの文字。空白をすべて除いた形）。
+# (UX4 の {name}, 上の行の文字, 下の行の文字〈None は見ない〉)。この順で引き、引けない最初のものを UX4 にする
+_COLUMNS = (
+    ('アクション', 'アクション', None),
+    ('既存山岳ID もしくは 県名', '既存山岳IDもしくは県名', None),
+    ('変更後の標高', '変更後', '標高m'),
+    ('位置', '新規追加詳細', '位置'),
+    ('申請者・申請日', '申請者・申請日', None),
+)
+# 知らせる行の reason（LLD 7.5.4。read_updatelist が作るもの）
+_REASON_ACTION = 'アクションの欄の語が 追加・変更・削除 のどれでもない'
+_REASON_POSITION = '追加の位置が 緯度,経度 の形で読めない'
+_REASON_ID = '山岳 ID が アソシエーション/地域コード-番号 の形で読めない'
+_REASON_ELEV = '変更後の標高が数として読めない'
+_REASON_DATE = '申請日が読めない'
+_REASON_UPDATE = 'Update の日付が読めない'
 
 # モジュールの状態（LLD 7.5.2）
 _config_opt: str = ''  # メッセージの {config_opt}
@@ -568,6 +599,20 @@ def read_summits_list(path: str) -> SummitsList:
     )
 
 
+def _update_advice(directory: str) -> str:
+    """メッセージの {update_advice}（{dir} は directory）。"""
+    return (
+        f'登録変更リストのページを元のまま保存し直して {directory} に置く'
+        '（ブラウザの保存の種類によっては、HTML に作り直されて XHTML として読めなくなる）。'
+        f'直してから、{_rerun4()}'
+    )
+
+
+def _updatelist_unreadable(path: str, e: OSError) -> None:
+    """UX2 で止まる（戻らない）。"""
+    _stop(f'登録変更リストを読めない: {path}: {_read_reason(e)}', f'{path} の読み取りの権限を確かめてから、{_rerun4()}')
+
+
 def find_updatelist(ref_dir: str) -> str:
     """ref_dir の中の登録変更リストのうち、年が最大のもののパスを返す。誤りは UX1・UX2 で止まる。"""
     try:
@@ -575,10 +620,7 @@ def find_updatelist(ref_dir: str) -> str:
     except (FileNotFoundError, NotADirectoryError):
         names = []
     except OSError as e:
-        _stop(
-            f'登録変更リストを読めない: {ref_dir}: {_read_reason(e)}',
-            f'{ref_dir} の読み取りの権限を確かめてから、{_rerun4()}',
-        )
+        _updatelist_unreadable(ref_dir, e)
     found: list[tuple[int, str]] = []
     for name in names:
         m = _UPDATELIST_RE.fullmatch(name)
@@ -596,8 +638,324 @@ def find_updatelist(ref_dir: str) -> str:
     if not found:
         _stop(
             f'登録変更リストが無い: {ref_dir}（ファイル名が sota_updatelist_<4 桁の年>.xhtml の形のもの）',
-            f'登録変更リストのページを元のまま保存し直して {ref_dir} に置く'
-            '（ブラウザの保存の種類によっては、HTML に作り直されて XHTML として読めなくなる）。'
-            f'直してから、{_rerun4()}',
+            _update_advice(ref_dir),
         )
     return os.path.join(ref_dir, max(found)[1])
+
+
+class _UnsafeXml(Exception):
+    """登録変更リストに内部サブセットか実体の宣言がある（read_updatelist の 1。内部の例外）。"""
+
+
+def _reject_doctype(_name, _system_id, _public_id, has_internal_subset) -> None:
+    """expat の StartDoctypeDeclHandler。内部サブセットがあれば _UnsafeXml を上げる。"""
+    if has_internal_subset:
+        raise _UnsafeXml('内部サブセットがある')
+
+
+def _reject_entity(*_args) -> None:
+    """expat の EntityDeclHandler。呼ばれたら _UnsafeXml を上げる（内部サブセットが無ければ来ない。念のため）。"""
+    raise _UnsafeXml('実体の宣言がある')
+
+
+def _updatelist_not_xhtml(path: str, detail: str) -> None:
+    """UX3 で止まる（戻らない）。"""
+    _stop(f'登録変更リストが XHTML として読めない: {path}: {detail}', _update_advice(os.path.dirname(path)))
+
+
+def _updatelist_bad_table(path: str, detail: str) -> None:
+    """UX4 で止まる（戻らない）。"""
+    _stop(
+        f'登録変更リストの表を読めず、使う列を見出しの文字で特定できない: {path}: {detail}',
+        _update_advice(os.path.dirname(path)),
+    )
+
+
+def _local(tag: str) -> str:
+    """名前空間を除いた局所名（tag の最後の } より後ろ）。"""
+    return tag.rsplit('}', 1)[-1]
+
+
+def _norm(text: str) -> str:
+    """NFKC で揃え、空白の並び（str.split() の区切り）を半角の空白 1 つにして前後を除く。"""
+    return ' '.join(unicodedata.normalize('NFKC', text).split())
+
+
+def _no_space(text: str) -> str:
+    """空白をすべて除く（見出しを比べる形）。"""
+    return ''.join(text.split())
+
+
+def _cell_text(cell: ET.Element) -> str:
+    """セルの中の文字を文書の順につなぐ（局所名が br の要素は空白 1 つ）。
+
+    入れ子が深くても再帰の上限に当たらないよう、明示のスタックで歩く。スタックの要素は、開く要素か、
+    そのまま足す文字（子の tail）で、子は後ろから積む（先の子から取り出される）。
+    """
+    parts: list[str] = []
+    stack: list[ET.Element | str] = [cell]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            parts.append(item)
+        elif item is not cell and _local(item.tag) == 'br':
+            parts.append(' ')
+        else:
+            if item.text:
+                parts.append(item.text)
+            for child in reversed(item):
+                if child.tail:
+                    stack.append(child.tail)
+                stack.append(child)
+    return ''.join(parts)
+
+
+def _span(cell: ET.Element, name: str) -> int:
+    """rowspan・colspan。_SPAN_RE.fullmatch に合えばその数、無いか合わなければ 1（上限は先に確かめてある）。"""
+    value = cell.get(name)
+    return int(value) if value is not None and _SPAN_RE.fullmatch(value) else 1
+
+
+def _title_year(texts: list[str]) -> int | None:
+    """その行自身のセルの文字（_norm した形）が題の行なら年、そうでなければ None。"""
+    years = [m for t in texts if (m := _TITLE_YEAR_RE.fullmatch(t))]
+    if years and any(_no_space(t) == _TITLE_TEXT for t in texts):
+        return int(years[0][1])
+    for t in texts:
+        m = _TITLE_FULL_RE.fullmatch(t)
+        if m is not None:
+            return int(m[1])
+    return None
+
+
+def _update_date(texts: list[str]) -> str | None:
+    """Update の行なら日付の字句、そうでなければ None。"""
+    if 'Update' not in texts:
+        return None
+    for t in texts:
+        if _UPDATE_DATE_RE.fullmatch(t):
+            try:
+                datetime.date.fromisoformat(t)
+            except ValueError:
+                continue
+            return t
+    return None
+
+
+def _table_rows(table: ET.Element) -> list[list[ET.Element]]:
+    """table の直下の tr と、直下の thead・tbody・tfoot の直下の tr を文書の順に集め、各 tr の直下の td・th を返す。"""
+    trs: list[ET.Element] = []
+    for child in table:
+        name = _local(child.tag)
+        if name == 'tr':
+            trs.append(child)
+        elif name in ('thead', 'tbody', 'tfoot'):
+            trs.extend(e for e in child if _local(e.tag) == 'tr')
+    return [[c for c in tr if _local(c.tag) in ('td', 'th')] for tr in trs]
+
+
+def _build_grid(
+    path: str, rows: list[list[ET.Element]], texts: list[list[str]], titles: list[int | None]
+) -> list[list[str]]:
+    """最初の題の行からの行を格子に展開する（read_updatelist の 4）。行ごとの列の文字の並びを返す。"""
+    for cells in rows:
+        for cell in cells:
+            for name in ('rowspan', 'colspan'):
+                value = cell.get(name)
+                # 桁が多い値は int にする前に上限を超える（大きな字句の int の変換に頼らない）
+                if (
+                    value is not None
+                    and _SPAN_RE.fullmatch(value)
+                    and (len(value) > len(str(_SPAN_MAX)) or int(value) > _SPAN_MAX)
+                ):
+                    _updatelist_bad_table(path, f'rowspan か colspan の値が {_SPAN_MAX} を超える: {value}')
+    grid: list[list[str]] = []
+    carried: dict[int, tuple[str, int]] = {}  # 上の行から延びている列 → (文字, この行から数えて残りの行数)
+    for cells, cell_texts, year in zip(rows, texts, titles, strict=True):
+        if year is not None:
+            carried = {}  # 題の行は、上から延びている rowspan を捨ててから置く
+        line = {col: text for col, (text, _) in carried.items()}
+        following = {col: (text, n - 1) for col, (text, n) in carried.items() if n > 1}
+        col = 0
+        for cell, text in zip(cells, cell_texts, strict=True):
+            while col in carried:
+                col += 1
+            colspan, rowspan = _span(cell, 'colspan'), _span(cell, 'rowspan')
+            for c in range(col, col + colspan):
+                if c in carried:
+                    _updatelist_bad_table(path, 'セルが重なる')
+                line[c] = text
+                if rowspan >= 2:
+                    following[c] = (text, rowspan - 1)
+            col += colspan
+        carried = following
+        grid.append([line.get(c, '') for c in range(max(line, default=-1) + 1)])
+    return grid
+
+
+def _applied(text: str) -> tuple[str, str]:
+    """申請者・申請日の欄から (申請者, 申請日) を求める（read_updatelist の 6 の 1）。"""
+    m = _APPLIED_RE.search(text)
+    if m is not None:
+        try:
+            date = datetime.date(int(m[1]), int(m[2]), int(m[3]))
+        except ValueError:
+            date = None
+        if date is not None:
+            return _norm(text[: m.start()] + ' ' + text[m.end() :]), date.isoformat()
+    return text, ''
+
+
+def read_updatelist(path: str) -> UpdateList:
+    """登録変更リストを読み、申請の並びを作る。誤りは UX2〜UX4 で止まる。"""
+    # 1. 読む
+    try:
+        f = _open_input(path, 'rb')
+        with f:
+            data = f.read()
+    except OSError as e:
+        _updatelist_unreadable(path, e)
+    parser = xml.parsers.expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = _reject_doctype
+    parser.EntityDeclHandler = _reject_entity
+    try:
+        parser.Parse(data, True)
+    except (_UnsafeXml, xml.parsers.expat.ExpatError, LookupError) as e:
+        _updatelist_not_xhtml(path, str(e))
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as e:
+        _updatelist_not_xhtml(path, str(e))
+    # 2. 表と行
+    table = next((e for e in root.iter() if _local(e.tag) == 'table'), None)
+    if table is None:
+        _updatelist_bad_table(path, '表が無い')
+    rows = _table_rows(table)
+    # 3. セルの文字（その行自身のセル）。題の行の年
+    texts = [[_norm(_cell_text(c)) for c in cells] for cells in rows]
+    titles = [_title_year(t) for t in texts]
+    first = next((i for i, y in enumerate(titles) if y is not None), None)
+    if first is None:
+        _updatelist_bad_table(path, '年の表の題の行が無い')
+    rows, texts, titles = rows[first:], texts[first:], titles[first:]
+    # 4. 格子
+    grid = _build_grid(path, rows, texts, titles)
+    # 5・6. 年の表ごとに見出しと申請の行を読む
+    starts = [i for i, y in enumerate(titles) if y is not None] + [len(rows)]
+    seen_years: set[int] = set()
+    updates: list[YearUpdate] = []
+    notices: list[Notice] = []
+    applications: list[Application] = []
+    index_of: dict[tuple, int] = {}  # 重ね合わせの鍵 → applications の添字
+    row_count = 0
+    for start, end in zip(starts[:-1], starts[1:], strict=True):
+        year = titles[start]
+        if year in seen_years:
+            _updatelist_bad_table(path, f'{year} 年の表が 2 つある')
+        seen_years.add(year)
+        head = next((i for i in range(start + 1, end) if any(_no_space(t) == 'アクション' for t in texts[i])), None)
+        if head is None or head + 1 >= end:
+            _updatelist_bad_table(path, f'{year} 年の表に見出しの行（アクション のセルを持つ行）が無い')
+        update = next((d for i in range(start + 1, head) if (d := _update_date(texts[i])) is not None), None)
+        if update is None:
+            updates.append(YearUpdate(year, ''))
+            notices.append(Notice('unreadable_update', _REASON_UPDATE, year, None, '', '', '', '', ''))
+        else:
+            updates.append(YearUpdate(year, update))
+        upper = [_no_space(t) for t in grid[head]]
+        lower = [_no_space(t) for t in grid[head + 1]]
+        width = max(len(upper), len(lower))
+        upper += [''] * (width - len(upper))
+        lower += [''] * (width - len(lower))
+        cols: list[int] = []
+        for name, up, low in _COLUMNS:
+            col = next((c for c in range(width) if upper[c] == up and (low is None or lower[c] == low)), None)
+            if col is None:
+                _updatelist_bad_table(path, f'{year} 年の表の見出しで {name} の列を特定できない')
+            cols.append(col)
+        for row_no, i in enumerate(range(head + 2, end), start=1):
+            line = grid[i]
+            action_text, target, elev, position, who = (line[c] if c < len(line) else '' for c in cols)
+            if not action_text:
+                continue
+            applicant, applied_on = _applied(who)  # どの読めない理由のときも先に求める
+            action = _ACTIONS.get(action_text)
+            lat = lon = summit_id = new_elev = None
+            problem: tuple[str, str] | None = None  # 読めない欄の (reason, value)
+            if action is None:
+                problem = (_REASON_ACTION, action_text)  # row_count に数えない
+            else:
+                row_count += 1
+                if action == 'change' and not elev:
+                    continue  # 変更後の標高の欄が空の変更は、ほかの欄を読まず、取り込まず知らせない
+                if action == 'add':
+                    parts = [p for p in re.split(r'[,、 ]+', position) if p]
+                    if (
+                        len(parts) == 2
+                        and cmp5_common.is_valid_coord(parts[0], 'lat')
+                        and cmp5_common.is_valid_coord(parts[1], 'lon')
+                    ):
+                        lat, lon = parts
+                    else:
+                        problem = (_REASON_POSITION, position)
+                elif _SUMMIT_ID_RE.fullmatch(target):
+                    summit_id = target
+                else:
+                    problem = (_REASON_ID, target)
+                if problem is None and action == 'change':
+                    stripped = (elev[:-1] if elev.endswith('m') else elev).strip()
+                    if _ELEV_RE.fullmatch(stripped):
+                        new_elev = stripped
+                    else:
+                        problem = (_REASON_ELEV, elev)
+                if problem is None and not applied_on:
+                    problem = (_REASON_DATE, who)
+            if problem is not None:
+                reason, value = problem
+                notices.append(
+                    Notice('unreadable_row', reason, year, row_no, action_text, target, applicant, applied_on, value)
+                )
+                continue
+            # 7. 重ね合わせ（座標と標高は 10 進の値で比べる。先の字句を残す）
+            place = summit_id if summit_id is not None else (decimal.Decimal(lat), decimal.Decimal(lon))
+            key = (
+                action,
+                place,
+                decimal.Decimal(new_elev) if new_elev is not None else None,
+                applicant,
+                applied_on,
+            )
+            k = index_of.get(key)
+            if k is None:
+                index_of[key] = len(applications)
+                applications.append(
+                    Application(
+                        action,
+                        summit_id,
+                        lat,
+                        lon,
+                        new_elev,
+                        applicant,
+                        applied_on,
+                        (year,),
+                        (year, row_no),
+                        action_text,
+                        target,
+                    )
+                )
+            elif year not in applications[k].years:
+                a = applications[k]
+                applications[k] = Application(
+                    a.action,
+                    a.summit_id,
+                    a.lat,
+                    a.lon,
+                    a.new_elev,
+                    a.applicant,
+                    a.applied_on,
+                    a.years + (year,),
+                    a.first_seen,
+                    a.action_text,
+                    a.target_text,
+                )
+    return UpdateList(os.path.basename(path), applications, updates, notices, row_count)
