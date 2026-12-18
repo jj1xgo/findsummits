@@ -6,6 +6,8 @@ import csv
 import datetime
 import decimal
 import errno
+import json
+import math
 import os
 import re
 import stat
@@ -19,6 +21,8 @@ from typing import IO
 import cmp5_common
 import common
 import shapely
+import shapely.errors
+import shapely.geometry
 
 # SOTA サミットリスト CSV（LLD 7.5.2）。使う列の名前と、1 行目の基準日・ValidTo・SummitCode の字句。
 _SUMMITS_COLUMNS = ('SummitCode', 'SummitName', 'AltM', 'Latitude', 'Longitude', 'ValidTo')
@@ -389,6 +393,23 @@ def _redo() -> str:
 def _rerun4() -> str:
     """メッセージの {rerun4}。--phase 4 は引数なので、{config_opt} はその後ろに入れる。"""
     return f'scripts/run_pipeline.sh --phase 4{_config_opt} を起動し直す'
+
+
+def _cmp1_rebuild() -> str:
+    """メッセージの {cmp1_rebuild}（地域と市区町村の GeoJSON の中身が壊れているときの案内）。"""
+    return (
+        f'venv/bin/python3 scripts/preprocess_boundaries.py --rebuild{_config_opt}'
+        ' で地域と市区町村の GeoJSON を作り直し、'
+        f'venv/bin/python3 scripts/fetch_tiles.py{_config_opt} を起動して取得完了の記録を作り直してから、{_redo()}'
+    )
+
+
+def _cmp1_check(path: str) -> str:
+    """メッセージの {cmp1_check}（地域と市区町村の GeoJSON が権限や種類で読めないときの案内）。"""
+    return (
+        f'{path} の読み取りの権限と、通常のファイルかを確かめて直してから、{_rerun4()}'
+        f'（直せないときは {_cmp1_rebuild()}）'
+    )
 
 
 def _read_reason(e: OSError | UnicodeDecodeError) -> str:
@@ -959,3 +980,128 @@ def read_updatelist(path: str) -> UpdateList:
                     a.target_text,
                 )
     return UpdateList(os.path.basename(path), applications, updates, notices, row_count)
+
+
+# 地域と市区町村の GeoJSON（LLD 7.5.3 の read_boundaries・build_spatial_indexes）
+_REGION_NAMES = ('assoc', 'area_code', 'region_name')
+_MUNICIPALITY_NAMES = ('municipality', 'code')
+_GEOMETRY_ERRORS = (ValueError, TypeError, KeyError, shapely.errors.ShapelyError)
+
+
+def _reject_constant(token: str) -> None:
+    """json.load の parse_constant。NaN・Infinity・-Infinity を数として受けない。"""
+    raise ValueError(f'{token} は JSON の数でない')
+
+
+def _plain(value):
+    """座標の list を再帰して、JsonNumber を float にする。有限でない数は ValueError。"""
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if isinstance(value, cmp5_common.JsonNumber):
+        value = float(value.text)
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError('座標が有限の数でない')
+    return value
+
+
+def _to_shape(geometry: dict) -> shapely.Geometry:
+    """GeoJSON の geometry から shapely の形を作る（形を直さない。作れなければ例外のまま伝える）。"""
+    return shapely.geometry.shape({'type': geometry['type'], 'coordinates': _plain(geometry['coordinates'])})
+
+
+def _read_layer(path: str, target: str, names: tuple[str, ...]) -> list[dict] | None:
+    """地域か市区町村の GeoJSON を読んで検査し、Feature の geometry と properties の対を返す。無ければ None。
+
+    誤りは BD1・BD2 で止まる。無い（FileNotFoundError・NotADirectoryError）ときだけ None を返す。
+    """
+    try:
+        f = _open_input(path, 'r', encoding='utf-8')
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:
+        _stop(f'{target}の GeoJSON を読めない: {path}: {_read_reason(e)}', _cmp1_check(path))
+    try:
+        with f:
+            data = json.load(f, parse_constant=_reject_constant)
+    except UnicodeDecodeError as e:
+        _stop(f'{target}の GeoJSON を読めない: {path}: {_read_reason(e)}', _cmp1_rebuild())
+    except OSError as e:
+        _stop(f'{target}の GeoJSON を読めない: {path}: {_read_reason(e)}', _cmp1_check(path))
+    except RecursionError:
+        _stop(f'{target}の GeoJSON を読めない: {path}: 入れ子が深すぎる', _cmp1_rebuild())
+    except ValueError as e:
+        _stop(f'{target}の GeoJSON を読めない: {path}: {e}', _cmp1_rebuild())
+
+    def bad_format(detail: str) -> None:
+        _stop(f'{target}の GeoJSON の書式が違う: {path}: {detail}', _cmp1_rebuild())
+
+    if not (
+        isinstance(data, dict) and data.get('type') == 'FeatureCollection' and isinstance(data.get('features'), list)
+    ):
+        bad_format('FeatureCollection でない')
+    features = []
+    for n, item in enumerate(data['features'], start=1):
+        properties = item.get('properties') if isinstance(item, dict) else None
+        if isinstance(properties, dict):
+            missing = next((name for name in names if not isinstance(properties.get(name), str)), None)
+        else:
+            missing = names[0]
+        if missing is not None:
+            bad_format(f'{n} 番目の Feature の properties に {missing} が無いか文字列でない')
+        geometry = item.get('geometry')
+        if not (isinstance(geometry, dict) and geometry.get('type') in ('Polygon', 'MultiPolygon')):
+            bad_format(f'{n} 番目の Feature の geometry が Polygon でも MultiPolygon でもない')
+        try:
+            _to_shape(geometry)  # 作った形は捨てる（索引は build_spatial_indexes が作る）
+        except _GEOMETRY_ERRORS as e:
+            bad_format(f'{n} 番目の Feature の geometry を作れない: {e}')
+        features.append({'geometry': geometry, 'properties': properties})
+    return features
+
+
+def read_boundaries(regions_path: str, municipalities_path: str) -> Boundaries:
+    """地域と市区町村の GeoJSON を読む。無いファイルは None にして warnings に足し、誤りは BD1・BD2 で止まる。"""
+    warnings: list[tuple[str, str]] = []
+    raw = _read_layer(regions_path, '地域', _REGION_NAMES)
+    regions: list[RegionFeature] | None = None
+    if raw is None:
+        warnings.append(
+            (
+                'BN1',
+                f'地域の GeoJSON が無い: {regions_path}。仮サミットコードのエリアがすべて ZZ になり、'
+                'region_name が空文字になる（全国の実行では仮サミットコードの連番上限で止まりうる）',
+            )
+        )
+    else:
+        regions = [
+            RegionFeature(*(item['properties'][name] for name in _REGION_NAMES), item['geometry']) for item in raw
+        ]
+    raw = _read_layer(municipalities_path, '市区町村', _MUNICIPALITY_NAMES)
+    municipalities: list[MunicipalityFeature] | None = None
+    if raw is None:
+        warnings.append(('BN2', f'市区町村の GeoJSON が無い: {municipalities_path}。municipality が空文字になる'))
+    else:
+        municipalities = [
+            MunicipalityFeature(*(item['properties'][name] for name in _MUNICIPALITY_NAMES), item['geometry'])
+            for item in raw
+        ]
+    return Boundaries(regions, municipalities, warnings)
+
+
+def build_spatial_indexes(peak_zones: dict[tuple[int, int], PeakZones], boundaries: Boundaries) -> SpatialIndexes:
+    """ゾーンと地域・市区町村の空間索引（STRtree）を作る。ゾーンの形を作れなければ例外のまま伝える。"""
+    pixels = list(peak_zones)
+    activation = SpatialIndex(
+        shapely.STRtree([_to_shape(peak_zones[pixel].activation.geometry) for pixel in pixels]), pixels
+    )
+    delete = SpatialIndex(
+        shapely.STRtree([_to_shape(peak_zones[pixel].delete.geometry) for pixel in pixels]), list(pixels)
+    )
+    regions = municipalities = None
+    if boundaries.regions is not None:
+        shapes = [_to_shape(feature.geometry) for feature in boundaries.regions]
+        regions = SpatialIndex(shapely.STRtree(shapes), list(range(len(shapes))))
+    if boundaries.municipalities is not None:
+        shapes = [_to_shape(feature.geometry) for feature in boundaries.municipalities]
+        municipalities = SpatialIndex(shapely.STRtree(shapes), list(range(len(shapes))))
+    return SpatialIndexes(activation, delete, regions, municipalities)

@@ -18,6 +18,8 @@ import time
 import unittest
 from pathlib import Path
 
+import shapely
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 match_summits = importlib.import_module("match_summits")
@@ -195,6 +197,100 @@ def place_link(tmp):
     """UT 7.5「リンクの置き場」。<tmp>/real/child を作り、<tmp>/link から指す。<tmp>/link/.. は <tmp>/real になる。"""
     os.makedirs(os.path.join(tmp, "real", "child"))
     os.symlink(os.path.join(tmp, "real", "child"), os.path.join(tmp, "link"))
+
+
+# UT 7.5 の共通の準備「地域と市区町村の GeoJSON」と LLD 7.5.4 の {cmp1_check}・{cmp1_rebuild}（{config_opt} は空）
+def cmp1_rebuild():
+    """LLD 7.5.4 の {cmp1_rebuild}。"""
+    return (
+        "venv/bin/python3 scripts/preprocess_boundaries.py --rebuild で地域と市区町村の GeoJSON を作り直し、"
+        f"venv/bin/python3 scripts/fetch_tiles.py を起動して取得完了の記録を作り直してから、{REDO}"
+    )
+
+
+def cmp1_check(path):
+    """LLD 7.5.4 の {cmp1_check}。"""
+    return (
+        f"{path} の読み取りの権限と、通常のファイルかを確かめて直してから、{RERUN4}"
+        f"（直せないときは {cmp1_rebuild()}）"
+    )
+
+
+def bn1_text(path):
+    """LLD 7.5.4 の BN1 の 1 行目（ERROR:/WARNING: の後）。"""
+    return (
+        f"地域の GeoJSON が無い: {path}。仮サミットコードのエリアがすべて ZZ になり、region_name が空文字になる"
+        "（全国の実行では仮サミットコードの連番上限で止まりうる）"
+    )
+
+
+def bn2_text(path):
+    """LLD 7.5.4 の BN2 の 1 行目。"""
+    return f"市区町村の GeoJSON が無い: {path}。municipality が空文字になる"
+
+
+def ring(x0, y0, x1, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+
+
+def polygon(x0, y0, x1, y1):
+    return {"type": "Polygon", "coordinates": [ring(x0, y0, x1, y1)]}
+
+
+def multipolygon(*boxes):
+    return {"type": "MultiPolygon", "coordinates": [[ring(*box)] for box in boxes]}
+
+
+def feature(properties, geometry):
+    return {"type": "Feature", "properties": properties, "geometry": geometry}
+
+
+def collection(*features):
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+def region_props(assoc="JA", area_code="HS", region_name="広島県"):
+    return {"assoc": assoc, "area_code": area_code, "region_name": region_name}
+
+
+def municipality_props(municipality="廿日市市", code="34210"):
+    return {"municipality": municipality, "code": code}
+
+
+def without(properties, name):
+    return {k: v for k, v in properties.items() if k != name}
+
+
+def geojson_text(obj):
+    return json.dumps(obj, ensure_ascii=False)
+
+
+# UT-016 (a) の 2 つのファイルの中身（ジオメトリは小数も整数も含む）
+REGION_GEOMETRIES = (polygon(132.25, 34.0, 133, 35.5), polygon(138, 35, 139.5, 36))
+MUNICIPALITY_GEOMETRIES = (multipolygon((132, 34, 132.5, 34.5), (133, 35, 133.25, 35.5)), polygon(138, 35, 138.5, 35.5))
+REGIONS_A = collection(
+    feature(region_props("JA", "HS", "広島県"), REGION_GEOMETRIES[0]),
+    feature(region_props("JA", "YN", "山梨県"), REGION_GEOMETRIES[1]),
+)
+MUNICIPALITIES_A = collection(
+    feature(municipality_props("廿日市市", "34210"), MUNICIPALITY_GEOMETRIES[0]),
+    feature(municipality_props("南巨摩郡富士川町", "19364"), MUNICIPALITY_GEOMETRIES[1]),
+)
+DIRECTORY = object()  # boundary_paths に渡すと、そのパスにディレクトリを置く
+
+
+def boundary_paths(test, regions=None, municipalities=None):
+    """新しい <tmp> に地域と市区町村の GeoJSON を置き、(地域のパス, 市区町村のパス) を返す。None は置かない。"""
+    tmp = make_tmp(test)
+    paths = []
+    for name, data in (("regions.geojson", regions), ("municipalities.geojson", municipalities)):
+        path = os.path.join(tmp, name)
+        if data is DIRECTORY:
+            os.mkdir(path)
+        elif data is not None:
+            write_file(path, geojson_text(data) if isinstance(data, dict) else data)
+        paths.append(path)
+    return paths[0], paths[1]
 
 
 class SameProcessTest(unittest.TestCase):
@@ -977,6 +1073,309 @@ class ReadUpdatelistTest(SameProcessTest):
                     self.assertEqual(got.applications, [app_a_expected()])
                     self.assertEqual(got.notices, [])
                     self.assertEqual(got.row_count, 1)
+        with self.subTest("d"):
+            zones = square_zones(1, (1, 1), 0, 1, 0, 2)
+            bad_ring = zones.activation.geometry["coordinates"][0]
+            bad_ring[1][0] = JN("1e999")  # 座標の 1 つが有限でない
+            with self.assertRaises(ValueError) as caught:  # SystemExit でなく ValueError が上がる
+                match_summits.build_spatial_indexes({(1, 1): zones}, match_summits.Boundaries(None, None, []))
+            self.assertEqual(str(caught.exception), "座標が有限の数でない")
+
+
+def square_ring(lo, hi):
+    """lo〜hi の四角の環。座標は JsonNumber（ゾーンの座標。UT 7.5「ピークとゾーン」）。"""
+    a, b = JN(str(lo)), JN(str(hi))
+    return [[a, a], [b, a], [b, b], [a, b], [a, a]]
+
+
+def square_zones(index, pixel, az_lo, az_hi, delete_lo, delete_hi):
+    """AZ が az_lo〜az_hi、delete判定ゾーンが delete_lo〜delete_hi の四角の PeakZones（delete は index + 1）。"""
+    return match_summits.PeakZones(
+        cmp5_common.ZoneFeature(
+            index, AZ, pixel, True, {"type": "Polygon", "coordinates": [square_ring(az_lo, az_hi)]}, {}
+        ),
+        cmp5_common.ZoneFeature(
+            index + 1, DZ, pixel, True, {"type": "Polygon", "coordinates": [square_ring(delete_lo, delete_hi)]}, {}
+        ),
+    )
+
+
+class ReadBoundariesTest(SameProcessTest):
+    def test_ut_match_summits_016(self):  # trace: UT-match_summits-016
+        regions_a = [
+            match_summits.RegionFeature("JA", "HS", "広島県", REGION_GEOMETRIES[0]),
+            match_summits.RegionFeature("JA", "YN", "山梨県", REGION_GEOMETRIES[1]),
+        ]
+        municipalities_a = [
+            match_summits.MunicipalityFeature("廿日市市", "34210", MUNICIPALITY_GEOMETRIES[0]),
+            match_summits.MunicipalityFeature("南巨摩郡富士川町", "19364", MUNICIPALITY_GEOMETRIES[1]),
+        ]
+
+        def check_layers(got, regions, municipalities):
+            self.assertIsInstance(got, match_summits.Boundaries)
+            self.assertEqual(got.regions, regions)
+            self.assertEqual(got.municipalities, municipalities)
+            for layer, want in ((got.regions, regions), (got.municipalities, municipalities)):
+                if want:
+                    self.assertIsInstance(layer, list)
+                    # geometry は読んだ dict のまま（数の型も変えない: 1 と 1.0 を区別する）
+                    for feature_got, feature_want in zip(layer, want, strict=True):
+                        self.assertEqual(json.dumps(feature_got.geometry), json.dumps(feature_want.geometry))
+
+        with self.subTest("a"):
+            rp, mp = boundary_paths(self, REGIONS_A, MUNICIPALITIES_A)
+            got = self.assert_returns(match_summits.read_boundaries, rp, mp)
+            check_layers(got, regions_a, municipalities_a)
+            self.assertEqual(got.warnings, [])
+        with self.subTest("b"):
+            rp, mp = boundary_paths(self)
+            got = self.assert_returns(match_summits.read_boundaries, rp, mp)
+            self.assertIsNone(got.regions)
+            self.assertIsNone(got.municipalities)
+            self.assertEqual(got.warnings, [("BN1", bn1_text(rp)), ("BN2", bn2_text(mp))])
+        with self.subTest("c"):
+            rp, mp = boundary_paths(self, REGIONS_A)
+            got = self.assert_returns(match_summits.read_boundaries, rp, mp)
+            self.assertEqual(got.regions, regions_a)
+            self.assertIsInstance(got.regions, list)
+            self.assertEqual(len(got.regions), 2)
+            self.assertIsNone(got.municipalities)
+            self.assertEqual(got.warnings, [("BN2", bn2_text(mp))])
+        with self.subTest("d"):
+            rp, mp = boundary_paths(self, collection(), collection())
+            got = self.assert_returns(match_summits.read_boundaries, rp, mp)
+            self.assertIsNotNone(got.regions)
+            self.assertIsNotNone(got.municipalities)
+            self.assertEqual(got.regions, [])
+            self.assertEqual(got.municipalities, [])
+            self.assertIsInstance(got.regions, list)
+            self.assertIsInstance(got.municipalities, list)
+            self.assertEqual(got.warnings, [])
+        with self.subTest("e"):
+            tmp = make_tmp(self)
+            place_link(tmp)
+            write_file(os.path.join(tmp, "real", "r.geojson"), geojson_text(REGIONS_A))
+            write_file(os.path.join(tmp, "real", "m.geojson"), geojson_text(MUNICIPALITIES_A))
+            got = self.assert_returns(
+                match_summits.read_boundaries,
+                os.path.join(tmp, "link", "..", "r.geojson"),
+                os.path.join(tmp, "link", "..", "m.geojson"),
+            )
+            check_layers(got, regions_a, municipalities_a)
+            self.assertEqual(got.warnings, [])
+
+    def test_ut_match_summits_017(self):  # trace: UT-match_summits-017
+        sq = polygon(0, 0, 1, 1)
+        ok_regions = collection(feature(region_props(), sq))
+        ok_municipalities = collection(feature(municipality_props(), sq))
+
+        def collection_text(*features):
+            return '{"type":"FeatureCollection","features":' + json.dumps(list(features), ensure_ascii=False) + "}"
+
+        def deep_text():
+            return '{"type":"FeatureCollection","features":' + "[" * 100000 + "]" * 100000 + "}"
+
+        nan_text = '{"type":"FeatureCollection","features":[{"a":NaN}]}'
+        inf_text = nan_text.replace("NaN", "Infinity")
+        neg_inf_text = nan_text.replace("NaN", "-Infinity")
+        huge = '{"type":"Polygon","coordinates":[[[0,0],[1e999,0],[1,1],[0,0]]]}'
+        huge_text = (
+            '{"type":"FeatureCollection","features":[{"type":"Feature","properties":'
+            + json.dumps(region_props(), ensure_ascii=False)
+            + ',"geometry":'
+            + huge
+            + "}]}"
+        )
+        # (ラベル, 地域のファイル, 市区町村のファイル, {target}, 記号, 1 行目の末尾, 前方一致か, 2 行目)
+        # 2 行目は "check"（{cmp1_check}）か "rebuild"（{cmp1_rebuild}）
+        r, m = "地域", "市区町村"
+        bd1, bd2 = "BD1", "BD2"
+        not_fc = "FeatureCollection でない"
+        cases = [
+            ("a", "x", ok_municipalities, r, bd1, "Expecting value: line 1 column 1 (char 0)", False, "rebuild"),
+            ("b", nan_text, ok_municipalities, r, bd1, "NaN は JSON の数でない", False, "rebuild"),
+            ("c", DIRECTORY, ok_municipalities, r, bd1, "Is a directory", False, "check"),
+            ("d", b"\xff\xfe\x00", ok_municipalities, r, bd1, "UTF-8 として読めない", False, "rebuild"),
+            ("e", '{"type":"Feature"}', ok_municipalities, r, bd2, not_fc, False, "rebuild"),
+            ("f", '{"type":"FeatureCollection"}', ok_municipalities, r, bd2, not_fc, False, "rebuild"),
+            (
+                "g",
+                collection(feature(region_props(), sq), feature(without(region_props(), "region_name"), sq)),
+                ok_municipalities,
+                r,
+                bd2,
+                "2 番目の Feature の properties に region_name が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "h",
+                collection(feature(region_props(region_name=5), sq)),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の properties に region_name が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "i",
+                collection(feature(region_props(), {"type": "Point", "coordinates": [0, 0]})),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の geometry が Polygon でも MultiPolygon でもない",
+                False,
+                "rebuild",
+            ),
+            (
+                "j",
+                collection(feature(region_props(), {"type": "Polygon", "coordinates": "x"})),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の geometry を作れない:",
+                True,
+                "rebuild",
+            ),
+            ("k1", ok_regions, "x", m, bd1, "Expecting value: line 1 column 1 (char 0)", False, "rebuild"),
+            ("k2", ok_regions, '{"type":"Feature"}', m, bd2, not_fc, False, "rebuild"),
+            (
+                "l",
+                huge_text,
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の geometry を作れない: 座標が有限の数でない",
+                False,
+                "rebuild",
+            ),
+            ("m", deep_text(), ok_municipalities, r, bd1, "入れ子が深すぎる", False, "rebuild"),
+            ("n", inf_text, ok_municipalities, r, bd1, "Infinity は JSON の数でない", False, "rebuild"),
+            ("o", neg_inf_text, ok_municipalities, r, bd1, "-Infinity は JSON の数でない", False, "rebuild"),
+            (
+                "p",
+                ok_regions,
+                collection(feature(without(municipality_props(), "code"), sq)),
+                m,
+                bd2,
+                "1 番目の Feature の properties に code が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "q",
+                collection_text(5),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の properties に assoc が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "r",
+                collection(feature(None, sq)),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の properties に assoc が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "s",
+                collection({"type": "Feature", "properties": region_props()}),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の geometry が Polygon でも MultiPolygon でもない",
+                False,
+                "rebuild",
+            ),
+            (
+                "t",
+                collection(feature(region_props(), {"type": "Polygon"})),
+                ok_municipalities,
+                r,
+                bd2,
+                "1 番目の Feature の geometry を作れない:",
+                True,
+                "rebuild",
+            ),
+            (
+                "u",
+                ok_regions,
+                collection(feature({"municipality": 5}, sq)),
+                m,
+                bd2,
+                "1 番目の Feature の properties に municipality が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "v",
+                ok_regions,
+                collection(feature(without(municipality_props(), "municipality"), sq)),
+                m,
+                bd2,
+                "1 番目の Feature の properties に municipality が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+            (
+                "w",
+                ok_regions,
+                collection(feature(municipality_props(code=34210), sq)),
+                m,
+                bd2,
+                "1 番目の Feature の properties に code が無いか文字列でない",
+                False,
+                "rebuild",
+            ),
+        ]
+        for label, regions, municipalities, target, symbol, text, prefix, action_kind in cases:
+            with self.subTest(label):
+                rp, mp = boundary_paths(self, regions, municipalities)
+                path = rp if target == r else mp
+                if symbol == bd1:
+                    what = f"{target}の GeoJSON を読めない: {path}: {text}"
+                else:
+                    what = f"{target}の GeoJSON の書式が違う: {path}: {text}"
+                action = cmp1_check(path) if action_kind == "check" else cmp1_rebuild()
+                if prefix:
+                    self.assert_stops_with_prefix(match_summits.read_boundaries, (rp, mp), 1, what, action)
+                else:
+                    self.assert_stops(match_summits.read_boundaries, (rp, mp), 1, what, action)
+
+    def test_ut_match_summits_018(self):  # trace: UT-match_summits-018
+        peak_zones = {
+            (1, 1): square_zones(1, (1, 1), 0, 1, 0, 2),
+            (2, 2): square_zones(3, (2, 2), 10, 11, 10, 12),
+        }
+        boundaries = match_summits.Boundaries(
+            [
+                match_summits.RegionFeature("JA", "HS", "広島県", polygon(0, 0, 1, 1)),
+                match_summits.RegionFeature("JA", "YN", "山梨県", polygon(10, 10, 11, 11)),
+            ],
+            None,
+            [],
+        )
+        got = self.assert_returns(match_summits.build_spatial_indexes, peak_zones, boundaries)
+
+        def hits(index, x, y):
+            return index.tree.query(shapely.Point(x, y), predicate="intersects").tolist()
+
+        self.assertEqual(got.activation.keys, [(1, 1), (2, 2)])
+        self.assertEqual(hits(got.activation, 0.5, 0.5), [0])
+        self.assertEqual(hits(got.activation, 10.5, 10.5), [1])
+        self.assertEqual(hits(got.activation, 5, 5), [])
+        self.assertEqual(got.delete.keys, [(1, 1), (2, 2)])
+        self.assertEqual(hits(got.delete, 1.5, 1.5), [0])
+        self.assertEqual(hits(got.delete, 11.5, 11.5), [1])
+        self.assertEqual(got.regions.keys, [0, 1])
+        self.assertEqual(hits(got.regions, 10.5, 10.5), [1])
+        self.assertIsNone(got.municipalities)
 
 
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
@@ -1088,6 +1487,17 @@ print(repr(match_summits.read_updatelist({path!r})))
 """
         return run_child(self, program)
 
+    def read_boundaries_in_child(self, regions_path, municipalities_path):
+        """子で read_boundaries を呼ぶ。戻れば地域の件数（None は None）と warnings を標準出力に JSON で書く。"""
+        program = f"""
+import json
+import match_summits
+result = match_summits.read_boundaries({regions_path!r}, {municipalities_path!r})
+regions = None if result.regions is None else len(result.regions)
+print(json.dumps({{"regions": regions, "warnings": result.warnings}}))
+"""
+        return run_child(self, program)
+
     def assert_child_stops(self, got, what, action):
         code, _, err = got
         self.assertEqual(code, 1, err)
@@ -1114,6 +1524,25 @@ print(repr(match_summits.read_updatelist({path!r})))
                     self.assert_child_stops(
                         got, f"SOTA サミットリスト CSV を読めない: {path}: {reason}", summits_unreadable_action(path)
                     )
+        # read_boundaries の (g)(h)(i)
+        regions_content = geojson_text(collection(feature(region_props(), polygon(0, 0, 1, 1))))
+        for label, kind in (("g", "permission"), ("h", "pipe"), ("i", "enotdir")):
+            with self.subTest(label, func="read_boundaries"):
+                if kind == "permission" and os.geteuid() == 0:
+                    self.skipTest("root は権限の拒否を受けない")
+                path = place_input(self, kind, "regions.geojson", regions_content)
+                municipalities = write_file(
+                    os.path.join(make_tmp(self), "municipalities.geojson"),
+                    geojson_text(collection(feature(municipality_props(), polygon(0, 0, 1, 1)))),
+                )
+                got = self.read_boundaries_in_child(path, municipalities)
+                if kind == "enotdir":
+                    code, out, err = got
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out), {"regions": None, "warnings": [["BN1", bn1_text(path)]]})
+                else:
+                    reason = "Permission denied" if kind == "permission" else "通常のファイルでない"
+                    self.assert_child_stops(got, f"地域の GeoJSON を読めない: {path}: {reason}", cmp1_check(path))
         # find_updatelist の (e)(f)
         with self.subTest("e", func="find_updatelist"):
             if os.geteuid() == 0:
