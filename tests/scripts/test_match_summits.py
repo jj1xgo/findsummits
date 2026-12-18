@@ -2383,6 +2383,451 @@ class BuildRationaleTest(SameProcessTest):
             self.assertEqual(got, RATIONALE_045_C)
 
 
+# --- 申請済みの判定（UT 7.5 046〜053・076。共通の準備「申請の入力」） ---
+
+# LLD 7.5.4 の表の知らせる行の文（reason）
+REASON_UNKNOWN_ID = "山岳 ID が SOTA サミットリストに無い"
+REASON_AMBIGUOUS_REGION = "山岳 ID の地域コードが 2 つ以上のアソシエーションにあり、サミットを決められない"
+REASON_UNMATCHED_ADD = "追加の位置がどのピークの AZ にも入らない"
+
+ACTION_WORDS = {"add": "追加", "change": "変更", "delete": "削除"}
+
+# DEC189 の申請 1 つの dict のキーの順（UT 050 (a)）
+APPLICATION_KEYS = [
+    "action",
+    "summit_code",
+    "lat",
+    "lon",
+    "new_alt_m",
+    "new_points",
+    "applicant",
+    "applied_on",
+    "years",
+    "match",
+]
+
+
+def ap(
+    action,
+    summit_id=None,
+    lat=None,
+    lon=None,
+    new_elev=None,
+    applicant="X",
+    applied_on="2026-10-01",
+    years=(2026,),
+    row=1,
+):
+    """UT 7.5「申請の入力」の関数 ap。"""
+    return match_summits.Application(
+        action,
+        summit_id,
+        lat,
+        lon,
+        new_elev,
+        applicant,
+        applied_on,
+        years,
+        (years[0], row),
+        ACTION_WORDS[action],
+        summit_id or "",
+    )
+
+
+PENDING_PEAK_VALUES = {
+    K1: ("35.10000000", "138.10000000", "1000.60"),
+    K2: ("35.20000000", "138.20000000", "1200.00"),
+    K4: ("35.40", "138.40", "1300.50"),
+    K5: ("35.50", "138.50", "1000.0"),
+    K6: ("35.60", "138.60", "800.9"),
+}
+
+
+def pending_args(applications, notices=None, alt=None, summit_attrs=None, peak_values=None, index_keys=(K1, K2, K4)):
+    """UT 7.5「申請の入力」の match_pending_applications の 7 つの引数。
+    alt は {code: 新しい AltM}、summit_attrs は足すサミットの属性、
+    peak_values は {画素: (緯度, 経度, 標高)} の差し替え。"""
+    base = attribute_input()
+    summits = list(base[1]) + [
+        match_summits.Summit("JA/KC-027", "n", "700", "36.5", "139.5", 12),
+        match_summits.Summit("JA/MM-200", "n", "700", "36.6", "139.6", 13),
+    ]
+    if alt:
+        summits = [dataclasses.replace(s, alt_m=alt[s.code]) if s.code in alt else s for s in summits]
+    by_code = {s.code: s for s in summits}
+    values = PENDING_PEAK_VALUES | (peak_values or {})
+    peaks = {pixel: mrow(n, *values[pixel]) for n, pixel in enumerate((K1, K2, K4, K5, K6), start=2)}
+    summits_list = match_summits.SummitsList(
+        datetime.date(2026, 10, 18),
+        summits,
+        4,
+        frozenset({"JA/ZZ-777", "JA/KC-050", "JA/MM-900", "JA5/MM-100"}),
+        {
+            "AB": frozenset({"JA"}),
+            "CD": frozenset({"JA"}),
+            "KC": frozenset({"JA"}),
+            "ZZ": frozenset({"JA"}),
+            "MM": frozenset({"JA", "JA5"}),
+        },
+    )
+    activation = match_summits.ActivationMatch(
+        {"JA/AB-002": K4, "JA/AB-020": K5, "JA/AB-003": K5, "JA/AB-030": K6},
+        {K4: [by_code["JA/AB-002"]], K5: [by_code["JA/AB-020"], by_code["JA/AB-003"]], K6: [by_code["JA/AB-030"]]},
+        {K4: "matched", K5: "ambiguous", K6: "matched"},
+        [],
+    )
+    deletion = match_summits.DeleteMatch(
+        dict(base[3].summit_status) | {"JA/KC-027": "unmatched", "JA/MM-200": "unmatched"},
+        base[3].dominant,
+        base[3].peak_status,
+        [by_code["JA/CD-004"], by_code["JA/KC-027"], by_code["JA/MM-200"]],
+    )
+    peak_attrs = {
+        K1: match_summits.PeakAttrs(None, None, "add", "", "", "", ""),
+        K2: match_summits.PeakAttrs(None, None, "add", "", "", "", ""),
+        K4: match_summits.PeakAttrs(8, None, "band_change", "", "", "", ""),
+        K5: match_summits.PeakAttrs(None, None, "review", "", "", "", ""),
+        K6: match_summits.PeakAttrs(4, None, "no_change", "", "", "", ""),
+    }
+
+    def sattrs(status, category):
+        return match_summits.SummitAttrs(status, None, category, "", "", "", "", None, "")
+
+    summit_attr_map = {
+        "JA/AB-002": sattrs("matched", "band_change"),
+        "JA/AB-030": sattrs("matched", "no_change"),
+        "JA/AB-020": sattrs("ambiguous", "review"),
+        "JA/CD-001": sattrs("delete", "delete"),
+        "JA/CD-004": sattrs("unmatched", "review"),
+        "JA/KC-027": sattrs("unmatched", "review"),
+        "JA/MM-200": sattrs("unmatched", "review"),
+    } | (summit_attrs or {})
+    attrs = match_summits.Attributes(peak_attrs, summit_attr_map, [], match_summits.NullPoints((), (), ()))
+    updatelist = match_summits.UpdateList(
+        "f.xhtml",
+        applications,
+        [match_summits.YearUpdate(2026, "2026-10-14"), match_summits.YearUpdate(2025, "")],
+        [] if notices is None else notices,
+        0,
+    )
+    zones = (AZ_1, AZ_2, AZ_3)
+    index = sindex(*zip(index_keys, zones, strict=True))
+    return updatelist, summits_list, peaks, activation, deletion, index, attrs
+
+
+class MatchPendingApplicationsTest(SameProcessTest):
+    def pend(self, applications, **kwargs):
+        return self.assert_returns(match_summits.match_pending_applications, *pending_args(applications, **kwargs))
+
+    def test_ut_match_summits_046(self):  # trace: UT-match_summits-046
+        apps = [
+            ap("delete", "JA/AB-002", row=1),
+            ap("delete", "JA/ZZ-777", row=2),
+            ap("delete", "JA5/KC-027", row=3),
+            ap("delete", "JA5/MM-001", row=4),
+            ap("delete", "JA6/KC-050", row=5),
+            ap("delete", "JA/XX-999", row=6),
+            ap("delete", "JA/MM-900", row=7),
+            ap("delete", "JA5/MM-200", row=8),
+        ]
+        got = self.pend(apps)
+        self.assertEqual(list(got.rows), [("peak", K4), ("summit", "JA/KC-027")])
+        self.assertEqual([a["summit_code"] for a in got.rows[("peak", K4)].applications], ["JA/AB-002"])
+        kc = got.rows[("summit", "JA/KC-027")]
+        self.assertEqual([a["summit_code"] for a in kc.applications], ["JA/KC-027"])
+        self.assertEqual([a["match"] for a in kc.applications], ["held"])
+        self.assertEqual(kc.match, "")
+        for row in got.rows.values():
+            for a in row.applications:
+                self.assertNotEqual(a["summit_code"], "JA5/KC-027")
+        self.assertEqual(
+            got.notices,
+            [
+                match_summits.Notice(
+                    "ambiguous_region",
+                    REASON_AMBIGUOUS_REGION,
+                    2026,
+                    4,
+                    "削除",
+                    "JA5/MM-001",
+                    "X",
+                    "2026-10-01",
+                    "JA5/MM-001",
+                ),
+                match_summits.Notice(
+                    "unknown_id", REASON_UNKNOWN_ID, 2026, 6, "削除", "JA/XX-999", "X", "2026-10-01", "JA/XX-999"
+                ),
+                match_summits.Notice(
+                    "ambiguous_region",
+                    REASON_AMBIGUOUS_REGION,
+                    2026,
+                    8,
+                    "削除",
+                    "JA5/MM-200",
+                    "X",
+                    "2026-10-01",
+                    "JA5/MM-200",
+                ),
+            ],
+        )
+
+    def test_ut_match_summits_047(self):  # trace: UT-match_summits-047
+        for name, new_elev in (("a", "0150"), ("b", "1300.99"), ("e", "1500")):
+            with self.subTest(name):
+                got = self.pend([ap("change", "JA/AB-002", new_elev=new_elev)])
+                (a,) = got.rows[("peak", K4)].applications
+                want = {
+                    "a": (1, JN("150"), "different"),
+                    "b": (8, JN("1300.99"), "same"),
+                    "e": (10, JN("1500"), "different"),
+                }[name]
+                self.assertEqual((a["new_points"], a["new_alt_m"], a["match"]), want)
+        for name, new_elev in (("c", "950"), ("d", "149.99")):
+            with self.subTest(name):
+                got = self.pend([ap("change", "JA/AB-002", new_elev=new_elev)])
+                self.assertEqual(got.rows, {})
+                self.assertEqual(got.notices, [])
+        with self.subTest("f"):
+            got = self.pend([ap("change", "JA/CD-004", new_elev="1300")], alt={"JA/CD-004": "140"})
+            self.assertEqual(got.rows, {})
+            self.assertEqual(got.notices, [])
+
+    def test_ut_match_summits_048(self):  # trace: UT-match_summits-048
+        cd003 = {"JA/CD-003": match_summits.SummitAttrs("delete", None, "review", "", "", "", "", None, "")}
+
+        def pair(code):
+            return [ap("delete", code, row=1), ap("change", code, new_elev="2000", row=2)]
+
+        def matches(row):
+            return {a["action"]: a["match"] for a in row.applications}
+
+        with self.subTest("a"):
+            got = self.pend(pair("JA/CD-001"))
+            self.assertEqual(list(got.rows), [("summit", "JA/CD-001")])
+            row = got.rows[("summit", "JA/CD-001")]
+            self.assertEqual([a["action"] for a in row.applications], ["change", "delete"])
+            self.assertEqual(matches(row), {"delete": "same", "change": "different"})
+        with self.subTest("b"):
+            got = self.pend([ap("delete", "JA/AB-002", row=1), ap("change", "JA/AB-002", new_elev="1300", row=2)])
+            self.assertEqual(list(got.rows), [("peak", K4)])
+            row = got.rows[("peak", K4)]
+            self.assertEqual([a["action"] for a in row.applications], ["change", "delete"])
+            self.assertEqual(matches(row), {"delete": "different", "change": "same"})
+        for name, code in (("c", "JA/AB-030"), ("d", "JA/AB-020")):
+            with self.subTest(name):
+                got = self.pend(pair(code))
+                self.assertEqual(got.rows, {})
+                self.assertEqual(got.notices, [])
+        with self.subTest("e"):
+            got = self.pend(pair("JA/CD-004"))
+            self.assertEqual(list(got.rows), [("summit", "JA/CD-004")])
+            row = got.rows[("summit", "JA/CD-004")]
+            self.assertEqual(matches(row), {"delete": "held", "change": "held"})
+            self.assertEqual(len(row.applications), 2)
+            self.assertEqual(row.match, "")
+        with self.subTest("f"):
+            got = self.pend(pair("JA/CD-003"), summit_attrs=cd003)
+            self.assertEqual(got.rows, {})
+            self.assertEqual(got.notices, [])
+
+    def test_ut_match_summits_049(self):  # trace: UT-match_summits-049
+        swapped = {K1: PENDING_PEAK_VALUES[K1][:2] + ("1200.00",), K2: PENDING_PEAK_VALUES[K2][:2] + ("1000.60",)}
+        same_elev = {K2: PENDING_PEAK_VALUES[K2][:2] + ("1000.60",)}
+        k2_low_lon = {K2: ("35.10000000", "138.00000000", "1000.60")}
+        with self.subTest("a"):
+            got = self.pend([ap("add", lat="35.05", lon="138.05")])
+            self.assertEqual(list(got.rows), [("peak", K1)])
+            row = got.rows[("peak", K1)]
+            (a,) = row.applications
+            self.assertEqual(a["match"], "same")
+            self.assertEqual(row.match, "same")
+        with self.subTest("b"):
+            got = self.pend([ap("add", lat="35.15", lon="138.15")])
+            self.assertEqual(list(got.rows), [("peak", K2)])
+        with self.subTest("b swapped"):
+            got = self.pend([ap("add", lat="35.15", lon="138.15")], peak_values=swapped)
+            self.assertEqual(list(got.rows), [("peak", K1)])
+        with self.subTest("c"):
+            got = self.pend([ap("add", lat="36.10", lon="139.10")])
+            self.assertEqual(got.rows, {})
+            self.assertEqual(got.notices, [])
+        with self.subTest("d"):
+            got = self.pend([ap("add", lat="40.0", lon="140.0")])
+            self.assertEqual(got.rows, {})
+            self.assertEqual(
+                got.notices,
+                [
+                    match_summits.Notice(
+                        "unmatched_add", REASON_UNMATCHED_ADD, 2026, 1, "追加", "", "X", "2026-10-01", "40.0,140.0"
+                    )
+                ],
+            )
+        with self.subTest("e"):
+            got = self.pend([ap("add", lat="35.25", lon="138.25")], index_keys=(K1, K5, K4))
+            self.assertEqual(got.rows, {})
+            self.assertEqual(got.notices, [])
+        with self.subTest("f"):
+            got = self.pend([ap("add", lat="35.15", lon="138.15")], peak_values=same_elev)
+            self.assertEqual(list(got.rows), [("peak", K2)])
+        with self.subTest("g"):
+            got = self.pend([ap("add", lat="35.15", lon="138.15")], peak_values=k2_low_lon)
+            self.assertEqual(list(got.rows), [("peak", K2)])
+
+    def test_ut_match_summits_050(self):  # trace: UT-match_summits-050
+        def ordered(got, key):
+            return got.rows[key].applications
+
+        with self.subTest("a"):
+            got = self.pend(
+                [
+                    ap("delete", "JA/CD-001", applicant="F", row=2),
+                    ap("change", "JA/CD-001", new_elev="2000", applicant="G", row=3),
+                    ap("change", "JA/CD-001", new_elev="1800", applicant="G", row=4),
+                ]
+            )
+            applications = ordered(got, ("summit", "JA/CD-001"))
+            self.assertEqual(
+                [(a["action"], a["new_alt_m"]) for a in applications],
+                [("change", JN("2000")), ("change", JN("1800")), ("delete", None)],
+            )
+            for a in applications:
+                self.assertEqual(list(a), APPLICATION_KEYS)
+        with self.subTest("b"):
+            got = self.pend(
+                [
+                    ap("add", lat="+35.050", lon="0138.050", applicant="B", applied_on="2026-10-02"),
+                    ap("add", lat="35.15", lon="138.15", applicant="A", applied_on="2026-10-02", row=2),
+                ]
+            )
+            (k1,) = ordered(got, ("peak", K1))
+            self.assertEqual(
+                (k1["lat"], k1["lon"], k1["summit_code"], k1["new_alt_m"], k1["new_points"]),
+                (JN("35.050"), JN("138.050"), "", None, None),
+            )
+            (k2,) = ordered(got, ("peak", K2))
+            self.assertEqual(k2["lat"], JN("35.15"))
+        with self.subTest("c"):
+            got = self.pend(
+                [
+                    ap("change", "JA/AB-002", new_elev="0150", applied_on="2026-09-02", years=(2026, 2025), row=1),
+                    ap("delete", "JA/AB-002", applied_on="2026-09-01", row=2),
+                    ap("change", "JA/AB-002", new_elev="1300", applied_on="2026-09-01", row=3),
+                ]
+            )
+            row = got.rows[("peak", K4)]
+            applications = row.applications
+            self.assertEqual(
+                [(a["applied_on"], a["action"], a["new_alt_m"]) for a in applications],
+                [
+                    ("2026-09-01", "change", JN("1300")),
+                    ("2026-09-01", "delete", None),
+                    ("2026-09-02", "change", JN("150")),
+                ],
+            )
+            self.assertEqual(applications[2]["years"], [2026, 2025])
+            self.assertEqual([a["match"] for a in applications], ["same", "different", "different"])
+            self.assertEqual(row.match, "same")
+        for name, first, second, want in (
+            ("d", ("35.07", "138.05", "A"), ("35.05", "138.07", "B"), [("35.05", "138.07"), ("35.07", "138.05")]),
+            ("e", ("35.05", "138.07", "A"), ("35.05", "138.05", "B"), [("35.05", "138.05"), ("35.05", "138.07")]),
+            ("f", ("35.05", "138.05", "B"), ("35.050", "138.050", "A"), [("35.050", "138.050"), ("35.05", "138.05")]),
+        ):
+            with self.subTest(name):
+                got = self.pend(
+                    [
+                        ap("add", lat=first[0], lon=first[1], applicant=first[2], row=2),
+                        ap("add", lat=second[0], lon=second[1], applicant=second[2], row=3),
+                    ]
+                )
+                got_pairs = [(a["lat"], a["lon"]) for a in ordered(got, ("peak", K1))]
+                self.assertEqual(got_pairs, [(JN(la), JN(lo)) for la, lo in want])
+
+    def test_ut_match_summits_051(self):  # trace: UT-match_summits-051
+        def read_notice(kind, year, row):
+            return match_summits.Notice(kind, "r", year, row, "追加", "県", "A", "2026-01-01", "v")
+
+        read_notices = [
+            read_notice("unreadable_row", 2025, 2),
+            read_notice("unreadable_update", 2025, None),
+            read_notice("unreadable_row", 2026, 16),
+        ]
+        got = self.pend(
+            [
+                ap("delete", "JA/XX-999", row=20),
+                ap("delete", "JA5/MM-001", row=17),
+                ap("add", lat="40.0", lon="140.0", row=4),
+            ],
+            notices=read_notices,
+        )
+        self.assertEqual(
+            [(n.year, n.row, n.kind) for n in got.notices],
+            [
+                (2026, 4, "unmatched_add"),
+                (2026, 16, "unreadable_row"),
+                (2026, 17, "ambiguous_region"),
+                (2026, 20, "unknown_id"),
+                (2025, None, "unreadable_update"),
+                (2025, 2, "unreadable_row"),
+            ],
+        )
+
+    def test_ut_match_summits_052(self):  # trace: UT-match_summits-052
+        notice = match_summits.Notice("unreadable_update", "r", 2026, None, "", "", "", "", "")
+        got = self.pend([], notices=[notice])
+        self.assertIsInstance(got.rows, dict)
+        self.assertEqual(got.rows, {})
+        self.assertEqual(got.notices, [notice])
+        self.assertEqual(got.taken, 0)
+
+    def test_ut_match_summits_076(self):  # trace: UT-match_summits-076
+        with self.subTest("a"):
+            got = self.pend(
+                [
+                    ap("add", lat="35.05", lon="138.05", row=1),
+                    ap("add", lat="40.0", lon="140.0", row=2),
+                    ap("add", lat="36.10", lon="139.10", row=3),
+                    ap("change", "JA/AB-002", new_elev="1300.99", row=4),
+                    ap("change", "JA/AB-002", new_elev="950", row=5),
+                    ap("change", "JA/AB-002", new_elev="149.99", row=6),
+                    ap("delete", "JA/ZZ-777", row=7),
+                    ap("delete", "JA/XX-999", row=8),
+                    ap("delete", "JA5/MM-001", row=9),
+                    ap("delete", "JA/CD-001", row=10),
+                    ap("delete", "JA/AB-030", row=11),
+                    ap("delete", "JA5/KC-027", row=12),
+                ]
+            )
+            self.assertEqual(got.taken, 7)
+            self.assertEqual(
+                [(n.kind, n.row) for n in got.notices],
+                [("unmatched_add", 2), ("unknown_id", 8), ("ambiguous_region", 9)],
+            )
+        with self.subTest("b"):
+            got = self.pend([ap("delete", "JA/CD-001", years=(2026, 2025))])
+            self.assertEqual(got.taken, 1)
+        with self.subTest("c"):
+            got = self.pend([])
+            self.assertEqual(got.taken, 0)
+
+
+class BuildPendingNoteTest(SameProcessTest):
+    def test_ut_match_summits_053(self):  # trace: UT-match_summits-053
+        change = {"action": "change", "applicant": "JK1VUZ", "applied_on": "2026-01-02", "years": [2026]}
+        delete = {"action": "delete", "applicant": "JA1ABC", "applied_on": "2026-03-05", "years": [2026]}
+        add = {"action": "add", "applicant": "7M3XYZ", "applied_on": "2026-10-19", "years": [2026, 2025]}
+        with self.subTest("a"):
+            self.assertEqual(match_summits.build_pending_note([]), "")
+        with self.subTest("b"):
+            self.assertEqual(match_summits.build_pending_note([change]), "変更 2026-01-02（2026年の表）")
+        with self.subTest("c"):
+            self.assertEqual(
+                match_summits.build_pending_note([change, delete]),
+                "変更 2026-01-02（2026年の表）／削除 2026-03-05（2026年の表）",
+            )
+        with self.subTest("d"):
+            self.assertEqual(match_summits.build_pending_note([add]), "追加 2026-10-19（2026・2025年の表）")
+
+
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
 
 

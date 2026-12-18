@@ -15,6 +15,7 @@ import sys
 import unicodedata
 import xml.etree.ElementTree as ET
 import xml.parsers.expat
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import IO
 
@@ -61,6 +62,9 @@ _REASON_ID = '山岳 ID が アソシエーション/地域コード-番号 の�
 _REASON_ELEV = '変更後の標高が数として読めない'
 _REASON_DATE = '申請日が読めない'
 _REASON_UPDATE = 'Update の日付が読めない'
+_REASON_UNKNOWN_ID = '山岳 ID が SOTA サミットリストに無い'
+_REASON_AMBIGUOUS_REGION = '山岳 ID の地域コードが 2 つ以上のアソシエーションにあり、サミットを決められない'
+_REASON_UNMATCHED_ADD = '追加の位置がどのピークの AZ にも入らない'
 
 # 照合と採番（LLD 7.5.2）。地域に入らないピークのアソシエーションとエリアの値と、接頭の文字 1 つが受け持つ連番の数
 _ZZ = 'ZZ'
@@ -68,6 +72,11 @@ _CODE_PER_PREFIX = 100
 
 # 属性（LLD 7.5.2）。標高バンドの算出表（(下限, ポイント) を下限の降順に並べる）
 _BANDS = ((1500, 10), (1100, 8), (850, 6), (650, 4), (500, 2), (150, 1))
+# 申請済みの判定（LLD 7.5.2）。pending_note の語、pending_applications の並びでアクションを比べる順、
+# 知らせる行の同じ行の中で kind を比べる順
+_ACTION_JA = {'add': '追加', 'change': '変更', 'delete': '削除'}
+_ACTION_ORDER = {'add': 0, 'change': 1, 'delete': 2}
+_KIND_ORDER = {'unreadable_row': 0, 'unknown_id': 1, 'ambiguous_region': 2, 'unmatched_add': 3, 'unreadable_update': 4}
 
 # モジュールの状態（LLD 7.5.2）
 _config_opt: str = ''  # メッセージの {config_opt}
@@ -1590,3 +1599,147 @@ def build_rationale(
         ref = parent_code if parent_code != '' else f'追加申請するピーク（{v["peak_lat"]},{v["peak_lon"]}）'
         lines = [f'国土地理院標高タイルを解析し、{ref}に従属している事を確認']
     return '\n'.join(lines)
+
+
+def _json_number_text(text: str) -> str:
+    """JSON の数の文法が許さない字（先頭の + と整数部の先頭の余分な 0）だけを除く。10 進の値と末尾の 0 は変えない。"""
+    sign = '-' if text.startswith('-') else ''
+    body = text[1:] if text[:1] in ('+', '-') else text
+    integer, point, fraction = body.partition('.')
+    return sign + (integer.lstrip('0') or '0') + point + fraction
+
+
+def build_pending_note(applications: Sequence[dict]) -> str:
+    """pending_note（HLD 4.9.2 の 5）。申請ごとの文を '／' でつなぐ。年は新しい順のまま使い、申請者を含めない。"""
+    return '／'.join(
+        f'{_ACTION_JA[a["action"]]} {a["applied_on"]}（{"・".join(str(y) for y in a["years"])}年の表）'
+        for a in applications
+    )
+
+
+def match_pending_applications(
+    updatelist: UpdateList,
+    summits_list: SummitsList,
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    activation: ActivationMatch,
+    deletion: DeleteMatch,
+    index: SpatialIndex,
+    attrs: Attributes,
+) -> Pending:
+    """登録変更リストの申請を行に当てる（HLD 4.9.2 の「申請済みの判定」の 1〜4・6・7）。止まらず、警告を出さない。"""
+    # 1. 準備
+    rank = {key: i for i, key in enumerate(peaks)}
+    active = {s.code: s for s in summits_list.summits}
+    active_by_tail: dict[str, Summit] = {}
+    for s in summits_list.summits:
+        if '/' in s.code:
+            active_by_tail.setdefault(s.code.partition('/')[2], s)
+    retired_tails = {code.partition('/')[2] for code in summits_list.retired_codes if '/' in code}
+    taken = 0
+    collected: dict[tuple[str, object], list[tuple[tuple, dict]]] = {}
+    found: list[Notice] = []
+
+    def notice(kind: str, reason: str, a: Application, value: str) -> None:
+        year, row = a.first_seen
+        found.append(Notice(kind, reason, year, row, a.action_text, a.target_text, a.applicant, a.applied_on, value))
+
+    def put(key: tuple[str, object], a: Application, code: str, new_points: int | None, match: str) -> None:
+        if a.action == 'add':
+            lat = cmp5_common.JsonNumber(_json_number_text(a.lat))
+            lon = cmp5_common.JsonNumber(_json_number_text(a.lon))
+            order = (decimal.Decimal(a.lat), decimal.Decimal(a.lon))
+        else:
+            lat = lon = None
+            order = code
+        new_alt_m = cmp5_common.JsonNumber(_json_number_text(a.new_elev)) if a.action == 'change' else None
+        item = {
+            'action': a.action,
+            'summit_code': code,
+            'lat': lat,
+            'lon': lon,
+            'new_alt_m': new_alt_m,
+            'new_points': new_points,
+            'applicant': a.applicant,
+            'applied_on': a.applied_on,
+            'years': sorted(a.years, reverse=True),
+            'match': match,
+        }
+        collected.setdefault(key, []).append(((a.applied_on, _ACTION_ORDER[a.action], order, a.applicant), item))
+
+    for a in updatelist.applications:
+        if a.action == 'add':
+            # 2. 追加の申請
+            taken += 1
+            candidates = _zones_containing(float(a.lat), float(a.lon), index, rank)
+            adds = [p for p in candidates if attrs.peaks[p].category == 'add']
+            if adds:
+                put(('peak', min(adds, key=lambda p: _az_key(peaks, p))), a, '', None, 'same')
+            elif not candidates:
+                notice('unmatched_add', _REASON_UNMATCHED_ADD, a, f'{a.lat},{a.lon}')
+            continue
+        # 3. 変更・削除の申請の山岳 ID の照合
+        sid = a.summit_id
+        tail = sid.partition('/')[2]
+        region_code = tail.partition('-')[0]
+        if sid in active:
+            summit = active[sid]
+        elif sid in summits_list.retired_codes:
+            continue
+        elif len(summits_list.region_assocs.get(region_code, frozenset())) >= 2:
+            notice('ambiguous_region', _REASON_AMBIGUOUS_REGION, a, sid)
+            continue
+        elif tail in active_by_tail:
+            summit = active_by_tail[tail]
+        elif tail in retired_tails:
+            continue
+        else:
+            notice('unknown_id', _REASON_UNKNOWN_ID, a, sid)
+            continue
+        code = summit.code
+        new_points = None
+        if a.action == 'change':
+            now_band = _band_points(int(summit.alt_m))
+            new_band = _band_points(_floor_m(a.new_elev))
+            if now_band is None or new_band is None or now_band == new_band:
+                continue
+            new_points = new_band
+        taken += 1
+        # 4. 行に当てる
+        if code in activation.summit_peak:
+            p = activation.summit_peak[code]
+            if activation.peak_status[p] == 'matched' and attrs.peaks[p].category == 'band_change':
+                if a.action == 'delete':
+                    match = 'different'
+                else:
+                    match = 'same' if new_points == attrs.peaks[p].points else 'different'
+                put(('peak', p), a, code, new_points, match)
+        elif deletion.summit_status[code] == 'delete':
+            if attrs.summits[code].category == 'delete':
+                put(('summit', code), a, code, new_points, 'same' if a.action == 'delete' else 'different')
+        else:  # unmatched
+            put(('summit', code), a, code, new_points, 'held')
+    # 5・6. 行ごとに当たり方をまとめ、鍵の順（peaks の鍵の順、続けてサミットの順）に並べる
+    keys = [('peak', p) for p in peaks] + [('summit', s.code) for s in summits_list.summits]
+    rows: dict[tuple[str, object], PendingRow] = {}
+    for key in keys:
+        if key not in collected:
+            continue
+        applications = [item for _, item in sorted(collected[key], key=lambda pair: pair[0])]
+        matches = {item['match'] for item in applications}
+        match = 'same' if 'same' in matches else 'different' if 'different' in matches else ''
+        rows[key] = PendingRow(tuple(applications), match, build_pending_note(applications))
+    # 7. 知らせる行をまとめる
+    year_position: dict[int, int] = {}
+    for position, update in enumerate(updatelist.updates):
+        year_position.setdefault(update.year, position)
+    notices = sorted(
+        [*updatelist.notices, *found],
+        key=lambda n: (
+            year_position[n.year],
+            0 if n.kind == 'unreadable_update' else 1,
+            n.row or 0,
+            _KIND_ORDER[n.kind],
+        ),
+    )
+    # 8. 申請が 0 件なら、空の rows と updatelist.notices を同じ並びにしたものと taken 0 になる
+    return Pending(rows, notices, taken)
