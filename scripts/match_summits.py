@@ -1105,3 +1105,128 @@ def build_spatial_indexes(peak_zones: dict[tuple[int, int], PeakZones], boundari
         shapes = [_to_shape(feature.geometry) for feature in boundaries.municipalities]
         municipalities = SpatialIndex(shapely.STRtree(shapes), list(range(len(shapes))))
     return SpatialIndexes(activation, delete, regions, municipalities)
+
+
+# --- 突き合わせ ---
+
+
+def z15_pixel_center_latlon(pixel: tuple[int, int]) -> tuple[float, float]:
+    """Z15 の画素の中心の（緯度, 経度）。LLD 2.4 の式を、書いた順に左から計算する。"""
+    gx, gy = pixel
+    n = float(2**23)
+    x = gx + 0.5
+    y = gy + 0.5
+    lon = ((x / n) * 360) - 180
+    lat = (math.atan(math.sinh(math.pi * (1 - (2 * y) / n))) * 180) / math.pi
+    return (lat, lon)
+
+
+def is_in_zone(lat: float, lon: float, zone: shapely.Geometry) -> bool:
+    """点が入る Z15 の画素の中心が、ゾーンの中にあるか（元の点は形に当てない）。"""
+    center_lat, center_lon = z15_pixel_center_latlon(cmp5_common.latlon_to_z15_pixel(lat, lon))
+    return bool(shapely.contains_xy(zone, center_lon, center_lat))
+
+
+def _zones_containing(
+    lat: float, lon: float, index: SpatialIndex, rank: dict[tuple[int, int], int]
+) -> list[tuple[int, int]]:
+    """点を含むゾーンのピークの画素を、peaks の鍵の順（rank の昇順）に並べて返す。索引の返す順に頼らない。"""
+    center_lat, center_lon = z15_pixel_center_latlon(cmp5_common.latlon_to_z15_pixel(lat, lon))
+    positions = index.tree.query(shapely.Point(center_lon, center_lat))
+    found = [index.keys[i] for i in positions.tolist() if is_in_zone(lat, lon, index.tree.geometries[i])]
+    return sorted(found, key=rank.__getitem__)
+
+
+def _az_key(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], pixel: tuple[int, int]) -> tuple:
+    """確定していない重なりで含めるピークを選ぶ key（降順は copy_negate で作る）。"""
+    v = peaks[pixel].values
+    return (
+        decimal.Decimal(v['peak_elev']).copy_negate(),
+        decimal.Decimal(v['peak_lat']).copy_negate(),
+        decimal.Decimal(v['peak_lon']),
+    )
+
+
+def _delete_key(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], pixel: tuple[int, int]) -> tuple:
+    """主ピークを選ぶ key。確定は prominence の小さい順、未確定は最大として扱う。"""
+    v = peaks[pixel].values
+    lat = decimal.Decimal(v['peak_lat']).copy_negate()
+    lon = decimal.Decimal(v['peak_lon'])
+    if v['key_col_resolved'] == 'true':
+        return (0, decimal.Decimal(v['prominence']), lat, lon)
+    return (1, decimal.Decimal(0), lat, lon)
+
+
+def match_activation_zones(
+    summits: list[Summit], peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], index: SpatialIndex
+) -> ActivationMatch:
+    """サミットを AZ に突き合わせる。確定した 2 つ以上のピークの AZ に含まれるサミットがあれば AO1 で止まる。"""
+    rank = {pixel: i for i, pixel in enumerate(peaks)}
+    summit_peak: dict[str, tuple[int, int]] = {}
+    overlaps: list[AzOverlap] = []
+    conflicts: list[tuple[Summit, list[tuple[int, int]]]] = []
+    for s in summits:
+        candidates = _zones_containing(float(s.lat), float(s.lon), index, rank)
+        if not candidates:
+            continue
+        if len(candidates) == 1:
+            summit_peak[s.code] = candidates[0]
+            continue
+        resolved = [p for p in candidates if peaks[p].values['key_col_resolved'] == 'true']
+        if len(resolved) >= 2:
+            conflicts.append((s, candidates))
+            continue
+        chosen = resolved[0] if resolved else min(candidates, key=lambda p: _az_key(peaks, p))
+        overlaps.append(AzOverlap(s, tuple(candidates), chosen))
+        summit_peak[s.code] = chosen
+    if conflicts:
+        items = []
+        for s, candidates in conflicts:
+            listed = '、'.join(
+                f'{peaks[p].values["peak_lat"]},{peaks[p].values["peak_lon"]}'
+                f'（key_col_resolved={peaks[p].values["key_col_resolved"]}）'
+                for p in candidates
+            )
+            items.append(f'{s.code}（{s.lat},{s.lon}）: {listed}')
+        _stop(
+            f'2 つ以上の確定したピークの AZ に含まれるサミットがある: {"；".join(items)}',
+            'AZ が互いに素であるという前提に反する、解析の欠陥の可能性がある。'
+            'このメッセージを添えて解析の欠陥として起票し、原因を調べる',
+        )
+    by_peak: dict[tuple[int, int], list[Summit]] = {}
+    for s in summits:
+        if s.code in summit_peak:
+            by_peak.setdefault(summit_peak[s.code], []).append(s)
+    peak_summits = {pixel: by_peak[pixel] for pixel in peaks if pixel in by_peak}
+    peak_status = {pixel: 'matched' if len(found) == 1 else 'ambiguous' for pixel, found in peak_summits.items()}
+    return ActivationMatch(summit_peak, peak_summits, peak_status, overlaps)
+
+
+def match_delete_zones(
+    summits: list[Summit],
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    activation: ActivationMatch,
+    index: SpatialIndex,
+) -> DeleteMatch:
+    """AZ に含まれないサミットを delete判定ゾーンに突き合わせ、主ピークを選ぶ。"""
+    rank = {pixel: i for i, pixel in enumerate(peaks)}
+    summit_status: dict[str, str] = {}
+    dominant: dict[str, DominantPeak] = {}
+    unmatched: list[Summit] = []
+    for s in summits:
+        candidates = _zones_containing(float(s.lat), float(s.lon), index, rank)
+        if not candidates:
+            summit_status[s.code] = 'unmatched'
+            unmatched.append(s)
+            continue
+        summit_status[s.code] = 'delete'
+        main = min(candidates, key=lambda p: _delete_key(peaks, p))
+        peak_lat, peak_lon = float(peaks[main].values['peak_lat']), float(peaks[main].values['peak_lon'])
+        dominant[s.code] = DominantPeak(
+            main, cmp5_common.great_circle_m(peak_lat, peak_lon, float(s.lat), float(s.lon))
+        )
+    chosen = {d.pixel for d in dominant.values()}
+    peak_status = {
+        pixel: 'dominant' if pixel in chosen else 'new' for pixel in peaks if pixel not in activation.peak_summits
+    }
+    return DeleteMatch(summit_status, dominant, peak_status, unmatched)

@@ -1378,6 +1378,305 @@ class ReadBoundariesTest(SameProcessTest):
         self.assertIsNone(got.municipalities)
 
 
+# --- 突き合わせ（UT 7.5 021〜030。共通の準備「突き合わせ以降の入力」） ---
+
+K1, K2, K3 = (1, 1), (2, 2), (3, 3)
+AZ_1 = shapely.box(138.0, 35.0, 138.2, 35.2)
+AZ_2 = shapely.box(138.1, 35.1, 138.3, 35.3)
+AZ_3 = shapely.box(139.0, 36.0, 139.2, 36.2)
+DZ_BOX = shapely.box(138.0, 35.0, 138.5, 35.5)
+
+# AO1 の 2 行目 {report_analysis}（LLD 7.5.4）
+REPORT_ANALYSIS = (
+    "AZ が互いに素であるという前提に反する、解析の欠陥の可能性がある。"
+    "このメッセージを添えて解析の欠陥として起票し、原因を調べる"
+)
+
+
+def sindex(*pairs):
+    """索引。pairs は (ピークの鍵, shapely の形) の並びで、STRtree に渡す並びと keys を一緒に作る。"""
+    return match_summits.SpatialIndex(shapely.STRtree([shape for _, shape in pairs]), [key for key, _ in pairs])
+
+
+def mrow(n, lat, lon, elev="100", prominence="1", resolved="true", col_lat="0.00000000", col_lon="0.00000000"):
+    """突き合わせの入力のピークの行（使う列だけ）。"""
+    return cmp5_common.MergedPeakRow(
+        "m.csv",
+        n,
+        {
+            "peak_lat": lat,
+            "peak_lon": lon,
+            "peak_elev": elev,
+            "prominence": prominence,
+            "key_col_resolved": resolved,
+            "col_lat": col_lat,
+            "col_lon": col_lon,
+        },
+    )
+
+
+def smt(code, lat, lon, line_no):
+    """突き合わせの入力のサミット（名前 n、標高 100）。"""
+    return match_summits.Summit(code, "n", "100", lat, lon, line_no)
+
+
+class Z15PixelCenterTest(SameProcessTest):
+    def test_ut_match_summits_021(self):  # trace: UT-match_summits-021
+        # LLD 2.4 の表 7（gx, gy, 緯度, 経度）
+        table = [
+            (0, 0, 85.05112692872285, -179.99997854232788),
+            (7456512, 3293952, 36.004656128107385, 139.99880075454712),
+            (7340031, 3322709, 34.99999776698518, 134.99997854232788),
+            (7340032, 3322709, 34.99999776698518, 135.00002145767212),
+            (7153617, 3553537, 26.50001530614219, 126.99995756149292),
+            (7153618, 3553537, 26.50001530614219, 127.00000047683716),
+            (7374984, 3685299, 21.333373174657144, 136.49999856948853),
+            (7374984, 3685300, 21.333333199888905, 136.49999856948853),
+            (7666176, 2984192, 46.004578351228716, 148.99660348892212),
+        ]
+        self.assertEqual(len(table), 9)
+        for gx, gy, lat, lon in table:
+            with self.subTest(gx=gx, gy=gy):
+                got = self.assert_returns(match_summits.z15_pixel_center_latlon, (gx, gy))
+                self.assertIsInstance(got, tuple)
+                self.assertEqual(len(got), 2)
+                self.assertLessEqual(abs(got[0] - lat), 1e-12)
+                self.assertEqual(got[1], lon)
+
+
+class IsInZoneTest(SameProcessTest):
+    def test_ut_match_summits_022(self):  # trace: UT-match_summits-022
+        p_hole = shapely.Polygon(
+            [(138.0, 35.0), (138.2, 35.0), (138.2, 35.2), (138.0, 35.2), (138.0, 35.0)],
+            holes=[[(138.08, 35.08), (138.12, 35.08), (138.12, 35.12), (138.08, 35.12), (138.08, 35.08)]],
+        )
+        multi = shapely.MultiPolygon([shapely.box(138.0, 35.0, 138.1, 35.1), shapely.box(139.0, 36.0, 139.1, 36.1)])
+        cases = [
+            ("a", 35.05, 138.05, AZ_1, True),
+            ("b", 37.0, 140.0, AZ_1, False),
+            ("c", 35.1, 138.1, p_hole, False),
+            ("d", 35.02, 138.02, p_hole, True),
+            ("e", 36.05, 139.05, multi, True),
+            ("f", 35.05, 138.05, multi, True),
+            ("g", 36.5, 139.5, multi, False),
+        ]
+        for name, lat, lon, zone_shape, expected in cases:
+            with self.subTest(name):
+                got = self.assert_returns(match_summits.is_in_zone, lat, lon, zone_shape)
+                self.assertIs(got, expected)
+
+    def test_ut_match_summits_023(self):  # trace: UT-match_summits-023
+        lat_c = 34.99999776698518
+        zone_shape = shapely.box(135.0, lat_c - 0.0001, 135.00004291534424, lat_c + 0.0001)
+        with self.subTest("a"):
+            self.assertIs(self.assert_returns(match_summits.is_in_zone, lat_c, 135.0, zone_shape), True)
+        with self.subTest("b"):
+            self.assertIs(self.assert_returns(match_summits.is_in_zone, lat_c, 135.00004291534424, zone_shape), False)
+        with self.subTest("c"):
+            self.assertFalse(shapely.contains_xy(zone_shape, 135.0, lat_c))
+
+
+class MatchActivationZonesTest(SameProcessTest):
+    def ut024_input(self, pairs):
+        peaks = {
+            K1: mrow(2, "35.10000000", "138.10000000", "1000", "300"),
+            K2: mrow(3, "36.10000000", "139.10000000", "900", "200"),
+        }
+        summits = [
+            smt("JA/HS-002", "36.05", "139.05", 4),
+            smt("JA/HS-001", "35.05", "138.05", 3),
+            smt("JA/HS-003", "36.15", "139.15", 5),
+            smt("JA/HS-004", "37.0", "140.0", 6),
+        ]
+        return summits, peaks, sindex(*pairs)
+
+    def test_ut_match_summits_024(self):  # trace: UT-match_summits-024
+        summits, peaks, index = self.ut024_input([(K1, AZ_1), (K2, AZ_3)])
+        got = self.assert_returns(match_summits.match_activation_zones, summits, peaks, index)
+        s1, s2, s3 = summits[1], summits[0], summits[2]
+        self.assertEqual(
+            list(got.summit_peak.items()), [("JA/HS-002", K2), ("JA/HS-001", K1), ("JA/HS-003", K2)]
+        )
+        self.assertEqual(list(got.peak_summits.items()), [(K1, [s1]), (K2, [s2, s3])])
+        self.assertEqual(list(got.peak_status.items()), [(K1, "matched"), (K2, "ambiguous")])
+        self.assertEqual(got.overlaps, [])
+        self.assertNotIn("JA/HS-004", got.summit_peak)
+
+    def test_ut_match_summits_025(self):  # trace: UT-match_summits-025
+        peaks = {
+            K1: mrow(2, "35.10000000", "138.10000000", "1000", "300"),
+            K2: mrow(3, "35.20000000", "138.20000000", "900", "200"),
+        }
+        summits = [
+            smt("JA/HS-001", "35.15", "138.15", 3),
+            smt("JA/HS-002", "35.05", "138.05", 4),
+            smt("JA/HS-003", "35.12", "138.12", 5),
+        ]
+        index = sindex((K1, AZ_1), (K2, AZ_2))
+        peaks_text = (
+            "35.10000000,138.10000000（key_col_resolved=true）、35.20000000,138.20000000（key_col_resolved=true）"
+        )
+        what = (
+            "2 つ以上の確定したピークの AZ に含まれるサミットがある: "
+            f"JA/HS-001（35.15,138.15）: {peaks_text}；JA/HS-003（35.12,138.12）: {peaks_text}"
+        )
+        self.assert_stops(match_summits.match_activation_zones, (summits, peaks, index), 1, what, REPORT_ANALYSIS)
+
+    def test_ut_match_summits_026(self):  # trace: UT-match_summits-026
+        summit = smt("JA/HS-001", "35.15", "138.15", 3)
+
+        def table(k1, k2):
+            """k1・k2 は (peak_lat, peak_lon, peak_elev, key_col_resolved)。prominence は K1 が 300、K2 が 200。"""
+            return {
+                K1: mrow(2, k1[0], k1[1], k1[2], "300", k1[3]),
+                K2: mrow(3, k2[0], k2[1], k2[2], "200", k2[3]),
+            }
+
+        l1, o1, l2, o2 = "35.10000000", "138.10000000", "35.20000000", "138.20000000"
+        e1, e2 = "1000.0000000000000000000000001", "1000.0000000000000000000000002"
+        cases = [
+            ("a", table((l1, o1, "1000", "false"), (l2, o2, "1001", "false")), K2),
+            ("b", table((l1, o1, "1000", "false"), (l2, o2, "1000", "false")), K2),
+            ("c", table((l1, o2, "1000", "false"), (l1, o1, "1000", "false")), K2),
+            ("d", table((l1, o1, "1000", "true"), (l2, o2, "1001", "false")), K1),
+            ("e", table((l1, o1, "1001", "false"), (l2, o2, "1000", "true")), K2),
+            ("f", table((l2, o2, e1, "false"), (l1, o1, e2, "false")), K2),
+        ]
+        indexes = {
+            "K1,K2": sindex((K1, AZ_1), (K2, AZ_2)),
+            "K2,K1": sindex((K2, AZ_2), (K1, AZ_1)),
+        }
+        for name, peaks, chosen in cases:
+            results = []
+            for order, index in indexes.items():
+                with self.subTest(name, index=order):
+                    got = self.assert_returns(match_summits.match_activation_zones, [summit], peaks, index)
+                    results.append(got)
+                    self.assertEqual(got.summit_peak, {"JA/HS-001": chosen})
+                    self.assertEqual(got.peak_summits, {chosen: [summit]})
+                    self.assertEqual(got.peak_status, {chosen: "matched"})
+                    self.assertEqual(got.overlaps, [match_summits.AzOverlap(summit, (K1, K2), chosen)])
+            with self.subTest(name, check="2 つの索引で等しい"):
+                self.assertEqual(len(results), 2)
+                self.assertEqual(results[0], results[1])
+
+    def test_ut_match_summits_027(self):  # trace: UT-match_summits-027
+        with self.subTest("a"):
+            summits, peaks, index = self.ut024_input([(K1, AZ_1), (K2, AZ_3)])
+            base = self.assert_returns(match_summits.match_activation_zones, summits, peaks, index)
+            summits, peaks, index = self.ut024_input([(K2, AZ_3), (K1, AZ_1)])
+            got = self.assert_returns(match_summits.match_activation_zones, summits, peaks, index)
+            self.assertEqual(got, base)
+            self.assertEqual(list(got.summit_peak.items()), list(base.summit_peak.items()))
+            self.assertEqual(list(got.peak_summits), [K1, K2])
+            self.assertEqual(list(got.peak_status), [K1, K2])
+        empty = match_summits.ActivationMatch({}, {}, {}, [])
+        with self.subTest("b"):
+            index = match_summits.SpatialIndex(shapely.STRtree([]), [])
+            got = self.assert_returns(
+                match_summits.match_activation_zones, [smt("JA/HS-001", "35.05", "138.05", 3)], {}, index
+            )
+            self.assertEqual(got, empty)
+        with self.subTest("c"):
+            peaks = {K1: mrow(2, "35.10000000", "138.10000000", "1000", "300")}
+            got = self.assert_returns(match_summits.match_activation_zones, [], peaks, sindex((K1, AZ_1)))
+            self.assertEqual(got, empty)
+
+
+class MatchDeleteZonesTest(SameProcessTest):
+    def test_ut_match_summits_028(self):  # trace: UT-match_summits-028
+        peaks = {
+            K1: mrow(2, "35.10000000", "138.10000000", "1000", "10.5"),
+            K2: mrow(3, "35.20000000", "138.20000000", "900", "9.75"),
+            K3: mrow(4, "36.10000000", "139.10000000", "800", "5"),
+        }
+        index = sindex((K1, DZ_BOX), (K2, DZ_BOX), (K3, AZ_3))
+        activation = match_summits.ActivationMatch(
+            {}, {K3: [smt("JA/HS-009", "36.15", "139.15", 9)]}, {K3: "matched"}, []
+        )
+        summits = [
+            smt("JA/HS-001", "35.30", "138.30", 3),
+            smt("JA/HS-002", "37.0", "140.0", 4),
+            smt("JA/HS-000", "37.1", "140.1", 5),
+        ]
+        got = self.assert_returns(match_summits.match_delete_zones, summits, peaks, activation, index)
+        self.assertEqual(
+            list(got.summit_status.items()),
+            [("JA/HS-001", "delete"), ("JA/HS-002", "unmatched"), ("JA/HS-000", "unmatched")],
+        )
+        self.assertEqual(list(got.dominant), ["JA/HS-001"])
+        dominant = got.dominant["JA/HS-001"]
+        self.assertEqual(dominant.pixel, K2)
+        self.assertEqual(dominant.dist_m, cmp5_common.great_circle_m(35.2, 138.2, 35.3, 138.3))
+        self.assertEqual(list(got.peak_status.items()), [(K1, "new"), (K2, "dominant")])
+        self.assertNotIn(K3, got.peak_status)
+        self.assertEqual(
+            got.unmatched,
+            [
+                match_summits.Summit("JA/HS-002", "n", "100", "37.0", "140.0", 4),
+                match_summits.Summit("JA/HS-000", "n", "100", "37.1", "140.1", 5),
+            ],
+        )
+
+    def test_ut_match_summits_029(self):  # trace: UT-match_summits-029
+        summit = smt("JA/HS-001", "35.30", "138.30", 3)
+        index = sindex((K1, DZ_BOX), (K2, DZ_BOX))
+        none = match_summits.ActivationMatch({}, {}, {}, [])
+
+        def table(k1, k2):
+            """k1・k2 は (peak_lat, peak_lon, prominence, key_col_resolved)。peak_elev は 1000 と 900。"""
+            return {
+                K1: mrow(2, k1[0], k1[1], "1000", k1[2], k1[3]),
+                K2: mrow(3, k2[0], k2[1], "900", k2[2], k2[3]),
+            }
+
+        lat1, lon1, lat2, lon2 = "35.10000000", "138.10000000", "35.20000000", "138.20000000"
+        in_az = match_summits.ActivationMatch(
+            {},
+            {
+                K1: [smt("JA/HS-101", "35.0", "138.0", 4)],
+                K2: [smt("JA/HS-102", "35.0", "138.0", 5), smt("JA/HS-103", "35.0", "138.0", 6)],
+            },
+            {K1: "matched", K2: "ambiguous"},
+            [],
+        )
+        both_new = {K1: "new", K2: "dominant"}
+        cases = [
+            ("a", table((lat1, lon1, "", "false"), (lat2, lon2, "9999", "true")), none, K2, both_new),
+            ("b", table((lat1, lon1, "10.5", "true"), (lat2, lon2, "10.50", "true")), none, K2, None),
+            ("c", table(("35.10", "138.2", "10.5", "true"), ("35.1", "138.1", "10.5", "true")), none, K2, None),
+            ("d", table((lat1, lon1, "5", "true"), (lat2, lon2, "6", "true")), in_az, K1, {}),
+            ("e", table((lat1, lon1, "6", "true"), (lat2, lon2, "5", "true")), in_az, K2, {}),
+            ("f", table((lat1, lon1, "", "false"), (lat2, lon2, "", "false")), none, K2, both_new),
+            ("g", table(("35.10", "138.2", "", "false"), ("35.1", "138.1", "", "false")), none, K2, both_new),
+        ]
+        for name, peaks, activation, chosen, status in cases:
+            with self.subTest(name):
+                got = self.assert_returns(match_summits.match_delete_zones, [summit], peaks, activation, index)
+                self.assertEqual(list(got.dominant), ["JA/HS-001"])
+                self.assertEqual(got.dominant["JA/HS-001"].pixel, chosen)
+                if status is not None:
+                    self.assertEqual(list(got.peak_status.items()), list(status.items()))
+
+    def test_ut_match_summits_030(self):  # trace: UT-match_summits-030
+        none = match_summits.ActivationMatch({}, {}, {}, [])
+        with self.subTest("a"):
+            index = match_summits.SpatialIndex(shapely.STRtree([]), [])
+            summit = smt("JA/HS-001", "35.30", "138.30", 3)
+            got = self.assert_returns(match_summits.match_delete_zones, [summit], {}, none, index)
+            self.assertEqual(got.summit_status, {"JA/HS-001": "unmatched"})
+            self.assertEqual(got.dominant, {})
+            self.assertEqual(got.peak_status, {})
+            self.assertEqual(got.unmatched, [match_summits.Summit("JA/HS-001", "n", "100", "35.30", "138.30", 3)])
+        with self.subTest("b"):
+            peaks = {K1: mrow(2, "35.1", "138.1", "1", "1")}
+            got = self.assert_returns(match_summits.match_delete_zones, [], peaks, none, sindex((K1, DZ_BOX)))
+            self.assertEqual(got.summit_status, {})
+            self.assertEqual(got.dominant, {})
+            self.assertEqual(got.unmatched, [])
+            self.assertEqual(got.peak_status, {K1: "new"})
+
+
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
 
 
