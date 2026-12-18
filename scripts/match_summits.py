@@ -2382,3 +2382,121 @@ def build_summit_sheets(features: list[dict]) -> openpyxl.Workbook:
         _write_cell(ws, row, col, value, number_format)
     _write_cell(wb.create_sheet(_SOURCE_SHEET_NAME), 1, 1, _SOURCE_SHEET_TEXT, None)
     return wb
+
+
+# --- 書き出しと不備ゲート（LLD 7.5.3） ---
+
+
+def _remove_quietly(path: str) -> None:
+    """一時ファイルを消す。無いものと、消せない誤りは無視する（LLD 2.3）。"""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _placed_outputs(
+    xlsx_started: bool, geo_started: bool, xlsx_path: str, geo_path: str
+) -> list[tuple[str, str]]:
+    """置いた出力（名前, パス）を XLSX、GeoJSON の順に返す。
+
+    置き換えの呼び出しに入る前にフラグを立て、済んだ後は一時ファイルが本来の名前になって無いことで見分ける。
+    """
+    placed = []
+    if xlsx_started and not os.path.lexists(xlsx_path + '.tmp'):
+        placed.append(('merged_summit.xlsx', xlsx_path))
+    if geo_started and not os.path.lexists(geo_path + '.tmp'):
+        placed.append(('merged_summit.geojson', geo_path))
+    return placed
+
+
+def write_summit_outputs(text: str, workbook: openpyxl.Workbook, results_dir: str) -> None:
+    """merged_summit.geojson と merged_summit.xlsx を書く。2 つはそろって置くか、どちらも置かない（DEC101）。"""
+    global _outputs_placed, _replacing
+    geo_path = os.path.join(results_dir, 'merged_summit.geojson')
+    xlsx_path = os.path.join(results_dir, 'merged_summit.xlsx')
+    geo_tmp = os.path.join(results_dir, 'merged_summit.geojson.tmp')
+    xlsx_tmp = os.path.join(results_dir, 'merged_summit.xlsx.tmp')
+    xlsx_started = geo_started = placed_xlsx = handled = False
+    placed: list[tuple[str, str]] | None = None
+    _outputs_placed = False
+    failed_path = geo_path
+    try:
+        try:
+            with open(geo_tmp, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            failed_path = xlsx_path
+            with open(xlsx_tmp, 'wb') as f:
+                workbook.save(f)
+                f.flush()
+                os.fsync(f.fileno())
+            xlsx_started = True
+            _replacing = True
+            os.replace(xlsx_tmp, xlsx_path)
+            placed_xlsx = True
+            failed_path = geo_path
+            geo_started = True
+            os.replace(geo_tmp, geo_path)
+            _outputs_placed = True
+        except OSError as e:
+            # 一時ファイルを消す前に、置いた出力を決めて控える（中断で見直さないため）
+            placed = _placed_outputs(xlsx_started, geo_started, xlsx_path, geo_path)
+            _replacing = False
+            _remove_quietly(geo_tmp)
+            _remove_quietly(xlsx_tmp)
+            what = f'merged_summit.geojson か merged_summit.xlsx を書けない: {failed_path}: {_read_reason(e)}'
+            action = f'{results_dir} の空きと権限を確かめてから、{_rerun4()}'
+            if placed_xlsx:
+                try:
+                    os.remove(xlsx_path)
+                except OSError as e2:
+                    what += f'。置いた merged_summit.xlsx も消せなかった: {xlsx_path}: {_read_reason(e2)}'
+                    action = f'{xlsx_path} を手で消し、{results_dir} の空きと権限を確かめてから、{_rerun4()}'
+                else:
+                    what += '。2 つの出力はどちらも置いていない'
+            else:
+                what += '。2 つの出力はどちらも置いていない'
+            common.log_error(what, action)
+            handled = True
+            sys.exit(common.EXIT_ERROR)
+    finally:
+        if not _outputs_placed and not handled:
+            if placed is None:
+                placed = _placed_outputs(xlsx_started, geo_started, xlsx_path, geo_path)
+            if len(placed) < 2:
+                _replacing = False
+            _remove_quietly(geo_tmp)
+            _remove_quietly(xlsx_tmp)
+            for name, path in placed:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    common.log_warning(
+                        f'中断のため、置いた {name} を消せなかった: {path}: {_read_reason(e)}',
+                        f'{path} を手で消してから、{_rerun4()}',
+                    )
+
+
+def check_defect_gate(
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    zones: dict[tuple[int, int], PeakZones],
+    deletion: DeleteMatch,
+    threshold: int,
+) -> list[tuple[str, int]]:
+    """書いた後に調べる不備ゲートの 3 条件（FR-009 の異常系）。当たった条件の (種類, 件数) をこの順に返す。"""
+    defects: list[tuple[str, int]] = []
+    if len(deletion.unmatched) > threshold:
+        defects.append(('unmatched_over_threshold', len(deletion.unmatched)))
+    incomplete = sum(
+        1 for key in peaks if not (zones[key].activation.area_complete and zones[key].delete.area_complete)
+    )
+    if incomplete:
+        defects.append(('is_area_incomplete', incomplete))
+    unresolved = sum(1 for peak in peaks.values() if peak.values['key_col_resolved'] != 'true')
+    if unresolved:
+        defects.append(('is_key_col_unresolved', unresolved))
+    return defects

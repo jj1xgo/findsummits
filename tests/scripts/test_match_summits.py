@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 match_summits = importlib.import_module("match_summits")
 cmp5_common = importlib.import_module("cmp5_common")
+common = importlib.import_module("common")
 
 JN = cmp5_common.JsonNumber
 
@@ -4424,6 +4425,315 @@ class BuildSummitSheetsTest(SameProcessTest):
                 ws = self.reload_file(self.sheets(features))["サミット一覧"]
                 (n,) = [n for n in range(2, 14) if sheet_cell(ws, n, "summit_code").value == "JA/HS-010"]
                 self.assertEqual(sheet_cell(ws, n, "summit_name").value, value)
+
+
+# --- write_summit_outputs・check_defect_gate（UT 7.5 077・078） ---
+
+REAL_REPLACE = os.replace  # 差し替える前の本物（モジュールを読んだ時点）
+REAL_REMOVE = os.remove
+GEOJSON_TEXT = '{"a":"é"}\n'
+SW_HEAD = "merged_summit.geojson か merged_summit.xlsx を書けない: "
+
+
+class WriteSummitOutputsTest(SameProcessTest):
+    def setUp(self):
+        super().setUp()
+        self.tmp = make_tmp(self)
+        self.workbook = openpyxl.Workbook()
+        self.geo = os.path.join(self.tmp, "merged_summit.geojson")
+        self.xlsx = os.path.join(self.tmp, "merged_summit.xlsx")
+
+    def names(self):
+        return sorted(os.listdir(self.tmp))
+
+    def write(self):
+        """write_summit_outputs を呼ぶ。(終了コード, 標準エラー出力) を返す。"""
+        code, _, out, err = self.call(match_summits.write_summit_outputs, GEOJSON_TEXT, self.workbook, self.tmp)
+        self.assertEqual(out, "")
+        return code, err
+
+    def write_raises(self, exc_type):
+        """例外が SystemExit にならずそのまま伝わることと、標準エラー出力に何も出ないことを照らす。"""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(exc_type) as cm:
+                match_summits.write_summit_outputs(GEOJSON_TEXT, self.workbook, self.tmp)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(), "")
+        return cm.exception
+
+    def assert_sw1(self, err, path, reason):
+        self.assertEqual(
+            err,
+            f"ERROR: {SW_HEAD}{path}: {reason}。2 つの出力はどちらも置いていない\n"
+            f"対処: {self.tmp} の空きと権限を確かめてから、{RERUN4}\n",
+        )
+
+    def patch_replace(self, second):
+        """os.replace を差し替える。1 回目は本物、2 回目は second(src, dst)（None 以外を返せば本物は呼ばない）。"""
+        calls = []
+
+        def fake(src, dst):
+            calls.append(dst)
+            if len(calls) == 2:
+                second(src, dst)
+                return None
+            return REAL_REPLACE(src, dst)
+
+        return mock.patch("match_summits.os.replace", side_effect=fake)
+
+    @staticmethod
+    def raising(exc):
+        def second(src, dst):
+            raise exc
+
+        return second
+
+    def patch_remove(self, fake):
+        return mock.patch("match_summits.os.remove", side_effect=fake)
+
+    def remove_xlsx_denied(self, path):
+        """os.remove の merged_summit.xlsx への呼び出しだけ EACCES、ほかは本物。"""
+        if os.path.basename(path) == "merged_summit.xlsx":
+            raise OSError(errno.EACCES, "Permission denied")
+        REAL_REMOVE(path)
+
+    def signal_at_second_replace(self, src, dst):
+        raise common.SignalStop(15)
+
+    def test_ut_match_summits_077(self):  # trace: UT-match_summits-077
+        # (a) そのまま
+        with self.subTest("a"):
+            got = self.assert_returns(match_summits.write_summit_outputs, GEOJSON_TEXT, self.workbook, self.tmp)
+            self.assertIsNone(got)
+            self.assertEqual(self.names(), ["merged_summit.geojson", "merged_summit.xlsx"])
+            self.assertTrue(match_summits._outputs_placed)
+            self.assertTrue(match_summits._replacing)
+            self.assertEqual(Path(self.geo).read_bytes(), GEOJSON_TEXT.encode("utf-8"))
+            openpyxl.load_workbook(self.xlsx).close()
+        # (b) <tmp>/merged_summit.xlsx.tmp というディレクトリ
+        with self.subTest("b"):
+            self.setUp()
+            os.mkdir(os.path.join(self.tmp, "merged_summit.xlsx.tmp"))
+            code, err = self.write()
+            self.assertEqual(code, 1, err)
+            self.assertEqual(
+                err,
+                f"ERROR: {SW_HEAD}{self.xlsx}: Is a directory。2 つの出力はどちらも置いていない\n"
+                f"対処: {self.tmp} の空きと権限を確かめてから、{RERUN4}\n",
+            )
+            self.assertEqual(self.names(), ["merged_summit.xlsx.tmp"])
+            self.assertTrue(os.path.isdir(os.path.join(self.tmp, "merged_summit.xlsx.tmp")))
+        # (c) <tmp>/merged_summit.geojson というディレクトリ
+        with self.subTest("c"):
+            self.setUp()
+            os.mkdir(self.geo)
+            code, err = self.write()
+            self.assertEqual(code, 1, err)
+            self.assertEqual(
+                err.split("\n")[0], f"ERROR: {SW_HEAD}{self.geo}: Is a directory。2 つの出力はどちらも置いていない"
+            )
+            self.assertFalse(os.path.lexists(self.xlsx))
+            self.assertFalse(os.path.lexists(self.xlsx + ".tmp"))
+            self.assertFalse(os.path.lexists(self.geo + ".tmp"))
+        # (d) 2 回目の置き換えが EIO、置いた XLSX を消せない
+        with self.subTest("d"):
+            self.setUp()
+            eio = OSError(errno.EIO, "Input/output error")
+            with self.patch_replace(self.raising(eio)), self.patch_remove(self.remove_xlsx_denied):
+                code, err = self.write()
+            self.assertEqual(code, 1, err)
+            self.assertEqual(
+                err,
+                f"ERROR: {SW_HEAD}{self.geo}: Input/output error。"
+                f"置いた merged_summit.xlsx も消せなかった: {self.xlsx}: Permission denied\n"
+                f"対処: {self.xlsx} を手で消し、{self.tmp} の空きと権限を確かめてから、{RERUN4}\n",
+            )
+            self.assertNotIn("どちらも置いていない", err)
+            self.assertTrue(os.path.isfile(self.xlsx))
+            self.assertFalse(os.path.lexists(self.xlsx + ".tmp"))
+            self.assertFalse(os.path.lexists(self.geo + ".tmp"))
+        # (e) (d) から os.remove の差し替えを除く
+        with self.subTest("e"):
+            self.setUp()
+            with self.patch_replace(self.raising(OSError(errno.EIO, "Input/output error"))):
+                code, err = self.write()
+            self.assertEqual(code, 1, err)
+            self.assertEqual(
+                err.split("\n")[0],
+                f"ERROR: {SW_HEAD}{self.geo}: Input/output error。2 つの出力はどちらも置いていない",
+            )
+            self.assertEqual(self.names(), [])
+        # (f) 2 回目の置き換えで SignalStop（本物は呼ばない）
+        with self.subTest("f"):
+            self.setUp()
+            with self.patch_replace(self.signal_at_second_replace):
+                exc = self.write_raises(common.SignalStop)
+            self.assertEqual(exc.signum, 15)
+            self.assertEqual(self.names(), [])
+            self.assertFalse(match_summits._replacing)
+            self.assertFalse(match_summits._outputs_placed)
+        # (g) workbook.save が ValueError
+        with self.subTest("g"):
+            self.setUp()
+            with mock.patch.object(self.workbook, "save", side_effect=ValueError("x")):
+                exc = self.write_raises(ValueError)
+            self.assertEqual(str(exc), "x")
+            self.assertEqual(self.names(), [])
+        # (h) 1 回目の置き換えの直後に SignalStop
+        with self.subTest("h"):
+            self.setUp()
+            replaced = []
+
+            def replace_then_signal(src, dst):
+                REAL_REPLACE(src, dst)
+                replaced.append(dst)
+                raise common.SignalStop(15)
+
+            with mock.patch("match_summits.os.replace", side_effect=replace_then_signal):
+                self.write_raises(common.SignalStop)
+            self.assertEqual(replaced, [self.xlsx])
+            self.assertEqual(self.names(), [])
+            self.assertFalse(match_summits._replacing)
+            self.assertFalse(match_summits._outputs_placed)
+        # (i) 2 回目の置き換えの直後に SignalStop
+        with self.subTest("i"):
+            self.setUp()
+
+            def replace_second_then_signal(src, dst):
+                REAL_REPLACE(src, dst)
+                raise common.SignalStop(15)
+
+            with self.patch_replace(replace_second_then_signal):
+                self.write_raises(common.SignalStop)
+            self.assertEqual(self.names(), [])
+            self.assertTrue(match_summits._replacing)
+            self.assertFalse(match_summits._outputs_placed)
+        # (j) (f) に、置いた XLSX を消せない差し替えを足す
+        with self.subTest("j"):
+            self.setUp()
+            out, err = io.StringIO(), io.StringIO()
+            with self.patch_replace(self.signal_at_second_replace), self.patch_remove(self.remove_xlsx_denied):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    with self.assertRaises(common.SignalStop):
+                        match_summits.write_summit_outputs(GEOJSON_TEXT, self.workbook, self.tmp)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(
+                err.getvalue(),
+                f"WARNING: 中断のため、置いた merged_summit.xlsx を消せなかった: {self.xlsx}: Permission denied\n"
+                f"対処: {self.xlsx} を手で消してから、{RERUN4}\n",
+            )
+            self.assertTrue(os.path.isfile(self.xlsx))
+            self.assertFalse(os.path.lexists(self.xlsx + ".tmp"))
+            self.assertFalse(os.path.lexists(self.geo + ".tmp"))
+        # (k) (c) のディレクトリに、GeoJSON の一時ファイルを消した直後の SignalStop
+        with self.subTest("k"):
+            self.setUp()
+            os.mkdir(self.geo)
+
+            def remove_then_signal(path):
+                REAL_REMOVE(path)
+                if os.path.basename(path) == "merged_summit.geojson.tmp":
+                    raise common.SignalStop(15)
+
+            with self.patch_remove(remove_then_signal):
+                self.write_raises(common.SignalStop)
+            self.assertEqual(self.names(), ["merged_summit.geojson"])
+            self.assertTrue(os.path.isdir(self.geo))
+        # (l) 一時ファイルを書く段の失敗（os.fsync）
+        with self.subTest("l"):
+            self.setUp()
+            with mock.patch("match_summits.os.fsync", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                code, err = self.write()
+            self.assertEqual(code, 1, err)
+            self.assertEqual(
+                err.split("\n")[0],
+                f"ERROR: {SW_HEAD}{self.geo}: No space left on device。2 つの出力はどちらも置いていない",
+            )
+            self.assertEqual(self.names(), [])
+        # (m) 前の XLSX があり、1 回目の置き換えが EIO、XLSX の一時ファイルを消した直後に SignalStop
+        with self.subTest("m"):
+            self.setUp()
+            write_file(self.xlsx, b"old")
+            calls = []
+
+            def replace_fails(src, dst):
+                calls.append(dst)
+                raise OSError(errno.EIO, "Input/output error")
+
+            removed = []
+
+            def remove_tmp_then_signal(path):
+                REAL_REMOVE(path)
+                if os.path.basename(path) == "merged_summit.xlsx.tmp" and not removed:
+                    removed.append(path)
+                    raise common.SignalStop(15)
+
+            with mock.patch("match_summits.os.replace", side_effect=replace_fails):
+                with self.patch_remove(remove_tmp_then_signal):
+                    self.write_raises(common.SignalStop)
+            self.assertEqual(calls, [self.xlsx])
+            self.assertEqual(self.names(), ["merged_summit.xlsx"])
+            self.assertEqual(Path(self.xlsx).read_bytes(), b"old")
+
+
+K1 = (1, 1)
+K2 = (2, 2)
+
+
+def gate_peaks(*keys, resolved=None):
+    resolved = resolved or {}
+    return {
+        key: cmp5_common.MergedPeakRow(
+            "p", n, {"peak_lat": "x", "peak_lon": "y", "key_col_resolved": resolved.get(key, "true")}
+        )
+        for n, key in enumerate(keys, start=2)
+    }
+
+
+def gate_zones(*keys, false_az=(), false_dz=()):
+    return {
+        key: match_summits.PeakZones(
+            cmp5_common.ZoneFeature(2 * i, AZ, key, key not in false_az, {}, {}),
+            cmp5_common.ZoneFeature(2 * i + 1, DZ, key, key not in false_dz, {}, {}),
+        )
+        for i, key in enumerate(keys, start=1)
+    }
+
+
+def gate_deletion(n):
+    unmatched = [match_summits.Summit(f"JA/HS-{i:03d}", "山", "100", "35.0", "138.0", i + 2) for i in range(n)]
+    return match_summits.DeleteMatch({}, {}, {}, unmatched)
+
+
+class CheckDefectGateTest(SameProcessTest):
+    def gate(self, peaks, zones, deletion, threshold=2):
+        return self.assert_returns(match_summits.check_defect_gate, peaks, zones, deletion, threshold)
+
+    def test_ut_match_summits_078(self):  # trace: UT-match_summits-078
+        peaks = gate_peaks(K1, K2)
+        cases = [
+            ("a", gate_zones(K1, K2), 2, 2, [], peaks),
+            ("b", gate_zones(K1, K2), 3, 2, [("unmatched_over_threshold", 3)], peaks),
+            ("c", gate_zones(K1, K2, false_dz=(K1,)), 0, 2, [("is_area_incomplete", 1)], peaks),
+            ("d", gate_zones(K1, K2, false_az=(K1,), false_dz=(K1,)), 0, 2, [("is_area_incomplete", 1)], peaks),
+            ("e", gate_zones(K1, K2, false_az=(K1,), false_dz=(K2,)), 0, 2, [("is_area_incomplete", 2)], peaks),
+            ("f", gate_zones(K1, K2), 0, 2, [("is_key_col_unresolved", 1)], gate_peaks(K1, K2, resolved={K2: "false"})),
+            (
+                "g",
+                gate_zones(K1, K2, false_az=(K1,), false_dz=(K1, K2)),
+                3,
+                2,
+                [("unmatched_over_threshold", 3), ("is_area_incomplete", 2), ("is_key_col_unresolved", 2)],
+                gate_peaks(K1, K2, resolved={K1: "false", K2: "false"}),
+            ),
+            ("h", {}, 0, 0, [], {}),
+        ]
+        for label, zones, unmatched, threshold, want, case_peaks in cases:
+            with self.subTest(label):
+                got = self.gate(case_peaks, zones, gate_deletion(unmatched), threshold)
+                self.assertIsInstance(got, list)
+                self.assertEqual(got, want)
 
 
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
