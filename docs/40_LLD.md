@@ -4688,6 +4688,8 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
 
 **10 進の数と整数**: [7.1.3](#713-関数の細部)の「10 進の数の決まり」の判定を、7.1 の内部の関数に頼らず、7.5 の内部の関数で持つ（7.1 の内部の関数はほかのモジュールから呼べない〈[1.2](#12-lld-の規約)〉）。座標が読めるかは `cmp5_common.is_valid_coord` で確かめる。`AltM` の整数は `_INTEGER_RE.fullmatch(s)` が合うこと。
 
+**ログに書けない字を逃がす**: 内部の関数 `_loggable(text: str) -> str`（モジュールの最上位）は `text.encode('utf-8', 'backslashreplace').decode('utf-8')` を返す。対になっていないサロゲート（`\ud800`〜`\udfff` の 1 字。JSON の `\ud800` の形の字句や、UTF-8 でないファイル名の `surrogateescape` から入る）を、`\`・`u` と小文字の 16 進 4 字の 6 字の ASCII に置き換え、ほかの字はそのまま返す（UTF-8 で書ける文字列なら元と同じ文字列）。ログファイルは厳密な UTF-8 で書き、画面も対になっていないサロゲートを書けない（[2.1.3](#213-関数の細部)の `start_log`・`log_info`。標準出力は `LC_ALL=C` の `surrogateescape` でも `\ud800`・`\udc00` を書けない）ので、入力から来た字を含む文をそのまま出すと、`common.log_warning` などが `UnicodeEncodeError`（`OSError` でない）を上げ、警告の後の処理に進まずに G7 で終わる。そこで、次のメッセージは、組み立て終えた 1 行目（SM2・SM4 は 1 行の文）の全体を `_loggable` に通してから出すか、警告の材料に入れる（**Ruling**: 中身の比べ方〈並べ替え、同じものの判定〉は元の文字列のまま行い、通すのは出す文だけにする。返り値のデータ〈`SotaNames.names`、仮サミットコード、`Metadata.items`〉は通さない。GeoJSON と XLSX に書く値は、書き出しと `build_summit_sheets` の XS2 が受け持つ）: SN4（[read_sota_names](#read_sota_names)の 4）、PN1・PN2（[assign_provisional_codes](#assign_provisional_codes)の 4）、MT2（[build_metadata](#build_metadata)の 6）、RG1・SM2・SM4（[main](#mainmatch_summits)）。SM2 は、同じエリアのピークの `summit_code` で XS2 が先に止まるので、今の流れでは対になっていないサロゲートを含んで出ることは無いが、材料が SM4 と同じなので同じ形にする。閉じた単位の文（[7.1.4](#714-メッセージ文面)の ZF3 など）と 2 行目（`対処:`）は、この関数に通さない。
+
 ##### match_zones_to_peaks
 
 `match_zones_to_peaks(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], zones: list[cmp5_common.ZoneFeature], path: str) -> dict[tuple[int, int], PeakZones]`
@@ -4943,7 +4945,7 @@ dominant_peak = min(candidates, key=key)
    ```
 
 3. エリアの `i` 番目（0 から）のピークに `f'{assoc}/{area_code}-{chr(ord("A") + i // _CODE_PER_PREFIX)}{i % _CODE_PER_PREFIX:02d}'` を付ける（`A00`〜`A99`、その次は `B00`）。
-4. エリアごとの上限は `(ord(max_prefix) - ord('A') + 1) * _CODE_PER_PREFIX` 件（`max_prefix` が `'A'` なら 100 件、`'B'` なら 200 件）。件数が上限を超えるエリアが 1 つでもあれば、すべてのエリアを数え終えてから、超えたエリアをすべて挙げて止まる（[ADR-SRS-031](decisions/ADR-SRS-031-provisional-code-limit-configurable.md)、[DEC93](30_HLD.md#494-設計判断)の (2)）。並びはエリアの `f'{assoc}/{area_code}'` の文字列の昇順。`regions_missing` が真なら PN2、偽なら PN1（地域の GeoJSON が無いと全ピークが `ZZ` に入るので、超えるのは `ZZ` のエリアだけになる）。
+4. エリアごとの上限は `(ord(max_prefix) - ord('A') + 1) * _CODE_PER_PREFIX` 件（`max_prefix` が `'A'` なら 100 件、`'B'` なら 200 件）。件数が上限を超えるエリアが 1 つでもあれば、すべてのエリアを数え終えてから、超えたエリアをすべて挙げて止まる（[ADR-SRS-031](decisions/ADR-SRS-031-provisional-code-limit-configurable.md)、[DEC93](30_HLD.md#494-設計判断)の (2)）。並びはエリアの `f'{assoc}/{area_code}'` の文字列（`_loggable` に通す前の元の文字列）の昇順。`regions_missing` が真なら PN2、偽なら PN1（地域の GeoJSON が無いと全ピークが `ZZ` に入るので、超えるのは `ZZ` のエリアだけになる）。組み立て終えた 1 行目の全体を `_loggable` に通してから `common.log_error` に渡す（7.5.3 の前置きの「ログに書けない字を逃がす」。`assoc`・`area_code` は地域の GeoJSON の文字列のままで、対になっていないサロゲートを含みうる）。
 5. 返す辞書は `peak_status` の鍵の順（鍵はピークの画素、値は仮サミットコード）。`peak_status` が空なら空の辞書。
 
 `peak_status` の鍵が `peaks` と `locations` に無いのは呼ぶ側の誤りで、例外のまま伝える。
@@ -4966,7 +4968,7 @@ dominant_peak = min(candidates, key=key)
    - `code = name[:i]` が空文字、`jp = name[i + 1:-1]` が空文字。
 
    飛ばさなければ、`code` を最初の `(` の前、`jp` をその直後から末尾の `)` の直前までとする（`JA/XX-002(山(北))` なら `JA/XX-002` と `山(北)`）。`code`・`jp` の前後の空白は除かない（字句のまま）。`code` ごとに、違う `jp` を最初に現れた順に集める（同じ `jp` は 2 度入れない）。1 つのファイルを読み終えたとき、飛ばした件数が 1 以上なら SN3（`{path}` と件数）を足す。
-4. すべてのファイルを読み終えた後、`names` を作る。`code` に違う `jp` が 1 つだけなら、その `jp`。2 つ以上なら空文字にして、SN4 の材料に入れる（同じ `jp` が何度出ても、違うものは数えない）。SN4 は材料があれば 1 件だけ足す（`{list}` は、コードを文字列の順に、`{code}（{jp}・{jp}）` を `、` でつなぐ。`jp` は最初に現れた順）。
+4. すべてのファイルを読み終えた後、`names` を作る。`code` に違う `jp` が 1 つだけなら、その `jp`。2 つ以上なら空文字にして、SN4 の材料に入れる（同じ `jp` が何度出ても、違うものは数えない）。SN4 は材料があれば 1 件だけ足す（`{list}` は、コードを文字列の順に、`{code}（{jp}・{jp}）` を `、` でつなぐ。`jp` は最初に現れた順）。コードの並べ替えと、違う `jp` の判定は、元の文字列のまま行い、組み立て終えた SN4 の 1 行目の全体を `_loggable` に通してから `warnings` に入れる（7.5.3 の前置きの「ログに書けない字を逃がす」。`names` の鍵と値は通さない）。
 5. `warnings` の並びは、SN1、ファイルの順に SN2・SN3、最後に SN4。`SotaNames(names, warnings)` を返す。`names` の鍵は最初に現れた順。
 
 ##### _open_input（match_summits）
@@ -5113,7 +5115,7 @@ dominant_peak = min(candidates, key=key)
 3. `updatelist_file`: `updatelist.file_name`。
 4. `updatelist_update`: `max((u.update for u in updatelist.updates if u.update), default='')`。年の表の並び（ファイルに現れる順）の最初の値ではなく、空文字でない `update` の値で最も大きいものを採る。`update` は `read_updatelist` が `YYYY-MM-DD` と確かめた字句か空文字なので、字句の大小は日付の前後と同じになる。空文字でないものが無い（どの年の表の日付も読めない、または `updates` が空）なら空文字（[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)。読めない年の表は `updatelist_notices` に `unreadable_update` で残る）。
 5. `updatelist_notices`: `notices` の順のまま、`Notice` の 9 項目（`kind`・`reason`・`year`・`row`・`action`・`target`・`applicant`・`applied_on`・`value`）を、同じ名前の同じ順の `dict` にした `list`。`row` が `None` のものは `None`。
-6. `gsi_tile_latest_date`: 内部の関数 `_tile_latest_date(tiles_dir)` の値。理由が返ったら（`None` でなければ）、警告の材料 `('MT2', <1 行目>)`（[7.5.4](#754-メッセージ文面)）を `warnings` に足す。
+6. `gsi_tile_latest_date`: 内部の関数 `_tile_latest_date(tiles_dir)` の値。理由が返ったら（`None` でなければ）、警告の材料 `('MT2', <1 行目>)`（[7.5.4](#754-メッセージ文面)）を `warnings` に足す。1 行目は、理由を入れて組み立てた全体を `_loggable` に通したもの（7.5.3 の前置きの「ログに書けない字を逃がす」。理由の `{path}` は `os.walk` の `OSError.filename` で、UTF-8 でない名前なら `surrogateescape` の字を含む。`_tile_latest_date` が返す理由は通さない）。
 7. `attribution`・`source_url`・`license_url`: `_ATTRIBUTION`・`_SOURCE_URL`・`_LICENSE_URL`。
 8. `software_version`: 内部の関数 `_software_version(repo_dir)` の値。理由が返ったら、警告の材料 `('MT1', <1 行目>)` を `warnings` に足す。
 
@@ -5308,6 +5310,7 @@ dominant_peak = min(candidates, key=key)
 2 行目は、`warnings` の組（記号、1 行目）を持つもの（BN・SN・MT）は組の記号で [7.5.4](#754-メッセージ文面)の 2 行目を選ぶ。ほかは 7.5.4 の表の 2 行目の文。
 
 - 無い層の点は RG1 に入らない。`locate_regions` が、`boundaries` の層が `None` なら照合せず、`outside` に入れない（その層は BN1・BN2 が受け持つ）。ある層の外の点は、もう一方の層が無くても RG1 に出る（`OutsidePoint.layers` は、ある層の名前だけ）。`main` は `outside` をそのまま出す。
+- RG1 の 1 行目と SM2・SM4 の文（1 行）は、組み立て終えた全体を `_loggable` に通してから `common.log_warning`・`common.log_info` に渡す（7.5.3 の前置きの「ログに書けない字を逃がす」。RG1 の `{codes}` と SM2・SM4 の `{areas}` は、地域の GeoJSON の `assoc`・`area_code` から作った仮サミットコードを含む。SM2・SM4 の `{areas}` の並べ替えは元の文字列のまま行う）。
 - RG1 の `{status}`・`{codes}`（[7.5.4](#754-メッセージ文面)の RG1 の行）: 点がピーク（`point.kind == 'peak'`、`p = point.key`）のとき、`status = activation.peak_status.get(p) or deletion.peak_status[p]`（[build_summit_features](#build_summit_features)の「ピークの状態」と同じ式）。`{codes}` は、`status` が `new`・`dominant` なら `仮サミットコード <codes[p]>`、`matched`・`ambiguous` なら `AZ の中のサミット <activation.peak_summits[p] の code を順に、でつなぐ>`。点がコルのときの `{peak_lat}`・`{peak_lon}` は `peaks[point.key].values['peak_lat']`・`['peak_lon']`、サミットのときの `{code}` は `point.key`。
 - `_region_points` を呼ぶのは `main` である（[locate_regions](#locate_regions)の送りの受け）。
 
@@ -5333,6 +5336,7 @@ dominant_peak = min(candidates, key=key)
 
 - `{path}`・`{reason}` は [7.5.3](#753-関数の細部)の前置きのとおり。`{dir}` は、`find_updatelist` では受け取った `ref_dir`（`$DATA_DIR/ref/`）、`read_updatelist` では `os.path.dirname(path)`、`read_sota_names` の SN1 では `os.path.join(ref_dir, f'geojson_v{version}')`、SW1・SW2 では `results_dir`（どれも正規化しない。`data_dir` から組み立てたので絶対パス）。`{detail}`・`{list}`・`{target}` は、メッセージごとに下に書いた文。
 - `{arg}`・`{value}` は受け取った値を、2.2 の引用の決まり（`shlex.quote`）で書いたもの。`{option}` は `--config`。
+- SN4・PN1・PN2・MT2・RG1 の 1 行目と SM2・SM4 の文は、下の表の文を組み立て終えた後、全体を [7.5.3](#753-関数の細部)の前置きの `_loggable` に通したもの（対になっていないサロゲートの 1 字を `\` と `u` と 16 進 4 字の 6 字にする。ほかの字は変わらない。通す所は 7.5.3 の前置きの「ログに書けない字を逃がす」）。
 - `{config_opt}` は [main](#mainmatch_summits) の 5 が決める値（[7.2.3](#723-関数の細部)の `main` の 5 と同じ。既定の設定ファイルなら空の文字列、そうでなければ、空白 1 つに続けて `--config <パス>`）。
 - 案内の文（2 行目に入れる）:
   - `{redo}` は `scripts/run_pipeline.sh{config_opt} を --phase なしで起動して、フェーズ2 から通しでやり直す`（[7.3.4](#734-メッセージ文面)・[7.2.4](#724-メッセージ文面)と同じ文。[HLD 4.9.3](30_HLD.md#493-異常系)の「やり直しの案内」の 1 つ目の、`merged_peak.csv` と `merged_peak.geojson` の場面）。
