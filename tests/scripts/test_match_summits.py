@@ -6,17 +6,21 @@
 import contextlib
 import dataclasses
 import datetime
+import errno
 import importlib
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import shapely
 
@@ -2828,6 +2832,959 @@ class BuildPendingNoteTest(SameProcessTest):
             self.assertEqual(match_summits.build_pending_note([add]), "追加 2026-10-19（2026・2025年の表）")
 
 
+# --- 組み立て: metadata（UT 7.5 055〜057） ---
+
+# UT 7.5「組み立ての入力（metadata）」。(階層, ファイル名, mtime)。ファイルは空
+TILE_FILES = (
+    ("1", "a.png", 1700000000),
+    ("2", "b.png", 1760000000.7),
+    ("2", "c.PNG", 1790000000),
+    ("2", "d.txt", 1795000000),
+)
+META_NOTICE1 = match_summits.Notice(
+    "unreadable_row", "追加の位置が 緯度,経度 の形で読めない", 2026, 3, "追加", "東京都", "A", "2026-01-01", "abc"
+)
+META_NOTICE2 = match_summits.Notice("unreadable_update", "Update の日付が読めない", 2025, None, "", "", "", "", "")
+META_NOTICE_KEYS = ["kind", "reason", "year", "row", "action", "target", "applicant", "applied_on", "value"]
+META_ITEM_KEYS = [
+    "summitslist_date",
+    "generated_at",
+    "updatelist_file",
+    "updatelist_update",
+    "updatelist_notices",
+    "gsi_tile_latest_date",
+    "attribution",
+    "source_url",
+    "license_url",
+    "software_version",
+]
+META_NOW = datetime.datetime(2026, 11, 3, 9, 5, 7, 987654, tzinfo=datetime.timezone(datetime.timedelta(hours=9)))
+
+
+def meta_updatelist(updates=None, notices=None):
+    """UT 7.5 の metadata の入力の updatelist。updates・notices を替えられる。"""
+    if updates is None:
+        updates = [match_summits.YearUpdate(2026, "2026-10-14"), match_summits.YearUpdate(2025, "")]
+    if notices is None:
+        notices = []
+    return match_summits.UpdateList("sota_updatelist_2026.xhtml", [], updates, notices, 0)
+
+
+def place_tiles(tmp, names=None):
+    """<tmp>/tiles の下にタイルのファイルを mtime を決めて置く（names があればその名前だけ）。"""
+    os.makedirs(os.path.join(tmp, "tiles"), exist_ok=True)
+    for directory, name, mtime in TILE_FILES:
+        if names is not None and name not in names:
+            continue
+        folder = os.path.join(tmp, "tiles", "15", directory)
+        os.makedirs(folder, exist_ok=True)
+        path = write_file(os.path.join(folder, name), b"")
+        os.utime(path, (mtime, mtime))
+
+
+def run_git(test, cwd, *args):
+    """UT 7.5 の git の呼び出し（identity の -c を付け、UT 1.2「待ちの上限」の形で起動して終了コード 0 を確かめる）。"""
+    argv = ["git", "-c", "user.name=u", "-c", "user.email=u@example.com", *args]
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        process_group=0,
+    )
+    test.addCleanup(reap, proc)
+    out, err = communicate_limited(test, proc, time.monotonic() + CHILD_LIMIT)
+    if proc.returncode != 0:
+        test.fail(f"git {' '.join(args)} が終了コード {proc.returncode}: {err}")
+    return out
+
+
+def place_repo(test, tmp):
+    """<tmp>/repo にタグ付きの commit 1 つのリポジトリを作る。"""
+    repo = os.path.join(tmp, "repo")
+    os.mkdir(repo)
+    run_git(test, repo, "init")
+    write_file(os.path.join(repo, "f"), "x\n")
+    run_git(test, repo, "add", "f")
+    run_git(test, repo, "commit", "-m", "m")
+    run_git(test, repo, "tag", "-a", "v0.1.0", "-m", "v0.1.0")
+    return repo
+
+
+class MetadataTest(SameProcessTest):
+    def setUp(self):
+        super().setUp()
+        self.tmp = make_tmp(self)
+        env = {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CEILING_DIRECTORIES": os.path.dirname(self.tmp),
+            "LC_ALL": "C",
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def build(self, tiles=None, repo=None, updatelist=None, notices=None, now=META_NOW):
+        """build_metadata を UT の入力で呼ぶ（既定は UT-055 (a)）。"""
+        tiles = os.path.join(self.tmp, "tiles") if tiles is None else tiles
+        repo = os.path.join(self.tmp, "repo") if repo is None else repo
+        updatelist = meta_updatelist() if updatelist is None else updatelist
+        notices = [META_NOTICE1, META_NOTICE2] if notices is None else notices
+        return self.assert_returns(
+            match_summits.build_metadata, datetime.date(2026, 10, 18), tiles, repo, updatelist, notices, now
+        )
+
+    def fresh(self, tiles=True, repo=True):
+        """新しい <tmp> にタイルとリポジトリを置く。"""
+        self.setUp()
+        if tiles:
+            place_tiles(self.tmp)
+        if repo:
+            place_repo(self, self.tmp)
+
+    def test_ut_match_summits_055(self):  # trace: UT-match_summits-055
+        self.fresh()
+        with self.subTest("a"):
+            got = self.build()
+            self.assertIsInstance(got, match_summits.Metadata)
+            self.assertEqual(list(got.items), META_ITEM_KEYS)
+            self.assertEqual(
+                list(got.items.items()),
+                [
+                    ("summitslist_date", "2026-10-18"),
+                    ("generated_at", "2026-11-03T00:05:07Z"),
+                    ("updatelist_file", "sota_updatelist_2026.xhtml"),
+                    ("updatelist_update", "2026-10-14"),
+                    (
+                        "updatelist_notices",
+                        [
+                            {
+                                "kind": "unreadable_row",
+                                "reason": "追加の位置が 緯度,経度 の形で読めない",
+                                "year": 2026,
+                                "row": 3,
+                                "action": "追加",
+                                "target": "東京都",
+                                "applicant": "A",
+                                "applied_on": "2026-01-01",
+                                "value": "abc",
+                            },
+                            {
+                                "kind": "unreadable_update",
+                                "reason": "Update の日付が読めない",
+                                "year": 2025,
+                                "row": None,
+                                "action": "",
+                                "target": "",
+                                "applicant": "",
+                                "applied_on": "",
+                                "value": "",
+                            },
+                        ],
+                    ),
+                    ("gsi_tile_latest_date", "2025-10-09T08:53:20Z"),
+                    ("attribution", "地理院タイル（標高タイル）を加工して作成。出典: 国土地理院"),
+                    ("source_url", "https://maps.gsi.go.jp/development/ichiran.html"),
+                    ("license_url", "https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html"),
+                    ("software_version", "v0.1.0"),
+                ],
+            )
+            self.assertIsInstance(got.items["updatelist_update"], str)
+            self.assertEqual([list(d) for d in got.items["updatelist_notices"]], [META_NOTICE_KEYS] * 2)
+            self.assertIs(got.items["updatelist_notices"][1]["row"], None)
+            self.assertEqual(got.warnings, [])
+        with self.subTest("b"):
+            now = datetime.datetime(2026, 11, 3, 0, 5, 7, tzinfo=datetime.UTC)
+            self.assertEqual(self.build(now=now).items["generated_at"], "2026-11-03T00:05:07Z")
+        with self.subTest("c"):
+            got = self.build(updatelist=meta_updatelist(notices=[META_NOTICE1]), notices=[])
+            self.assertEqual(got.items["updatelist_notices"], [])
+        with self.subTest("d"):
+            updates = [
+                match_summits.YearUpdate(2026, ""),
+                match_summits.YearUpdate(2025, "2025-12-01"),
+                match_summits.YearUpdate(2024, "2026-01-10"),
+            ]
+            got = self.build(updatelist=meta_updatelist(updates=updates))
+            self.assertEqual(got.items["updatelist_update"], "2026-01-10")
+        with self.subTest("e"):
+            updates = [match_summits.YearUpdate(2026, ""), match_summits.YearUpdate(2025, "")]
+            self.assertEqual(self.build(updatelist=meta_updatelist(updates=updates)).items["updatelist_update"], "")
+        with self.subTest("f"):
+            self.assertEqual(self.build(updatelist=meta_updatelist(updates=[])).items["updatelist_update"], "")
+
+    def test_ut_match_summits_056(self):  # trace: UT-match_summits-056
+        latest = match_summits._tile_latest_date
+        with self.subTest("a"):
+            self.fresh(repo=False)
+            self.assertEqual(latest(os.path.join(self.tmp, "tiles")), ("2025-10-09T08:53:20Z", None))
+        with self.subTest("b"):
+            self.fresh(repo=False)
+            os.remove(os.path.join(self.tmp, "tiles", "15", "2", "b.png"))
+            self.assertEqual(latest(os.path.join(self.tmp, "tiles")), ("2023-11-14T22:13:20Z", None))
+        with self.subTest("c"):
+            self.setUp()
+            place_tiles(self.tmp, names=("c.PNG", "d.txt"))
+            self.assertEqual(latest(os.path.join(self.tmp, "tiles")), ("", "PNG が 1 枚も無い"))
+        with self.subTest("d"):
+            self.setUp()
+            os.mkdir(os.path.join(self.tmp, "tiles"))
+            self.assertEqual(latest(os.path.join(self.tmp, "tiles")), ("", "PNG が 1 枚も無い"))
+        with self.subTest("e"):
+            self.setUp()
+            none = os.path.join(self.tmp, "none")
+            self.assertEqual(
+                latest(none), ("", f"ディレクトリをたどれない: {none}: No such file or directory")
+            )
+        with self.subTest("f"):
+            self.setUp()
+            place_tiles(self.tmp, names=("c.PNG", "d.txt"))
+            place_repo(self, self.tmp)
+            got = self.build(tiles=os.path.join(self.tmp, "tiles"))
+            self.assertEqual(got.items["gsi_tile_latest_date"], "")
+            self.assertEqual(
+                got.warnings,
+                [("MT2", "gsi_tile_latest_date を求められない: PNG が 1 枚も無い。空文字を書く")],
+            )
+            none = os.path.join(self.tmp, "none")
+            got = self.build(tiles=none)
+            self.assertEqual(got.items["gsi_tile_latest_date"], "")
+            self.assertEqual(
+                got.warnings,
+                [
+                    (
+                        "MT2",
+                        "gsi_tile_latest_date を求められない: "
+                        f"ディレクトリをたどれない: {none}: No such file or directory。空文字を書く",
+                    )
+                ],
+            )
+        with self.subTest("g"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限の拒否を受けない")
+            self.fresh(repo=False)
+            locked = os.path.join(self.tmp, "tiles", "15", "3")
+            os.mkdir(locked)
+            os.chmod(locked, 0)
+            self.addCleanup(os.chmod, locked, 0o755)
+            self.assertEqual(
+                latest(os.path.join(self.tmp, "tiles")),
+                ("", f"ディレクトリをたどれない: {locked}: Permission denied"),
+            )
+        with self.subTest("h"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限の拒否を受けない")
+            if sys.getfilesystemencoding() != "utf-8":
+                self.skipTest("ファイルシステムの符号化が UTF-8 でない")
+            self.setUp()
+            place_tiles(self.tmp)
+            place_repo(self, self.tmp)
+            locked = os.fsencode(os.path.join(self.tmp, "tiles", "15")) + b"/\xff"
+            try:
+                os.mkdir(locked)
+            except OSError:
+                self.skipTest("ファイルシステムがこの名前を拒む")
+            os.chmod(locked, 0)
+            self.addCleanup(os.chmod, locked, 0o755)
+            e = os.strerror(errno.EACCES)
+            path = f"{self.tmp}/tiles/15/\udcff"
+            self.assertEqual(
+                latest(os.path.join(self.tmp, "tiles")),
+                ("", f"ディレクトリをたどれない: {path}: {e}"),
+            )
+            got = self.build()
+            self.assertEqual(got.items["gsi_tile_latest_date"], "")
+            self.assertEqual(
+                got.warnings,
+                [
+                    (
+                        "MT2",
+                        "gsi_tile_latest_date を求められない: "
+                        f"ディレクトリをたどれない: {self.tmp}/tiles/15/\\udcff: {e}。空文字を書く",
+                    )
+                ],
+            )
+
+    def test_ut_match_summits_057(self):  # trace: UT-match_summits-057
+        place_tiles(self.tmp)
+        repo = place_repo(self, self.tmp)
+        version = match_summits._software_version
+        with self.subTest("a"):
+            self.assertEqual(version(repo), ("v0.1.0", None))
+        with self.subTest("b"):
+            write_file(os.path.join(repo, "f"), "yy\n")
+            run_git(self, repo, "add", "f")
+            run_git(self, repo, "commit", "-m", "m2")
+            value, reason = version(repo)
+            self.assertIsNone(reason)
+            self.assertRegex(value, r"v0\.1\.0-1-g[0-9a-f]{7,}")
+            self.assertIsNotNone(re.fullmatch(r"v0\.1\.0-1-g[0-9a-f]{7,}", value), value)
+        with self.subTest("c"):
+            write_file(os.path.join(repo, "f"), "zzz\n")
+            value, reason = version(repo)
+            self.assertIsNone(reason)
+            self.assertIsNotNone(re.fullmatch(r"v0\.1\.0-1-g[0-9a-f]{7,}-dirty", value), value)
+        with self.subTest("d"):
+            ng = os.path.join(self.tmp, "ng")
+            os.mkdir(ng)
+            value, reason = version(ng)
+            self.assertEqual(value, "unknown")
+            self.assertTrue(reason.startswith("git describe の終了コード 128: fatal: not a git repository"), reason)
+        with self.subTest("e"):
+            self.assertEqual(version(os.path.join(self.tmp, "nodir")), ("unknown", "No such file or directory"))
+        with self.subTest("f"):
+            results = []
+            for kwargs in (
+                {"side_effect": FileNotFoundError(2, "No such file or directory")},
+                {"side_effect": subprocess.TimeoutExpired("git", 60)},
+                {"return_value": subprocess.CompletedProcess(["git"], 0, stdout="\n", stderr="")},
+                {"return_value": subprocess.CompletedProcess(["git"], 128, stdout="", stderr="")},
+            ):
+                with mock.patch("match_summits.subprocess.run", **kwargs):
+                    results.append(version(repo))
+            self.assertEqual(
+                results,
+                [
+                    ("unknown", "No such file or directory"),
+                    ("unknown", "60 秒で終わらない"),
+                    ("unknown", "git describe の出力が空"),
+                    ("unknown", "git describe の終了コード 128: "),
+                ],
+            )
+        with self.subTest("g"):
+            got = self.build(repo=os.path.join(self.tmp, "ng"))
+            self.assertEqual(got.items["software_version"], "unknown")
+            self.assertEqual(len(got.warnings), 1)
+            symbol, text = got.warnings[0]
+            self.assertEqual(symbol, "MT1")
+            prefix = "software_version を求められない: git describe の終了コード 128: fatal: not a git repository"
+            self.assertTrue(text.startswith(prefix), text)
+            self.assertTrue(text.endswith("。unknown を書く"), text)
+        with self.subTest("h"):
+            none = os.path.join(self.tmp, "none")
+            got = self.build(tiles=none, repo=os.path.join(self.tmp, "nodir"))
+            self.assertEqual(got.items["gsi_tile_latest_date"], "")
+            self.assertEqual(got.items["software_version"], "unknown")
+            self.assertEqual(
+                got.warnings,
+                [
+                    ("MT1", "software_version を求められない: No such file or directory。unknown を書く"),
+                    (
+                        "MT2",
+                        "gsi_tile_latest_date を求められない: "
+                        f"ディレクトリをたどれない: {none}: No such file or directory。空文字を書く",
+                    ),
+                ],
+            )
+
+
+# --- 組み立て: フィーチャ（UT 7.5 058〜062） ---
+
+
+class EncodeJsonTest(SameProcessTest):
+    def test_ut_match_summits_058(self):  # trace: UT-match_summits-058
+        encode = match_summits._encode_json
+        with self.subTest("a"):
+            self.assertEqual(
+                encode({"a": [1, 2.5, 0.0, True, None, "é", JN("1.50")]}),
+                r'{"a":[1,2.5,0.0,true,null,"\u00e9",1.50]}',
+            )
+        with self.subTest("b"):
+            self.assertEqual(encode((1, "x")), '[1,"x"]')
+        with self.subTest("c"):
+            self.assertEqual(encode(True), "true")
+            self.assertEqual(encode(1), "1")
+        with self.subTest("d"):
+            self.assertEqual(encode(1234.6), "1234.6")
+            self.assertEqual(encode(1.0), "1.0")
+        with self.subTest("e"):
+            with self.assertRaises(TypeError):
+                encode(set())
+        with self.subTest("f"):
+            with self.assertRaises(ValueError):
+                encode(float("nan"))
+            with self.assertRaises(ValueError):
+                encode(float("inf"))
+
+
+# UT 7.5「組み立ての入力（フィーチャと XLSX）」。キーの順の正本は UT 060 と LLD 7.5.3
+GID = "az:JA/HS-005|JA/HS-006"
+COMMON_KEYS = [
+    "review_reason",
+    "review_group_id",
+    "review_decision",
+    "review_note",
+    "application_exclusion",
+    "exclusion_note",
+    "pending_applications",
+    "pending_match",
+    "pending_note",
+    "pending_return",
+]
+PROPERTY_KEYS = {
+    "peak": [
+        "feature_type",
+        "category",
+        "match_status",
+        "summit_code",
+        "summit_name",
+        "summit_name_jp",
+        "peak_elev",
+        "prominence",
+        "stability",
+        "key_col_resolved",
+        "points",
+        "is_band_change_candidate",
+        "rationale",
+        "analysis_count",
+        "expected_count",
+        "municipality",
+        "region_name",
+    ],
+    "key_col": [
+        "feature_type",
+        "category",
+        "summit_code",
+        "col_elev",
+        "points",
+        "col_margin_px",
+        "municipality",
+        "region_name",
+    ],
+    "summit": [
+        "feature_type",
+        "category",
+        "match_status",
+        "summit_code",
+        "summit_name",
+        "summit_name_jp",
+        "sota_alt_m",
+        "sota_points",
+        "rationale",
+        "municipality",
+        "region_name",
+        "dominant_peak_code",
+        "dominant_peak_dist_m",
+    ],
+    "activation_zone": ["feature_type", "category", "summit_code", "area_complete", "points"],
+    "delete_zone": ["feature_type", "category", "summit_code", "area_complete"],
+    "peak_col_link": ["feature_type", "category", "summit_code"],
+    "coord_diff": ["feature_type", "category", "summit_code", "match_status"],
+}
+# 059 の並びの順の添字 → feature_type（UT 060 の添字の表）
+INDEXES_OF = {
+    "peak": (0, 5, 12, 21, 28),
+    "key_col": (1, 13, 29),
+    "summit": (8, 10, 17, 19, 24, 26, 27, 33, 35, 37),
+    "activation_zone": (2, 6, 14, 22, 30),
+    "delete_zone": (3, 7, 15, 23, 31),
+    "peak_col_link": (4, 16, 32),
+    "coord_diff": (9, 11, 18, 20, 25, 34, 36, 38),
+}
+
+
+def prow(
+    n,
+    peak_lat,
+    peak_lon,
+    peak_elev,
+    prominence,
+    key_col_resolved,
+    col_lat,
+    col_lon,
+    col_elev,
+    col_margin_px,
+    stability,
+    analysis_count,
+    expected_count,
+):
+    """UT 7.5 の関数 prow。ピークの行（12 の鍵）。"""
+    values = {
+        "peak_lat": peak_lat,
+        "peak_lon": peak_lon,
+        "peak_elev": peak_elev,
+        "prominence": prominence,
+        "key_col_resolved": key_col_resolved,
+        "col_lat": col_lat,
+        "col_lon": col_lon,
+        "col_elev": col_elev,
+        "col_margin_px": col_margin_px,
+        "stability": stability,
+        "analysis_count": analysis_count,
+        "expected_count": expected_count,
+    }
+    return cmp5_common.MergedPeakRow("p", n, values)
+
+
+def poly(x):
+    """UT 7.5 の poly(x)。数は JsonNumber。"""
+    pts = [(x, 0), (x + 1, 0), (x + 1, 1), (x, 1), (x, 0)]
+    return {"type": "Polygon", "coordinates": [[[JN(str(a)), JN(str(b))] for a, b in pts]]}
+
+
+def appl(action, summit_code, lat, lon, new_alt_m, new_points, applicant, applied_on, years, match):
+    """申請（DEC189 のキーの順の dict）。"""
+    return {
+        "action": action,
+        "summit_code": summit_code,
+        "lat": lat,
+        "lon": lon,
+        "new_alt_m": new_alt_m,
+        "new_points": new_points,
+        "applicant": applicant,
+        "applied_on": applied_on,
+        "years": years,
+        "match": match,
+    }
+
+
+def feature_scene(k1=None, reverse=False):
+    """UT 7.5「組み立ての入力（フィーチャと XLSX）」の場面を、読み込み以降の関数を呼ばずに直接作る。
+
+    k1 は K1 の行の替え、reverse は summits と deletion の 3 つの並びを逆にする（UT-059 (b)）。
+    """
+    sea, zero = "0.00000000", "0.00"
+    peaks = {
+        K1: k1 or prow(2, "35.10000000", "138.10000000", "1000.60", "50.00", "true", "35.00000000", "138.00000000",
+                       "950.40", "120", "confirmed", "4", ""),
+        K2: prow(3, "35.20000000", "138.20000000", "900.00", "60.00", "true", sea, sea, zero, "0", "-", "1", "1"),
+        K3: prow(4, "35.30000000", "138.30000000", "1200.50", "70.00", "true", "35.20000000", "138.20000000",
+                 "1100.00", "30", "unstable", "2", "2"),
+        K4: prow(5, "35.40000000", "138.40000000", "700.00", "", "false", sea, sea, "", "", "unstable", "3", "3"),
+        K5: prow(6, "35.50000000", "138.50000000", "1300.00", "80.00", "true", "35.30000000", "138.30000000",
+                 "1250.00", "40", "confirmed", "5", "5"),
+    }
+    zones = {}
+    for i, pixel in enumerate(peaks):
+        v = peaks[pixel].values
+        props = {"peak_lat": JN(v["peak_lat"]), "peak_lon": JN(v["peak_lon"])}
+        zones[pixel] = match_summits.PeakZones(
+            cmp5_common.ZoneFeature(2 * i + 1, AZ, pixel, True, poly(10 * i), dict(props)),
+            cmp5_common.ZoneFeature(2 * i + 2, DZ, pixel, pixel != K4, poly(10 * i + 5), dict(props)),
+        )
+    S = match_summits.Summit
+    summits = [
+        S("JA/HS-011", "Mt D1", "100", "35.2100", "138.2100", 3),
+        S("JA/HS-010", "Mt D2", "0200", "+35.2200", "138.2200", 4),
+        S("JA/HS-003", "Mt A3", "1000", "35.3100", "138.3100", 5),
+        S("JA/HS-013", "Mt D3", "300", "35.3200", "138.3200", 6),
+        S("JA/HS-004", "Mt A4", "650", "35.4100", "138.4100", 7),
+        S("JA/HS-005", "Mt A5", "800", "35.5100", "138.5100", 8),
+        S("JA/HS-006", "Mt A6", "900", "35.5200", "138.5200", 9),
+        S("JA/HS-020", "Mt H1", "400", "35.6000", "138.6000", 10),
+        S("JA/HS-032", "Mt U1", "120", "35.7000", "138.7000", 11),
+        S("JA/HS-031", "Mt U2", "500", "35.7100", "138.7100", 12),
+    ]
+    by_code = {s.code: s for s in summits}
+    activation = match_summits.ActivationMatch(
+        {"JA/HS-003": K3, "JA/HS-004": K4, "JA/HS-005": K5, "JA/HS-006": K5},
+        {K3: [by_code["JA/HS-003"]], K4: [by_code["JA/HS-004"]], K5: [by_code["JA/HS-005"], by_code["JA/HS-006"]]},
+        {K3: "matched", K4: "matched", K5: "ambiguous"},
+        [],
+    )
+    status = {
+        "JA/HS-011": "delete",
+        "JA/HS-010": "delete",
+        "JA/HS-013": "delete",
+        "JA/HS-020": "delete",
+        "JA/HS-032": "unmatched",
+        "JA/HS-031": "unmatched",
+    }
+    dominant = {
+        "JA/HS-011": match_summits.DominantPeak(K2, 1234.6),
+        "JA/HS-010": match_summits.DominantPeak(K2, 20.0),
+        "JA/HS-013": match_summits.DominantPeak(K3, 0.0),
+        "JA/HS-020": match_summits.DominantPeak(K5, 55.5),
+    }
+    unmatched = [by_code["JA/HS-032"], by_code["JA/HS-031"]]
+    if reverse:
+        summits = summits[::-1]
+        status = dict(reversed(list(status.items())))
+        dominant = dict(reversed(list(dominant.items())))
+        unmatched = unmatched[::-1]
+    deletion = match_summits.DeleteMatch(status, dominant, {K1: "new", K2: "dominant"}, unmatched)
+    codes = {K1: "JA/HS-A00", K2: "JA/HS-A01"}
+    R = match_summits.RegionFeature("JA", "HS", "広島県", {})
+    L, M = match_summits.Location, "廿日市市"
+    locations = {("peak", p): L(R, M) for p in (K1, K2, K3, K4, K5)}
+    locations.update({("summit", s.code): L(R, M) for s in summits})
+    locations[("summit", "JA/HS-031")] = L(None, "")
+    locations[("summit", "JA/HS-003")] = L(R, "大竹市")
+    locations[("summit", "JA/HS-005")] = L(R, "大竹市")
+    for p in (K1, K3, K5):
+        locations[("col", p)] = L(R, "大竹市")
+    regions = match_summits.RegionMatch(locations, [])
+    PA, SA = match_summits.PeakAttrs, match_summits.SummitAttrs
+    attrs = match_summits.Attributes(
+        {
+            K1: PA(6, None, "add", "", "", "", "R-add"),
+            K2: PA(6, None, "add", "", "", "", "R-add2"),
+            K3: PA(8, True, "band_change", "", "", "A3山", "R-change"),
+            K4: PA(4, False, "no_change", "", "", "A4山", ""),
+            K5: PA(10, None, "review", "multiple_summits_in_az", GID, "", ""),
+        },
+        {
+            "JA/HS-011": SA("delete", 1, "delete", "", "", "D1山", "JA/HS-A01", 1234.6, "R-del1"),
+            "JA/HS-010": SA("delete", 2, "delete", "", "", "", "JA/HS-A01", 20.0, "R-del2"),
+            "JA/HS-003": SA("matched", 6, "band_change", "", "", "A3山", "", None, ""),
+            "JA/HS-013": SA("delete", 4, "delete", "", "", "", "JA/HS-003", 0.0, "R-del3"),
+            "JA/HS-004": SA("matched", 4, "no_change", "", "", "A4山", "", None, ""),
+            "JA/HS-005": SA("ambiguous", 6, "review", "multiple_summits_in_az", GID, "", "", None, ""),
+            "JA/HS-006": SA("ambiguous", 6, "review", "multiple_summits_in_az", GID, "", "", None, ""),
+            "JA/HS-020": SA("delete", 1, "review", "ambiguous_parent", GID, "", "", 55.5, ""),
+            "JA/HS-032": SA("unmatched", 1, "review", "unmatched", "", "", "", None, ""),
+            "JA/HS-031": SA("unmatched", 2, "review", "unmatched", "", "", "", None, ""),
+        },
+        [match_summits.ReviewGroup(GID, K5, ("JA/HS-005", "JA/HS-006"), ("JA/HS-020",))],
+        match_summits.NullPoints((), (), ()),
+    )
+    add = appl("add", "", JN("35.1"), JN("138.1"), None, None, "W", "2026-10-04", [2026], "same")
+    change = appl("change", "JA/HS-003", None, None, JN("1200"), 8, "X", "2026-10-01", [2026], "same")
+    delete = appl("delete", "JA/HS-013", None, None, None, None, "Z", "2026-10-03", [2025], "same")
+    held = appl("delete", "JA/HS-031", None, None, None, None, "Y", "2026-10-02", [2026, 2025], "held")
+    PR = match_summits.PendingRow
+    pending = match_summits.Pending(
+        {
+            ("peak", K1): PR((add,), "same", "追加 2026-10-04（2026年の表）"),
+            ("peak", K3): PR((change,), "same", "変更 2026-10-01（2026年の表）"),
+            ("summit", "JA/HS-013"): PR((delete,), "same", "削除 2026-10-03（2025年の表）"),
+            ("summit", "JA/HS-031"): PR((held,), "", "削除 2026-10-02（2026・2025年の表）"),
+        },
+        [],
+        4,
+    )
+    return types.SimpleNamespace(
+        peaks=peaks,
+        zones=zones,
+        summits=summits,
+        activation=activation,
+        deletion=deletion,
+        codes=codes,
+        regions=regions,
+        attrs=attrs,
+        pending=pending,
+        metadata={"summitslist_date": "2026-10-18", "n": 1},
+        applications={"add": add, "change": change, "delete": delete, "held": held},
+    )
+
+
+def build_features(scene):
+    """UT 7.5 の呼び方: build_summit_features に 10 個の引数を渡す。"""
+    return match_summits.build_summit_features(
+        scene.peaks,
+        scene.zones,
+        scene.summits,
+        scene.activation,
+        scene.deletion,
+        scene.codes,
+        scene.regions,
+        scene.attrs,
+        scene.pending,
+        scene.metadata,
+    )
+
+
+def feature_order(features):
+    """UT 7.5 の「並び」。(feature_type, summit_code, 終点のサミットの code) の組。ほかは空文字。"""
+    by_point = {
+        tuple(f["geometry"]["coordinates"]): f["properties"]["summit_code"]
+        for f in features
+        if f["properties"]["feature_type"] == "summit"
+    }
+    order = []
+    for f in features:
+        props = f["properties"]
+        end = ""
+        if props["feature_type"] == "coord_diff":
+            end = by_point[tuple(f["geometry"]["coordinates"][1])]
+        order.append((props["feature_type"], props["summit_code"], end))
+    return order
+
+
+EXPECTED_ORDER = [
+    # K1
+    ("peak", "JA/HS-A00", ""),
+    ("key_col", "JA/HS-A00", ""),
+    ("activation_zone", "JA/HS-A00", ""),
+    ("delete_zone", "JA/HS-A00", ""),
+    ("peak_col_link", "JA/HS-A00", ""),
+    # K2（海面のコルなのでコルの点と線が無い）
+    ("peak", "JA/HS-A01", ""),
+    ("activation_zone", "JA/HS-A01", ""),
+    ("delete_zone", "JA/HS-A01", ""),
+    ("summit", "JA/HS-010", ""),
+    ("coord_diff", "JA/HS-A01", "JA/HS-010"),
+    ("summit", "JA/HS-011", ""),
+    ("coord_diff", "JA/HS-A01", "JA/HS-011"),
+    # K3
+    ("peak", "JA/HS-003", ""),
+    ("key_col", "JA/HS-003", ""),
+    ("activation_zone", "JA/HS-003", ""),
+    ("delete_zone", "JA/HS-003", ""),
+    ("peak_col_link", "JA/HS-003", ""),
+    ("summit", "JA/HS-003", ""),
+    ("coord_diff", "JA/HS-003", "JA/HS-003"),
+    ("summit", "JA/HS-013", ""),
+    ("coord_diff", "JA/HS-003", "JA/HS-013"),
+    # K4（コルが未確定でコルの点と線が無い）
+    ("peak", "JA/HS-004", ""),
+    ("activation_zone", "JA/HS-004", ""),
+    ("delete_zone", "JA/HS-004", ""),
+    ("summit", "JA/HS-004", ""),
+    ("coord_diff", "JA/HS-004", "JA/HS-004"),
+    # unmatched（code の順）
+    ("summit", "JA/HS-031", ""),
+    ("summit", "JA/HS-032", ""),
+    # 保留組（K5）
+    ("peak", "", ""),
+    ("key_col", "", ""),
+    ("activation_zone", "", ""),
+    ("delete_zone", "", ""),
+    ("peak_col_link", "", ""),
+    ("summit", "JA/HS-005", ""),
+    ("coord_diff", "", "JA/HS-005"),
+    ("summit", "JA/HS-006", ""),
+    ("coord_diff", "", "JA/HS-006"),
+    ("summit", "JA/HS-020", ""),
+    ("coord_diff", "", "JA/HS-020"),
+]
+
+
+class BuildSummitFeaturesTest(SameProcessTest):
+    def assert_value(self, got, want, msg):
+        """None と真偽は同一性で、ほかは == で照らす（1 と True、0 と False を取り違えない）。"""
+        if want is None or isinstance(want, bool):
+            self.assertIs(got, want, msg)
+        else:
+            self.assertEqual(got, want, msg)
+
+    def build(self, scene):
+        got = self.assert_returns(build_features, scene)
+        self.assertIsInstance(got, match_summits.SummitFeatures)
+        return got
+
+    def test_ut_match_summits_059(self):  # trace: UT-match_summits-059
+        for label, reverse in (("a", False), ("b", True)):
+            with self.subTest(label):
+                scene = feature_scene(reverse=reverse)
+                features = self.build(scene).features
+                self.assertEqual(len(features), 39)
+                self.assertEqual(feature_order(features), EXPECTED_ORDER)
+                for i in INDEXES_OF["peak"][4:]:
+                    self.assertEqual(features[i]["properties"]["summit_code"], "")
+                for kind in ("key_col", "activation_zone", "delete_zone", "peak_col_link"):
+                    self.assertEqual(features[INDEXES_OF[kind][-1]]["properties"]["summit_code"], "")
+                for i, pixel in zip(INDEXES_OF["activation_zone"], (K1, K2, K3, K4, K5), strict=True):
+                    self.assertIs(features[i]["geometry"], scene.zones[pixel].activation.geometry)
+                for i, pixel in zip(INDEXES_OF["delete_zone"], (K1, K2, K3, K4, K5), strict=True):
+                    self.assertIs(features[i]["geometry"], scene.zones[pixel].delete.geometry)
+
+    def test_ut_match_summits_060(self):  # trace: UT-match_summits-060
+        features = self.build(feature_scene()).features
+        expected = {
+            0: {
+                "category": "add",
+                "match_status": "new",
+                "summit_code": "JA/HS-A00",
+                "summit_name": "",
+                "summit_name_jp": "",
+                "peak_elev": JN("1000.60"),
+                "prominence": JN("50.00"),
+                "stability": "confirmed",
+                "key_col_resolved": True,
+                "points": 6,
+                "is_band_change_candidate": None,
+                "rationale": "R-add",
+                "analysis_count": JN("4"),
+                "expected_count": None,
+                "municipality": "廿日市市",
+                "region_name": "広島県",
+            },
+            5: {"summit_code": "JA/HS-A01", "stability": "-", "expected_count": JN("1"), "rationale": "R-add2"},
+            12: {
+                "summit_name": "Mt A3",
+                "summit_name_jp": "A3山",
+                "points": 8,
+                "is_band_change_candidate": True,
+                "rationale": "R-change",
+            },
+            21: {
+                "prominence": None,
+                "key_col_resolved": False,
+                "points": 4,
+                "is_band_change_candidate": False,
+                "rationale": "",
+            },
+            28: {
+                "category": "review",
+                "summit_code": "",
+                "review_reason": "multiple_summits_in_az",
+                "review_group_id": GID,
+            },
+            2: {"area_complete": True},
+            3: {"area_complete": True},
+            23: {"area_complete": False},
+            13: {"col_elev": JN("1100.00"), "points": 8, "col_margin_px": JN("30"), "municipality": "大竹市"},
+            17: {
+                "sota_alt_m": JN("1000"),
+                "sota_points": 6,
+                "dominant_peak_code": None,
+                "dominant_peak_dist_m": None,
+                "municipality": "大竹市",
+                "region_name": "広島県",
+            },
+            8: {
+                "category": "delete",
+                "sota_alt_m": JN("200"),
+                "dominant_peak_code": "JA/HS-A01",
+                "dominant_peak_dist_m": 20.0,
+            },
+            37: {
+                "category": "review",
+                "review_reason": "ambiguous_parent",
+                "review_group_id": GID,
+                "dominant_peak_code": "",
+                "dominant_peak_dist_m": 55.5,
+            },
+            26: {"municipality": "", "region_name": "", "review_reason": "unmatched"},
+            33: {"municipality": "大竹市", "region_name": "広島県"},
+            9: {
+                "category": "delete",
+                "summit_code": "JA/HS-A01",
+                "match_status": "dominant",
+                "review_reason": "",
+                "review_group_id": "",
+            },
+            18: {"category": "band_change", "summit_code": "JA/HS-003", "match_status": "matched"},
+            20: {"category": "delete", "summit_code": "JA/HS-003", "match_status": "matched", "review_reason": ""},
+            34: {
+                "category": "review",
+                "summit_code": "",
+                "match_status": "ambiguous",
+                "review_reason": "multiple_summits_in_az",
+                "review_group_id": GID,
+            },
+            38: {
+                "category": "review",
+                "summit_code": "",
+                "match_status": "ambiguous",
+                "review_reason": "ambiguous_parent",
+                "review_group_id": GID,
+            },
+        }
+        with self.subTest("キーの順"):
+            for kind, indexes in INDEXES_OF.items():
+                for i in indexes:
+                    self.assertEqual(list(features[i]["properties"]), PROPERTY_KEYS[kind] + COMMON_KEYS, (kind, i))
+        with self.subTest("feature_type"):
+            for kind, indexes in INDEXES_OF.items():
+                for i in indexes:
+                    self.assertEqual(features[i]["properties"]["feature_type"], kind, (kind, i))
+        with self.subTest("値"):
+            for i, want in expected.items():
+                for key, value in want.items():
+                    self.assert_value(features[i]["properties"][key], value, (i, key))
+        with self.subTest("全フィーチャ"):
+            for i, f in enumerate(features):
+                props = f["properties"]
+                for key in ("review_decision", "review_note", "application_exclusion", "exclusion_note"):
+                    self.assertEqual(props[key], "", (i, key))
+                self.assertIs(props["pending_return"], False, i)
+        with self.subTest("area_complete"):
+            for i in INDEXES_OF["activation_zone"] + INDEXES_OF["delete_zone"]:
+                self.assertIs(features[i]["properties"]["area_complete"], i != 23, i)
+
+    def test_ut_match_summits_061(self):  # trace: UT-match_summits-061
+        scene = feature_scene()
+        features = self.build(scene).features
+        apps = scene.applications
+        expected = {}
+        for i in range(39):
+            expected[i] = ([], "", "")
+        for i in range(0, 5):
+            expected[i] = ([apps["add"]], "same", "追加 2026-10-04（2026年の表）")
+        for i in range(12, 19):
+            expected[i] = ([apps["change"]], "same", "変更 2026-10-01（2026年の表）")
+        for i in (19, 20):
+            expected[i] = ([apps["delete"]], "same", "削除 2026-10-03（2025年の表）")
+        expected[26] = ([apps["held"]], "", "削除 2026-10-02（2026・2025年の表）")
+        for i, (applications, match, note) in expected.items():
+            props = features[i]["properties"]
+            with self.subTest(i=i):
+                self.assertIsInstance(props["pending_applications"], list)
+                self.assertEqual(props["pending_applications"], applications)
+                for got, want in zip(props["pending_applications"], applications, strict=True):
+                    self.assertIs(got, want)
+                self.assertEqual(props["pending_match"], match)
+                self.assertEqual(props["pending_note"], note)
+
+    def test_ut_match_summits_062(self):  # trace: UT-match_summits-062
+        with self.subTest("a"):
+            scene = feature_scene()
+            got = self.build(scene)
+            self.assertEqual(got.features[8]["geometry"]["coordinates"], [JN("138.2200"), JN("35.2200")])
+            self.assertEqual(got.features[8]["properties"]["sota_alt_m"], JN("200"))
+            self.assertEqual(got.features[0]["geometry"]["coordinates"], [JN("138.10000000"), JN("35.10000000")])
+            self.assertEqual(got.features[0]["properties"]["peak_elev"], JN("1000.60"))
+            text = got.text
+            lines = text.split("\n")
+            self.assertEqual(lines[-1], "")
+            lines = lines[:-1]
+            self.assertEqual(len(lines), 41)
+            self.assertEqual(
+                lines[0],
+                '{"type":"FeatureCollection","metadata":{"summitslist_date":"2026-10-18","n":1},"features":[',
+            )
+            self.assertEqual(lines[-1], "]}")
+            for n, line in enumerate(lines[1:40]):
+                last = n == 38
+                self.assertEqual(line.endswith(","), not last, n)
+                self.assertEqual(json.loads(line.rstrip(","))["type"], "Feature", n)
+            self.assertTrue(text.endswith("\n"))
+            self.assertNotIn("\r", text)
+            self.assertFalse(text.startswith("\ufeff"))
+            self.assertTrue(text.isascii())
+            self.assertEqual(len(json.loads(text)["features"]), 39)
+            for snippet in (
+                '"peak_elev":1000.60',
+                '"points":6',
+                '"dominant_peak_dist_m":20.0',
+                '"dominant_peak_dist_m":1234.6',
+                '"dominant_peak_dist_m":0.0',
+                '"expected_count":null',
+                '"key_col_resolved":true',
+                r'"municipality":"\u5eff\u65e5\u5e02\u5e02"',
+            ):
+                self.assertIn(snippet, text)
+        with self.subTest("b"):
+            k1 = prow(
+                2, "35.10000000", "138.10000000", "1000.60", "50.00", "true", "35.00000000", "138.00000000",
+                "950.40", "+0120", "confirmed", "+12", "",
+            )
+            got = self.build(feature_scene(k1=k1))
+            self.assertEqual(got.features[1]["properties"]["col_margin_px"], JN("120"))
+            self.assertEqual(got.features[0]["properties"]["analysis_count"], JN("12"))
+        with self.subTest("c"):
+            M = match_summits
+            got = self.assert_returns(
+                M.build_summit_features,
+                {},
+                {},
+                [],
+                M.ActivationMatch({}, {}, {}, []),
+                M.DeleteMatch({}, {}, {}, []),
+                {},
+                M.RegionMatch({}, []),
+                M.Attributes({}, {}, [], M.NullPoints((), (), ())),
+                M.Pending({}, [], 0),
+                {"a": 1},
+            )
+            self.assertEqual(got.features, [])
+            self.assertEqual(got.text, '{"type":"FeatureCollection","metadata":{"a":1},"features":[\n]}\n')
+
+
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
 
 
@@ -2879,18 +3836,8 @@ def reap(proc: subprocess.Popen) -> None:
         proc.wait(timeout=RECOVER_LIMIT)
 
 
-def run_child(test: unittest.TestCase, program: str) -> tuple[int, str, str]:
-    """UT 1.2「子で関数を呼ぶ形」と「待ちの上限」。(終了コード, 標準出力, 標準エラー出力) を返す。"""
-    code = f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n{program}"
-    deadline = time.monotonic() + CHILD_LIMIT
-    proc = subprocess.Popen(
-        [sys.executable, "-c", code],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        process_group=0,
-    )
-    test.addCleanup(reap, proc)
+def communicate_limited(test: unittest.TestCase, proc: subprocess.Popen, deadline: float) -> tuple[str, str]:
+    """UT 1.2「待ちの上限」。期限（単調時計）までに終わらなければグループを止めて回収し、不合格にする。"""
     try:
         out, err = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -2906,7 +3853,23 @@ def run_child(test: unittest.TestCase, program: str) -> tuple[int, str, str]:
             except subprocess.TimeoutExpired:
                 note += f"。子 {proc.pid} を回収できなかった"
         test.fail(note)
-    return proc.returncode, out.decode("utf-8"), err.decode("utf-8")
+    return out.decode("utf-8"), err.decode("utf-8")
+
+
+def run_child(test: unittest.TestCase, program: str) -> tuple[int, str, str]:
+    """UT 1.2「子で関数を呼ぶ形」と「待ちの上限」。(終了コード, 標準出力, 標準エラー出力) を返す。"""
+    code = f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r})\n{program}"
+    deadline = time.monotonic() + CHILD_LIMIT
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        process_group=0,
+    )
+    test.addCleanup(reap, proc)
+    out, err = communicate_limited(test, proc, deadline)
+    return proc.returncode, out, err
 
 
 class OpenInputTest(unittest.TestCase):

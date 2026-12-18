@@ -11,6 +11,7 @@ import math
 import os
 import re
 import stat
+import subprocess
 import sys
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -77,6 +78,11 @@ _BANDS = ((1500, 10), (1100, 8), (850, 6), (650, 4), (500, 2), (150, 1))
 _ACTION_JA = {'add': '追加', 'change': '変更', 'delete': '削除'}
 _ACTION_ORDER = {'add': 0, 'change': 1, 'delete': 2}
 _KIND_ORDER = {'unreadable_row': 0, 'unknown_id': 1, 'ambiguous_region': 2, 'unmatched_add': 3, 'unreadable_update': 4}
+
+# metadata の固定の文字列（LLD 7.5.2。FR-009 の「metadata 付与」の字句のまま）
+_ATTRIBUTION = '地理院タイル（標高タイル）を加工して作成。出典: 国土地理院'
+_SOURCE_URL = 'https://maps.gsi.go.jp/development/ichiran.html'
+_LICENSE_URL = 'https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html'
 
 # モジュールの状態（LLD 7.5.2）
 _config_opt: str = ''  # メッセージの {config_opt}
@@ -1743,3 +1749,341 @@ def match_pending_applications(
     )
     # 8. 申請が 0 件なら、空の rows と updatelist.notices を同じ並びにしたものと taken 0 になる
     return Pending(rows, notices, taken)
+
+
+def _tile_latest_date(tiles_dir: str) -> tuple[str, str | None]:
+    """標高タイルの最新の日付（最大の mtime）と、求められなかったときの理由を返す（LLD 7.5.3 の build_metadata）。"""
+    errors: list[OSError] = []
+    latest: float | None = None
+    for dirpath, dirnames, filenames in os.walk(tiles_dir, onerror=errors.append):
+        dirnames.sort()
+        filenames.sort()
+        for name in filenames:
+            if not name.endswith('.png'):
+                continue
+            try:
+                mtime = os.stat(os.path.join(dirpath, name)).st_mtime
+            except OSError as e:
+                errors.append(e)
+                continue
+            if latest is None or mtime > latest:
+                latest = mtime
+    if errors:
+        e = errors[0]
+        path = e.filename if e.filename is not None else tiles_dir
+        reason = e.strerror if e.strerror else str(e)
+        return '', f'ディレクトリをたどれない: {path}: {reason}'
+    if latest is None:
+        return '', 'PNG が 1 枚も無い'
+    return datetime.datetime.fromtimestamp(latest, datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ'), None
+
+
+def _software_version(repo_dir: str) -> tuple[str, str | None]:
+    """git describe の値と、求められなかったときの理由を返す（LLD 7.5.3 の build_metadata。DEC98）。"""
+    try:
+        result = subprocess.run(
+            ['git', 'describe', '--tags', '--dirty', '--always'],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=60,
+            check=False,
+        )
+    except OSError as e:
+        return 'unknown', e.strerror if e.strerror else str(e)
+    except subprocess.TimeoutExpired:
+        return 'unknown', '60 秒で終わらない'
+    if result.returncode != 0:
+        return 'unknown', f'git describe の終了コード {result.returncode}: {result.stderr.split(chr(10))[0]}'
+    version = result.stdout.strip()
+    if version == '':
+        return 'unknown', 'git describe の出力が空'
+    return version, None
+
+
+def build_metadata(
+    ref_date: datetime.date,
+    tiles_dir: str,
+    repo_dir: str,
+    updatelist: UpdateList,
+    notices: Sequence[Notice],
+    now: datetime.datetime,
+) -> Metadata:
+    """merged_summit.geojson の metadata を作る（HLD 4.9.2 の「出力の組み立て」の 3）。止まらず、警告を出さない。"""
+    tile_date, tile_reason = _tile_latest_date(tiles_dir)
+    version, version_reason = _software_version(repo_dir)
+    warnings: list[tuple[str, str]] = []
+    if version_reason is not None:
+        warnings.append(('MT1', f'software_version を求められない: {version_reason}。unknown を書く'))
+    if tile_reason is not None:
+        warnings.append(('MT2', _loggable(f'gsi_tile_latest_date を求められない: {tile_reason}。空文字を書く')))
+    items = {
+        'summitslist_date': ref_date.isoformat(),
+        'generated_at': now.astimezone(datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'updatelist_file': updatelist.file_name,
+        'updatelist_update': max((u.update for u in updatelist.updates if u.update), default=''),
+        'updatelist_notices': [
+            {
+                'kind': n.kind,
+                'reason': n.reason,
+                'year': n.year,
+                'row': n.row,
+                'action': n.action,
+                'target': n.target,
+                'applicant': n.applicant,
+                'applied_on': n.applied_on,
+                'value': n.value,
+            }
+            for n in notices
+        ],
+        'gsi_tile_latest_date': tile_date,
+        'attribution': _ATTRIBUTION,
+        'source_url': _SOURCE_URL,
+        'license_url': _LICENSE_URL,
+        'software_version': version,
+    }
+    return Metadata(items, warnings)
+
+
+def _num(text: str) -> cmp5_common.JsonNumber:
+    """CSV から来る数の字句を JSON の数の字句にする（LLD 7.5.3 の build_summit_features の字句の正規化）。"""
+    return cmp5_common.JsonNumber(_json_number_text(text))
+
+
+def _encode_json(value: object) -> str:
+    """値を 1 行の JSON の文字列にする（空白なし。LLD 7.5.3 の build_summit_features）。
+
+    入れ子の深さが再帰の上限に左右されないよう、明示のスタックで左から右へ辿る（merge_zones._encode と同じ形）。
+    """
+    out: list[str] = []
+    # スタックの要素: (True, 書く文字列) は出力にそのまま足す。(False, 値) はこれから書く値
+    stack: list[tuple[bool, object]] = [(False, value)]
+    while stack:
+        is_text, item = stack.pop()
+        if is_text:
+            out.append(str(item))
+        elif isinstance(item, cmp5_common.JsonNumber):
+            out.append(item.text)
+        elif isinstance(item, bool):  # int より先に見る
+            out.append('true' if item else 'false')
+        elif isinstance(item, int):
+            out.append(str(item))
+        elif isinstance(item, float):
+            out.append(json.dumps(item, allow_nan=False))
+        elif isinstance(item, str):
+            out.append(json.dumps(item))
+        elif item is None:
+            out.append('null')
+        elif isinstance(item, dict):
+            stack.append((True, '}'))
+            first = True
+            for k, v in reversed(list(item.items())):
+                if not first:
+                    stack.append((True, ','))
+                stack.append((False, v))
+                stack.append((True, json.dumps(k) + ':'))
+                first = False
+            stack.append((True, '{'))
+        elif isinstance(item, (list, tuple)):
+            stack.append((True, ']'))
+            first = True
+            for v in reversed(item):
+                if not first:
+                    stack.append((True, ','))
+                stack.append((False, v))
+                first = False
+            stack.append((True, '['))
+        else:
+            raise TypeError(f'JSON に書けない型: {type(item).__name__}')
+    return ''.join(out)
+
+
+def build_summit_features(
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    zones: dict[tuple[int, int], PeakZones],
+    summits: list[Summit],
+    activation: ActivationMatch,
+    deletion: DeleteMatch,
+    codes: dict[tuple[int, int], str],
+    regions: RegionMatch,
+    attrs: Attributes,
+    pending: Pending,
+    metadata: dict,
+) -> SummitFeatures:
+    """merged_summit.geojson のフィーチャと中身の文字列を組み立てる（HLD 4.9.2 の「出力の組み立て」の 4）。"""
+    by_code = {s.code: s for s in summits}
+
+    def status(p: tuple[int, int]) -> str:
+        return activation.peak_status.get(p) or deletion.peak_status[p]
+
+    def pending_of(key: tuple[str, object] | None) -> tuple[list[dict], str, str]:
+        row = None if key is None else pending.rows.get(key)
+        if row is None:
+            return [], '', ''
+        return list(row.applications), row.match, row.note
+
+    def where(key: tuple[str, object]) -> tuple[str, str]:
+        loc = regions.locations[key]
+        return loc.municipality, ('' if loc.region is None else loc.region.region_name)
+
+    def feature(head: dict, geometry: dict, review_reason: str, review_group_id: str, key) -> dict:
+        applications, match, note = pending_of(key)
+        props = head | {
+            'review_reason': review_reason,
+            'review_group_id': review_group_id,
+            'review_decision': '',
+            'review_note': '',
+            'application_exclusion': '',
+            'exclusion_note': '',
+            'pending_applications': applications,
+            'pending_match': match,
+            'pending_note': note,
+            'pending_return': False,
+        }
+        return {'type': 'Feature', 'properties': props, 'geometry': geometry}
+
+    def point(lon: str, lat: str) -> dict:
+        return {'type': 'Point', 'coordinates': [_num(lon), _num(lat)]}
+
+    def line(a: list, b: list) -> dict:
+        return {'type': 'LineString', 'coordinates': [list(a), list(b)]}
+
+    def summit_point(code: str, key) -> dict:
+        s, t = by_code[code], attrs.summits[code]
+        municipality, region_name = where(('summit', code))
+        head = {
+            'feature_type': 'summit',
+            'category': t.category,
+            'match_status': t.match_status,
+            'summit_code': code,
+            'summit_name': s.name,
+            'summit_name_jp': t.summit_name_jp,
+            'sota_alt_m': _num(s.alt_m),
+            'sota_points': t.sota_points,
+            'rationale': t.rationale,
+            'municipality': municipality,
+            'region_name': region_name,
+            'dominant_peak_code': t.dominant_peak_code if t.match_status == 'delete' else None,
+            'dominant_peak_dist_m': t.dominant_peak_dist_m,
+        }
+        return feature(head, point(s.lon, s.lat), t.review_reason, t.review_group_id, key)
+
+    def coord_diff(p: tuple[int, int], parent_code: str, code: str, key) -> dict:
+        r = peaks[p].values
+        s, t = by_code[code], attrs.summits[code]
+        head = {
+            'feature_type': 'coord_diff',
+            'category': t.category,
+            'summit_code': parent_code,
+            'match_status': status(p),
+        }
+        geometry = line([_num(r['peak_lon']), _num(r['peak_lat'])], [_num(s.lon), _num(s.lat)])
+        return feature(head, geometry, t.review_reason, attrs.peaks[p].review_group_id, key)
+
+    def peak_code(p: tuple[int, int]) -> str:
+        """ピークの点の summit_code。matched は AZ の中のサミット、new・dominant は仮のコード、ambiguous は空文字。"""
+        st = status(p)
+        if st == 'matched':
+            return activation.peak_summits[p][0].code
+        return '' if st == 'ambiguous' else codes[p]
+
+    def terrain(p: tuple[int, int], key) -> list[dict]:
+        """ピークの点、コルの点、AZ、delete判定ゾーン、ピークとコルを結ぶ線（コルのある行だけ）。"""
+        r, a = peaks[p].values, attrs.peaks[p]
+        st = status(p)
+        code = peak_code(p)
+        name = activation.peak_summits[p][0].name if st == 'matched' else ''
+        resolved = r['key_col_resolved'] == 'true'
+        municipality, region_name = where(('peak', p))
+        head = {
+            'feature_type': 'peak',
+            'category': a.category,
+            'match_status': st,
+            'summit_code': code,
+            'summit_name': name,
+            'summit_name_jp': a.summit_name_jp,
+            'peak_elev': _num(r['peak_elev']),
+            'prominence': _num(r['prominence']) if resolved else None,
+            'stability': r['stability'],
+            'key_col_resolved': resolved,
+            'points': a.points,
+            'is_band_change_candidate': a.is_band_change_candidate,
+            'rationale': a.rationale,
+            'analysis_count': _num(r['analysis_count']),
+            'expected_count': None if r['expected_count'] == '' else _num(r['expected_count']),
+            'municipality': municipality,
+            'region_name': region_name,
+        }
+        peak_xy = [_num(r['peak_lon']), _num(r['peak_lat'])]
+        out = [feature(head, {'type': 'Point', 'coordinates': list(peak_xy)}, a.review_reason, a.review_group_id, key)]
+        has_col = (
+            resolved and decimal.Decimal(r['col_lat']) != 0 and decimal.Decimal(r['col_lon']) != 0
+        )
+        col_xy = [_num(r['col_lon']), _num(r['col_lat'])] if has_col else None
+        if col_xy is not None:
+            municipality, region_name = where(('col', p))
+            head = {
+                'feature_type': 'key_col',
+                'category': a.category,
+                'summit_code': code,
+                'col_elev': _num(r['col_elev']),
+                'points': a.points,
+                'col_margin_px': _num(r['col_margin_px']),
+                'municipality': municipality,
+                'region_name': region_name,
+            }
+            out.append(
+                feature(head, {'type': 'Point', 'coordinates': list(col_xy)}, a.review_reason, a.review_group_id, key)
+            )
+        head = {
+            'feature_type': 'activation_zone',
+            'category': a.category,
+            'summit_code': code,
+            'area_complete': zones[p].activation.area_complete,
+            'points': a.points,
+        }
+        out.append(feature(head, zones[p].activation.geometry, a.review_reason, a.review_group_id, key))
+        head = {
+            'feature_type': 'delete_zone',
+            'category': a.category,
+            'summit_code': code,
+            'area_complete': zones[p].delete.area_complete,
+        }
+        out.append(feature(head, zones[p].delete.geometry, a.review_reason, a.review_group_id, key))
+        if col_xy is not None:
+            head = {'feature_type': 'peak_col_link', 'category': a.category, 'summit_code': code}
+            out.append(feature(head, line(peak_xy, col_xy), a.review_reason, a.review_group_id, key))
+        return out
+
+    # 1. 並び。点と線は対にして置く
+    dominated: dict[tuple[int, int], list[str]] = {}
+    for code, d in deletion.dominant.items():
+        if attrs.summits[code].category == 'delete':
+            dominated.setdefault(d.pixel, []).append(code)
+    features: list[dict] = []
+    for p in peaks:
+        st = status(p)
+        if st == 'ambiguous':
+            continue
+        features.extend(terrain(p, ('peak', p)))
+        if st == 'matched':
+            code = activation.peak_summits[p][0].code
+            features.append(summit_point(code, ('peak', p)))
+            features.append(coord_diff(p, code, code, ('peak', p)))
+        for code in sorted(dominated.get(p, ())):
+            features.append(summit_point(code, ('summit', code)))
+            features.append(coord_diff(p, peak_code(p), code, ('summit', code)))
+    for code in sorted(u.code for u in deletion.unmatched):
+        features.append(summit_point(code, ('summit', code)))
+    for g in attrs.groups:
+        features.extend(terrain(g.pixel, None))
+        for code in (*g.az_codes, *g.held_codes):
+            features.append(summit_point(code, None))
+            features.append(coord_diff(g.pixel, '', code, None))
+    # 6. text
+    lines = ['{"type":"FeatureCollection","metadata":' + _encode_json(metadata) + ',"features":[']
+    lines.extend(_encode_json(f) + (',' if i < len(features) - 1 else '') for i, f in enumerate(features))
+    lines.append(']}')
+    return SummitFeatures(features, '\n'.join(lines) + '\n')
