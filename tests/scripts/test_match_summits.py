@@ -1930,6 +1930,459 @@ class AssignProvisionalCodesTest(SameProcessTest):
         self.assertEqual(got, {K1: "JA/HS-A01", K2: "JA/HS-A00"})
 
 
+# --- 属性（UT 7.5 037〜045・054） ---
+
+K4, K5, K6 = (4, 4), (5, 5), (6, 6)
+RH = match_summits.RegionFeature("JA", "HS", "広島県", {})
+
+# UT 044・045 の戻り値の全文（041・042 の rationale の期待にも使う）
+RATIONALE_044_A = (
+    "国土地理院標高タイルで解析\n35.10,138.10\n所在地：広島県 廿日市市\n"
+    "コル位置：35.00,138.00\nコル標高：950.40m\nプロミネンス：50m"
+)
+RATIONALE_044_B = (
+    "国土地理院標高タイルで解析\n35.20,138.20\n所在地：広島県 廿日市市\n"
+    "コル位置：海面\nコル標高：0.00m\nプロミネンス：60m"
+)
+RATIONALE_044_CD = (
+    "国土地理院標高タイルで解析\n35.10,138.20\n所在地：広島県 市\n"
+    "コル位置：海面\nコル標高：10.5m\nプロミネンス：12.5m"
+)
+RATIONALE_045_A = "国土地理院 DEM 解析による標高再測定: 900m (6pt) → 1300m (8pt)\n座標: 35.40,138.40（広島県 廿日市市）"
+RATIONALE_045_B = "国土地理院標高タイルを解析し、JA/AB-002に従属している事を確認"
+RATIONALE_045_C = "国土地理院標高タイルを解析し、追加申請するピーク（35.20,138.20）に従属している事を確認"
+
+SN1_TAIL = "すべてのサミットの summit_name_jp が空文字になる"
+SN2_HEAD = "SOTA 既存サミット GeoJSON を使わない"
+SN4_HEAD = "SOTA 既存サミット GeoJSON の同じコードに違う山岳名がある"
+
+
+def nf(name):
+    """UT 7.5「SOTA 既存サミット GeoJSON」の Feature。"""
+    return {"type": "Feature", "properties": {"name": name}}
+
+
+def sota_files(test, files, ensure_ascii=False):
+    """新しい <tmp> の geojson_v3/ に ja<N>_v3.geojson を書く。files は {N: Feature の list か中身か DIRECTORY}。"""
+    tmp = make_tmp(test)
+    directory = os.path.join(tmp, "geojson_v3")
+    os.mkdir(directory)
+    for n, data in files.items():
+        path = os.path.join(directory, f"ja{n}_v3.geojson")
+        if data is DIRECTORY:
+            os.mkdir(path)
+        elif isinstance(data, list):
+            text = json.dumps({"type": "FeatureCollection", "features": data}, ensure_ascii=ensure_ascii)
+            write_file(path, text)
+        else:
+            write_file(path, data)
+    return tmp, directory
+
+
+def sn2(directory, n, reason, name_fmt="ja{}_v3.geojson"):
+    """警告の組 SN2（ja<N> のファイル 1 つ）。"""
+    return ("SN2", f"{SN2_HEAD}: {directory}/{name_fmt.format(n)}: {reason}")
+
+
+def arow(n, peak_lat, peak_lon, peak_elev, prominence, key_col_resolved, col_lat, col_lon, col_elev):
+    """UT 7.5「属性の入力」のピークの行。"""
+    return cmp5_common.MergedPeakRow(
+        "p",
+        n,
+        {
+            "peak_lat": peak_lat,
+            "peak_lon": peak_lon,
+            "peak_elev": peak_elev,
+            "prominence": prominence,
+            "key_col_resolved": key_col_resolved,
+            "col_lat": col_lat,
+            "col_lon": col_lon,
+            "col_elev": col_elev,
+        },
+    )
+
+
+def attribute_input():
+    """UT 7.5「属性の入力」の 7 つの引数 (peaks, summits, activation, deletion, codes, regions, names)。"""
+    peaks = {
+        K1: arow(2, "35.10", "138.10", "1000.60", "50", "true", "35.00", "138.00", "950.40"),
+        K2: arow(3, "35.20", "138.20", "1200.00", "60", "true", "0.00000000", "0.00000000", "0.00"),
+        K3: arow(4, "35.30", "138.30", "149.99", "5", "false", "0.0", "0.0", ""),
+        K4: arow(5, "35.40", "138.40", "1300.50", "9", "true", "35.1", "138.1", "1100.00"),
+        K5: arow(6, "35.50", "138.50", "1000.0", "9", "true", "35.2", "138.2", "900"),
+        K6: arow(7, "35.60", "138.60", "800.9", "9", "true", "35.3", "138.3", "700"),
+    }
+    summits = [
+        match_summits.Summit(code, "n", alt, lat, lon, line_no)
+        for code, alt, lat, lon, line_no in (
+            ("JA/AB-010", "140", "35.31", "138.31", 3),
+            ("JA/AB-002", "900", "35.41", "138.41", 4),
+            ("JA/AB-020", "1000", "35.51", "138.51", 5),
+            ("JA/AB-003", "1001", "35.52", "138.52", 6),
+            ("JA/AB-030", "700", "35.61", "138.61", 7),
+            ("JA/CD-001", "600", "36.0", "139.0", 8),
+            ("JA/CD-002", "149", "36.1", "139.1", 9),
+            ("JA/CD-003", "500", "36.2", "139.2", 10),
+            ("JA/CD-004", "300", "36.3", "139.3", 11),
+        )
+    ]
+    s = {x.code: x for x in summits}
+    activation = match_summits.ActivationMatch(
+        {"JA/AB-010": K3, "JA/AB-002": K4, "JA/AB-020": K5, "JA/AB-003": K5, "JA/AB-030": K6},
+        {
+            K3: [s["JA/AB-010"]],
+            K4: [s["JA/AB-002"]],
+            K5: [s["JA/AB-020"], s["JA/AB-003"]],
+            K6: [s["JA/AB-030"]],
+        },
+        {K3: "matched", K4: "matched", K5: "ambiguous", K6: "matched"},
+        [],
+    )
+    deletion = match_summits.DeleteMatch(
+        {"JA/CD-001": "delete", "JA/CD-002": "delete", "JA/CD-003": "delete", "JA/CD-004": "unmatched"},
+        {
+            "JA/CD-001": match_summits.DominantPeak(K2, 1234.56),
+            "JA/CD-002": match_summits.DominantPeak(K4, 0.04),
+            "JA/CD-003": match_summits.DominantPeak(K5, 10.25),
+        },
+        {K1: "new", K2: "dominant"},
+        [s["JA/CD-004"]],
+    )
+    codes = {K1: "JA/HS-A01", K2: "JA/HS-A00"}
+    here = match_summits.Location(RH, "廿日市市")
+    regions = match_summits.RegionMatch(
+        {("peak", K1): here, ("peak", K2): here, ("peak", K3): here, ("peak", K4): here, ("peak", K5): here}
+        | {("peak", K6): match_summits.Location(None, "")},
+        [],
+    )
+    names = {"JA/AB-002": "山B", "JA/AB-010": "山J", "JA/AB-003": "山三"}
+    return peaks, summits, activation, deletion, codes, regions, names
+
+
+GROUP_ID_K5 = "az:JA/AB-003|JA/AB-020"
+
+
+class BandPointsTest(SameProcessTest):
+    def test_ut_match_summits_037(self):  # trace: UT-match_summits-037
+        heights = (149, 150, 499, 500, 649, 650, 849, 850, 1099, 1100, 1499, 1500)
+        with self.subTest("a"):
+            got = [match_summits._band_points(h) for h in heights]
+            self.assertEqual(got, [None, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 10])
+        with self.subTest("b"):
+            got = [match_summits._floor_m(text) for text in ("149.99", "150.00", "1000.60", "0150")]
+            self.assertEqual(got, [149, 150, 1000, 150])
+            for value in got:
+                self.assertIsInstance(value, int)
+        with self.subTest("c"):
+            got = [
+                match_summits._band_points(match_summits._floor_m("149.99")),
+                match_summits._band_points(match_summits._floor_m("150.00")),
+            ]
+            self.assertEqual(got, [None, 1])
+
+
+class ReadSotaNamesTest(SameProcessTest):
+    def test_ut_match_summits_038(self):  # trace: UT-match_summits-038
+        with self.subTest("a"):
+            tmp = make_tmp(self)
+            got = self.assert_returns(match_summits.read_sota_names, tmp, None)
+            self.assertIsInstance(got, match_summits.SotaNames)
+            self.assertEqual(got.names, {})
+            self.assertEqual(got.warnings, [("SN1", f"{SN2_HEAD}: 設定の sota_geojson_version が未設定。{SN1_TAIL}")])
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(got.names, {})
+            self.assertEqual(got.warnings, [("SN1", f"{SN2_HEAD}: {tmp}/geojson_v3 が無い。{SN1_TAIL}")])
+        with self.subTest("b"):
+            tmp, directory = sota_files(self, {})
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(got.names, {})
+            self.assertEqual(got.warnings, [sn2(directory, n, "ファイルが無い") for n in range(10)])
+        with self.subTest("c"):
+            tmp = make_tmp(self)
+            place_link(tmp)
+            os.makedirs(os.path.join(tmp, "real", "geojson_v3"))
+            text = json.dumps({"type": "FeatureCollection", "features": [nf("JA/XX-001(山岳名)")]}, ensure_ascii=False)
+            write_file(os.path.join(tmp, "real", "geojson_v3", "ja0_v3.geojson"), text)
+            got = self.assert_returns(match_summits.read_sota_names, f"{tmp}/link/..", 3)
+            self.assertEqual(got.names, {"JA/XX-001": "山岳名"})
+            directory = f"{tmp}/link/../geojson_v3"
+            self.assertEqual(got.warnings, [sn2(directory, n, "ファイルが無い") for n in range(1, 10)])
+            self.assertNotIn("SN1", [symbol for symbol, _ in got.warnings])
+
+    def test_ut_match_summits_039(self):  # trace: UT-match_summits-039
+        with self.subTest("a"):
+            ja0 = [
+                nf("JA/XX-001(山岳名)"),
+                nf("JA/XX-002(山(北))"),
+                nf("JA/XX-003"),
+                nf("JA/XX-004(xy"),
+                nf("JA/XX-005()"),
+                nf("(abc)"),
+                {"type": "Feature", "properties": {"name": 5}},
+                {"type": "Feature"},
+                nf("JA/XX-006( 山 )"),
+                nf("JA/XX-007(甲)"),
+                nf("JA/XX-007(乙)"),
+                nf("JA/XX-007(甲)"),
+                nf("JA/XX-008(丙)"),
+            ]
+            ja3 = [nf("JA/XX-008(丙)"), nf("JA/XX-009(丁)")]
+            tmp, directory = sota_files(self, {0: ja0, 3: ja3})
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(
+                list(got.names.items()),
+                [
+                    ("JA/XX-001", "山岳名"),
+                    ("JA/XX-002", "山(北)"),
+                    ("JA/XX-006", " 山 "),
+                    ("JA/XX-007", ""),
+                    ("JA/XX-008", "丙"),
+                    ("JA/XX-009", "丁"),
+                ],
+            )
+            sn3_head = "SOTA 既存サミット GeoJSON の name を読めない Feature を飛ばした"
+            want = [("SN3", f"{sn3_head}: {directory}/ja0_v3.geojson: 6 件")]
+            want += [sn2(directory, n, "ファイルが無い") for n in (1, 2, 4, 5, 6, 7, 8, 9)]
+            want += [("SN4", f"{SN4_HEAD}: JA/XX-007（甲・乙）")]
+            self.assertEqual(got.warnings, want)
+        with self.subTest("b"):
+            ja0 = [
+                nf("JA/\ud800-001(山)"),
+                nf("JA/\ud800-001(川)"),
+                nf("JA/a-001(甲)"),
+                nf("JA/a-001(乙)"),
+                nf("JA/\\ud800-001(谷)"),
+            ]
+            tmp, directory = sota_files(self, {0: ja0}, ensure_ascii=True)
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(
+                list(got.names.items()),
+                [("JA/\ud800-001", ""), ("JA/a-001", ""), ("JA/\\ud800-001", "谷")],
+            )
+            want = [sn2(directory, n, "ファイルが無い") for n in range(1, 10)]
+            want += [("SN4", f"{SN4_HEAD}: JA/a-001（甲・乙）、JA/\\ud800-001（山・川）")]
+            self.assertEqual(got.warnings, want)
+            for _, text in got.warnings:
+                text.encode("utf-8")  # 対になっていないサロゲートが残っていれば UnicodeEncodeError
+        with self.subTest("c"):
+            ja0 = [
+                nf("JA/XX-001(山\udc00)"),
+                nf("JA/XX-001(山)"),
+                nf("JA/XX-002(谷\udc00)"),
+                nf("JA/XX-002(谷\\udc00)"),
+                nf("JA/XX-003(岳\ud800)"),
+            ]
+            tmp, directory = sota_files(self, {0: ja0}, ensure_ascii=True)
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(
+                list(got.names.items()),
+                [("JA/XX-001", ""), ("JA/XX-002", ""), ("JA/XX-003", "岳\ud800")],
+            )
+            want = [sn2(directory, n, "ファイルが無い") for n in range(1, 10)]
+            want += [("SN4", f"{SN4_HEAD}: JA/XX-001（山\\udc00・山）、JA/XX-002（谷\\udc00・谷\\udc00）")]
+            self.assertEqual(got.warnings, want)
+            for _, text in got.warnings:
+                text.encode("utf-8")
+
+    def test_ut_match_summits_040(self):  # trace: UT-match_summits-040
+        deep = '{"type":"FeatureCollection","features":' + "[" * 100000 + "]" * 100000 + "}"
+        files = {
+            0: [nf("JA/XX-001(山岳名)")],
+            1: '{"type":"FeatureCollection","features":[{"a":NaN}]}',
+            2: b"\xff\xfe\x00",
+            3: "x",
+            4: DIRECTORY,
+            5: '{"type":"Feature"}',
+            6: '{"type":"FeatureCollection"}',
+            7: '{"type":"FeatureCollection","features":[]}',
+            8: deep,
+            9: '{"type":"FeatureCollection","features":[{"a":Infinity}]}',
+        }
+        tmp, directory = sota_files(self, files)
+        got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+        self.assertEqual(got.names, {"JA/XX-001": "山岳名"})
+        self.assertEqual(
+            got.warnings,
+            [
+                sn2(directory, 1, "NaN は JSON の数でない"),
+                sn2(directory, 2, "UTF-8 として読めない"),
+                sn2(directory, 3, "Expecting value: line 1 column 1 (char 0)"),
+                sn2(directory, 4, "Is a directory"),
+                sn2(directory, 5, "FeatureCollection でない"),
+                sn2(directory, 6, "FeatureCollection でない"),
+                sn2(directory, 8, "入れ子が深すぎる"),
+                sn2(directory, 9, "Infinity は JSON の数でない"),
+            ],
+        )
+        self.assertEqual(len(got.warnings), 8)
+
+
+class DeriveAttributesTest(SameProcessTest):
+    def derive(self, *args):
+        return self.assert_returns(match_summits.derive_attributes, *args)
+
+    def test_ut_match_summits_041(self):  # trace: UT-match_summits-041
+        got = self.derive(*attribute_input()).peaks
+        self.assertEqual(list(got), [K1, K2, K3, K4, K5, K6])
+        want = {
+            K1: match_summits.PeakAttrs(6, None, "add", "", "", "", RATIONALE_044_A),
+            K2: match_summits.PeakAttrs(8, None, "add", "", "", "", RATIONALE_044_B),
+            K3: match_summits.PeakAttrs(None, False, "no_change", "", "", "山J", ""),
+            K4: match_summits.PeakAttrs(8, True, "band_change", "", "", "山B", RATIONALE_045_A),
+            K5: match_summits.PeakAttrs(6, None, "review", "multiple_summits_in_az", GROUP_ID_K5, "", ""),
+            K6: match_summits.PeakAttrs(4, False, "no_change", "", "", "", ""),
+        }
+        for key, attrs in want.items():
+            with self.subTest(key=key):
+                self.assertEqual(got[key], attrs)
+                self.assertIs(got[key].is_band_change_candidate, attrs.is_band_change_candidate)
+
+    def test_ut_match_summits_042(self):  # trace: UT-match_summits-042
+        args = attribute_input()
+        got = self.derive(*args)
+        s = {x.code: x for x in args[1]}
+        self.assertEqual(
+            list(got.summits),
+            [
+                "JA/AB-010",
+                "JA/AB-002",
+                "JA/AB-020",
+                "JA/AB-003",
+                "JA/AB-030",
+                "JA/CD-001",
+                "JA/CD-002",
+                "JA/CD-003",
+                "JA/CD-004",
+            ],
+        )
+        review5 = "multiple_summits_in_az"
+        want = {
+            "JA/AB-010": ("matched", None, "no_change", "", "", "山J", "", None, ""),
+            "JA/AB-002": ("matched", 6, "band_change", "", "", "山B", "", None, ""),
+            "JA/AB-020": ("ambiguous", 6, "review", review5, GROUP_ID_K5, "", "", None, ""),
+            "JA/AB-003": ("ambiguous", 6, "review", review5, GROUP_ID_K5, "山三", "", None, ""),
+            "JA/AB-030": ("matched", 4, "no_change", "", "", "", "", None, ""),
+            "JA/CD-001": ("delete", 2, "delete", "", "", "", "JA/HS-A00", 1234.6, RATIONALE_045_C),
+            "JA/CD-002": ("delete", None, "delete", "", "", "", "JA/AB-002", 0.0, RATIONALE_045_B),
+            "JA/CD-003": ("delete", 2, "review", "ambiguous_parent", GROUP_ID_K5, "", "", 10.2, ""),
+            "JA/CD-004": ("unmatched", 1, "review", "unmatched", "", "", "", None, ""),
+        }
+        for code, values in want.items():
+            with self.subTest(code=code):
+                self.assertEqual(got.summits[code], match_summits.SummitAttrs(*values))
+                self.assertEqual(got.summits[code].dominant_peak_dist_m, values[7])
+        group = match_summits.ReviewGroup(GROUP_ID_K5, K5, ("JA/AB-003", "JA/AB-020"), ("JA/CD-003",))
+        self.assertEqual(got.groups, [group])
+        self.assertEqual(got.null_points, match_summits.NullPoints((K3,), (s["JA/AB-010"], s["JA/CD-002"]), (K3,)))
+
+    def test_ut_match_summits_043(self):  # trace: UT-match_summits-043
+        with self.subTest("a"):
+            peaks = {
+                K1: arow(2, "35.10", "138.10", "1000", "50", "true", "35.00", "138.00", "950"),
+                K2: arow(3, "35.20", "138.20", "900", "60", "true", "35.10", "138.10", "850"),
+            }
+            s1 = match_summits.Summit("JA/ZZ-009", "n", "600", "35.10", "138.10", 2)
+            s2 = match_summits.Summit("JA/ZZ-001", "n", "600", "35.11", "138.11", 3)
+            s3 = match_summits.Summit("JA/AA-005", "n", "600", "35.20", "138.20", 4)
+            s4 = match_summits.Summit("JA/AA-002", "n", "600", "35.21", "138.21", 5)
+            activation = match_summits.ActivationMatch(
+                {"JA/ZZ-009": K1, "JA/ZZ-001": K1, "JA/AA-005": K2, "JA/AA-002": K2},
+                {K1: [s1, s2], K2: [s3, s4]},
+                {K1: "ambiguous", K2: "ambiguous"},
+                [],
+            )
+            deletion = match_summits.DeleteMatch({}, {}, {}, [])
+            here = match_summits.Location(RH, "市")
+            regions = match_summits.RegionMatch({("peak", K1): here, ("peak", K2): here}, [])
+            got = self.derive(peaks, [s1, s2, s3, s4], activation, deletion, {}, regions, {})
+            self.assertEqual([g.group_id for g in got.groups], ["az:JA/AA-002|JA/AA-005", "az:JA/ZZ-001|JA/ZZ-009"])
+        with self.subTest("b"):
+            empty_activation = match_summits.ActivationMatch({}, {}, {}, [])
+            empty_deletion = match_summits.DeleteMatch({}, {}, {}, [])
+            got = self.derive({}, [], empty_activation, empty_deletion, {}, match_summits.RegionMatch({}, []), {})
+            self.assertEqual(got, match_summits.Attributes({}, {}, [], match_summits.NullPoints((), (), ())))
+
+    def test_ut_match_summits_054(self):  # trace: UT-match_summits-054
+        k1 = arow(2, "35.10", "138.10", "800.90", "50", "true", "35.00", "138.00", "700")
+        k2 = arow(3, "35.20", "138.20", "149.99", "5", "false", "0.0", "0.0", "")
+        s1 = match_summits.Summit("JA/AB-001", "n", "140", "35.11", "138.11", 3)
+        s2 = match_summits.Summit("JA/AB-002", "n", "800", "35.21", "138.21", 4)
+        activation = match_summits.ActivationMatch(
+            {"JA/AB-001": K1, "JA/AB-002": K2},
+            {K1: [s1], K2: [s2]},
+            {K1: "matched", K2: "matched"},
+            [],
+        )
+        deletion = match_summits.DeleteMatch({}, {}, {}, [])
+        none_here = match_summits.Location(None, "")
+        regions = match_summits.RegionMatch({("peak", K1): none_here, ("peak", K2): none_here}, [])
+        got = self.derive({K1: k1, K2: k2}, [s1, s2], activation, deletion, {}, regions, {})
+        self.assertEqual(got.peaks[K1], match_summits.PeakAttrs(4, False, "no_change", "", "", "", ""))
+        self.assertEqual(got.peaks[K2], match_summits.PeakAttrs(None, False, "no_change", "", "", "", ""))
+        self.assertIs(got.peaks[K1].is_band_change_candidate, False)
+        self.assertIs(got.peaks[K2].is_band_change_candidate, False)
+        self.assertEqual(
+            got.summits["JA/AB-001"], match_summits.SummitAttrs("matched", None, "no_change", "", "", "", "", None, "")
+        )
+        self.assertEqual(
+            got.summits["JA/AB-002"], match_summits.SummitAttrs("matched", 4, "no_change", "", "", "", "", None, "")
+        )
+        self.assertEqual(got.null_points, match_summits.NullPoints((K2,), (s1,), (K1, K2)))
+
+
+class BuildRationaleTest(SameProcessTest):
+    def test_ut_match_summits_044(self):  # trace: UT-match_summits-044
+        peaks = attribute_input()[0]
+        here = match_summits.Location(RH, "廿日市市")
+        city = match_summits.Location(RH, "市")
+        cases = (
+            ("a", peaks[K1], here, 6, RATIONALE_044_A),
+            ("b", peaks[K2], here, 8, RATIONALE_044_B),
+            (
+                "c",
+                arow(1, "35.10", "138.20", "300", "12.5", "true", "35.0", "0", "10.5"),
+                city,
+                1,
+                RATIONALE_044_CD,
+            ),
+            (
+                "d",
+                arow(1, "35.10", "138.20", "300", "12.5", "true", "0.0", "138.0", "10.5"),
+                city,
+                1,
+                RATIONALE_044_CD,
+            ),
+            (
+                "e",
+                arow(1, "35.10", "138.20", "300", "", "false", "0.0", "0.0", ""),
+                match_summits.Location(None, ""),
+                1,
+                "国土地理院標高タイルで解析\n35.10,138.20\n所在地： \n"
+                "コル位置：未確定\nコル標高：未確定\nプロミネンス：未確定",
+            ),
+        )
+        for label, peak, location, points, want in cases:
+            with self.subTest(label):
+                got = match_summits.build_rationale("add", peak, location, None, None, points, "")
+                self.assertEqual(got, want)
+
+    def test_ut_match_summits_045(self):  # trace: UT-match_summits-045
+        args = attribute_input()
+        peaks = args[0]
+        ab002 = next(s for s in args[1] if s.code == "JA/AB-002")
+        with self.subTest("a"):
+            got = match_summits.build_rationale(
+                "change", peaks[K4], match_summits.Location(RH, "廿日市市"), ab002, 6, 8, ""
+            )
+            self.assertEqual(got, RATIONALE_045_A)
+        with self.subTest("b"):
+            got = match_summits.build_rationale("delete", peaks[K4], None, None, None, None, "JA/AB-002")
+            self.assertEqual(got, RATIONALE_045_B)
+        with self.subTest("c"):
+            got = match_summits.build_rationale("delete", peaks[K2], None, None, None, None, "")
+            self.assertEqual(got, RATIONALE_045_C)
+
+
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
 
 
@@ -2050,6 +2503,16 @@ print(json.dumps({{"regions": regions, "warnings": result.warnings}}))
 """
         return run_child(self, program)
 
+    def read_sota_names_in_child(self, ref_dir, version):
+        """子で read_sota_names を呼ぶ。戻れば names と warnings を標準出力に JSON で書く。"""
+        program = f"""
+import json
+import match_summits
+result = match_summits.read_sota_names({ref_dir!r}, {version!r})
+print(json.dumps({{"names": result.names, "warnings": result.warnings}}))
+"""
+        return run_child(self, program)
+
     def assert_child_stops(self, got, what, action):
         code, _, err = got
         self.assertEqual(code, 1, err)
@@ -2140,6 +2603,30 @@ print(json.dumps({{"regions": regions, "warnings": result.warnings}}))
                 f"登録変更リストを読めない: {path}: Permission denied",
                 ux2_action(path),
             )
+        # read_sota_names の (j)(k)
+        with self.subTest("j", func="read_sota_names"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限の拒否を受けない")
+            ref = os.path.join(make_tmp(self), "ref")
+            os.makedirs(os.path.join(ref, "geojson_v1"))
+            write_file(os.path.join(ref, "geojson_v1", "ja0_v1.geojson"), geojson_text(collection()))
+            os.chmod(ref, 0o000)
+            self.addCleanup(os.chmod, ref, 0o755)
+            code, out, err = self.read_sota_names_in_child(ref, 1)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                json.loads(out)["warnings"],  # SN1 は無く、10 組の SN2 だけ
+                [list(sn2(f"{ref}/geojson_v1", n, "Permission denied", "ja{}_v1.geojson")) for n in range(10)],
+            )
+        with self.subTest("k", func="read_sota_names"):
+            ref = os.path.join(make_tmp(self), "ref")
+            os.makedirs(os.path.join(ref, "geojson_v1"))
+            os.mkfifo(os.path.join(ref, "geojson_v1", "ja0_v1.geojson"))
+            code, out, err = self.read_sota_names_in_child(ref, 1)
+            self.assertEqual(code, 0, err)
+            want = [list(sn2(f"{ref}/geojson_v1", 0, "通常のファイルでない", "ja{}_v1.geojson"))]
+            want += [list(sn2(f"{ref}/geojson_v1", n, "ファイルが無い", "ja{}_v1.geojson")) for n in range(1, 10)]
+            self.assertEqual(json.loads(out)["warnings"], want)
 
 
 if __name__ == "__main__":

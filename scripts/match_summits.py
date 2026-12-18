@@ -66,6 +66,9 @@ _REASON_UPDATE = 'Update の日付が読めない'
 _ZZ = 'ZZ'
 _CODE_PER_PREFIX = 100
 
+# 属性（LLD 7.5.2）。標高バンドの算出表（(下限, ポイント) を下限の降順に並べる）
+_BANDS = ((1500, 10), (1100, 8), (850, 6), (650, 4), (500, 2), (150, 1))
+
 # モジュールの状態（LLD 7.5.2）
 _config_opt: str = ''  # メッセージの {config_opt}
 _outputs_placed: bool = False  # write_summit_outputs が 2 つ目の置き換えまで済ませた
@@ -1356,3 +1359,234 @@ def assign_provisional_codes(
         for i, pixel in enumerate(sorted(pixels, key=lambda p: _code_key(peaks, p))):
             codes[pixel] = f'{assoc}/{area_code}-{chr(ord("A") + i // _CODE_PER_PREFIX)}{i % _CODE_PER_PREFIX:02d}'
     return {pixel: codes[pixel] for pixel in peak_status}
+
+
+# --- 属性 ---
+
+
+def read_sota_names(ref_dir: str, version: int | None) -> SotaNames:
+    """SOTA 既存サミット GeoJSON から SummitCode → 山岳名を読む。止まらず、不備は warnings に並べて返す。"""
+    warnings: list[tuple[str, str]] = []
+    head = 'SOTA 既存サミット GeoJSON を使わない'
+    tail = 'すべてのサミットの summit_name_jp が空文字になる'
+    if version is None:
+        warnings.append(('SN1', f'{head}: 設定の sota_geojson_version が未設定。{tail}'))
+        return SotaNames({}, warnings)
+    directory = os.path.join(ref_dir, f'geojson_v{version}')
+    try:
+        exists = stat.S_ISDIR(os.stat(directory).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        exists = False
+    except OSError:
+        exists = True  # 止めない判定なので「ある」とし、各ファイルの SN2 が理由を出す
+    if not exists:
+        warnings.append(('SN1', f'{head}: {directory} が無い。{tail}'))
+        return SotaNames({}, warnings)
+    candidates: dict[str, list[str]] = {}  # code → 違う山岳名（最初に現れた順）
+    for n in range(10):
+        path = os.path.join(directory, f'ja{n}_v{version}.geojson')
+        try:
+            with _open_input(path, 'r', encoding='utf-8') as f:
+                data = json.load(f, parse_constant=_reject_constant)
+        except (FileNotFoundError, NotADirectoryError):
+            warnings.append(('SN2', f'{head}: {path}: ファイルが無い'))
+            continue
+        except UnicodeDecodeError as e:
+            warnings.append(('SN2', f'{head}: {path}: {_read_reason(e)}'))
+            continue
+        except OSError as e:
+            warnings.append(('SN2', f'{head}: {path}: {_read_reason(e)}'))
+            continue
+        except RecursionError:
+            warnings.append(('SN2', f'{head}: {path}: 入れ子が深すぎる'))
+            continue
+        except ValueError as e:
+            warnings.append(('SN2', f'{head}: {path}: {e}'))
+            continue
+        is_collection = isinstance(data, dict) and data.get('type') == 'FeatureCollection'
+        if not (is_collection and isinstance(data.get('features'), list)):
+            warnings.append(('SN2', f'{head}: {path}: FeatureCollection でない'))
+            continue
+        skipped = 0
+        for item in data['features']:
+            properties = item.get('properties') if isinstance(item, dict) else None
+            name = properties.get('name') if isinstance(properties, dict) else None
+            i = name.find('(') if isinstance(name, str) else -1
+            if i == -1 or not name.endswith(')'):
+                skipped += 1
+                continue
+            code, jp = name[:i], name[i + 1 : -1]
+            if code == '' or jp == '':
+                skipped += 1
+                continue
+            jps = candidates.setdefault(code, [])
+            if jp not in jps:
+                jps.append(jp)
+        if skipped >= 1:
+            skipped_head = 'SOTA 既存サミット GeoJSON の name を読めない Feature を飛ばした'
+            warnings.append(('SN3', f'{skipped_head}: {path}: {skipped} 件'))
+    names = {code: jps[0] if len(jps) == 1 else '' for code, jps in candidates.items()}
+    differing = sorted(code for code, jps in candidates.items() if len(jps) >= 2)  # 元の文字列のまま並べる
+    if differing:
+        listing = '、'.join(f'{code}（{"・".join(candidates[code])}）' for code in differing)
+        warnings.append(('SN4', _loggable(f'SOTA 既存サミット GeoJSON の同じコードに違う山岳名がある: {listing}')))
+    return SotaNames(names, warnings)
+
+
+def _band_points(h: int) -> int | None:
+    """標高 h（m）のポイント。算出表に無い標高は None（DEC170）。"""
+    for lower, points in _BANDS:
+        if h >= lower:
+            return points
+    return None
+
+
+def _floor_m(text: str) -> int:
+    """標高の字句の小数点以下の切り捨て。浮動小数にしない。"""
+    return int(decimal.Decimal(text).to_integral_value(rounding=decimal.ROUND_FLOOR))
+
+
+def derive_attributes(
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    summits: list[Summit],
+    activation: ActivationMatch,
+    deletion: DeleteMatch,
+    codes: dict[tuple[int, int], str],
+    regions: RegionMatch,
+    names: dict[str, str],
+) -> Attributes:
+    """ピークとサミットの category・ポイント・確認用の属性と rationale（※2・※4・※5）を求める。止まらない。"""
+    # 1. 状態（AZ にサミットがあるピークは activation、無いピークは deletion）
+    pstatus = {p: activation.peak_status.get(p) or deletion.peak_status[p] for p in peaks}
+    # 2. ポイント
+    peak_points = {p: _band_points(_floor_m(row.values['peak_elev'])) for p, row in peaks.items()}
+    sota_points = {s.code: _band_points(int(s.alt_m)) for s in summits}
+    # 3. ピークの属性
+    peak_attrs: dict[tuple[int, int], PeakAttrs] = {}
+    band_false: list[tuple[int, int]] = []
+    for p, row in peaks.items():
+        points = peak_points[p]
+        status = pstatus[p]
+        if status in ('new', 'dominant'):
+            rationale = build_rationale('add', row, regions.locations[('peak', p)], None, None, points, '')
+            peak_attrs[p] = PeakAttrs(points, None, 'add', '', '', '', rationale)
+        elif status == 'matched':
+            s = activation.peak_summits[p][0]
+            s_points = sota_points[s.code]
+            if points is None or s_points is None:
+                candidate = False
+                band_false.append(p)
+            else:
+                candidate = points != s_points
+            rationale = ''
+            if candidate:
+                location = regions.locations[('peak', p)]
+                rationale = build_rationale('change', row, location, s, s_points, points, '')
+            category = 'band_change' if candidate else 'no_change'
+            peak_attrs[p] = PeakAttrs(points, candidate, category, '', '', names.get(s.code, ''), rationale)
+        else:  # ambiguous
+            group_id = 'az:' + '|'.join(sorted(s.code for s in activation.peak_summits[p]))
+            peak_attrs[p] = PeakAttrs(points, None, 'review', 'multiple_summits_in_az', group_id, '', '')
+    # 4. サミットの属性
+    summit_attrs: dict[str, SummitAttrs] = {}
+    for s in summits:
+        name_jp = names.get(s.code, '')
+        points = sota_points[s.code]
+        if s.code in activation.summit_peak:
+            parent = peak_attrs[activation.summit_peak[s.code]]
+            summit_attrs[s.code] = SummitAttrs(
+                pstatus[activation.summit_peak[s.code]],
+                points,
+                parent.category,
+                parent.review_reason,
+                parent.review_group_id,
+                name_jp,
+                '',
+                None,
+                '',
+            )
+            continue
+        status = deletion.summit_status[s.code]
+        if status == 'unmatched':
+            summit_attrs[s.code] = SummitAttrs(status, points, 'review', 'unmatched', '', name_jp, '', None, '')
+            continue
+        d = deletion.dominant[s.code]
+        dist = round(d.dist_m, 1)
+        main_row = peaks[d.pixel]
+        if pstatus[d.pixel] == 'ambiguous':
+            group_id = peak_attrs[d.pixel].review_group_id
+            summit_attrs[s.code] = SummitAttrs(
+                status, points, 'review', 'ambiguous_parent', group_id, name_jp, '', dist, ''
+            )
+        elif pstatus[d.pixel] == 'matched':
+            parent_code = activation.peak_summits[d.pixel][0].code
+            rationale = build_rationale('delete', main_row, None, None, None, None, parent_code)
+            summit_attrs[s.code] = SummitAttrs(
+                status, points, 'delete', '', '', name_jp, parent_code, dist, rationale
+            )
+        else:  # dominant（仮サミットコードは申請書に出さないので、rationale には追加申請するピークの座標を書かせる）
+            rationale = build_rationale('delete', main_row, None, None, None, None, '')
+            summit_attrs[s.code] = SummitAttrs(
+                status, points, 'delete', '', '', name_jp, codes[d.pixel], dist, rationale
+            )
+    # 5. groups（group_id の文字列の順）
+    groups = [
+        ReviewGroup(
+            peak_attrs[p].review_group_id,
+            p,
+            tuple(sorted(s.code for s in activation.peak_summits[p])),
+            tuple(sorted(code for code, d in deletion.dominant.items() if d.pixel == p)),
+        )
+        for p in peaks
+        if pstatus[p] == 'ambiguous'
+    ]
+    groups.sort(key=lambda g: g.group_id)
+    # 6. null_points
+    null_points = NullPoints(
+        tuple(p for p in peaks if peak_points[p] is None),
+        tuple(s for s in summits if sota_points[s.code] is None),
+        tuple(band_false),
+    )
+    return Attributes(peak_attrs, summit_attrs, groups, null_points)
+
+
+def _location_text(location: Location) -> str:
+    """rationale の所在地（地域の名前と市区町村。空文字は空のまま、間の空白 1 つは残す）。"""
+    region_name = '' if location.region is None else location.region.region_name
+    return f'{region_name} {location.municipality}'
+
+
+def build_rationale(
+    kind: str,
+    peak: cmp5_common.MergedPeakRow,
+    location: Location | None,
+    summit: Summit | None,
+    sota_points: int | None,
+    peak_points: int | None,
+    parent_code: str,
+) -> str:
+    """rationale（FR-009 の ※2・※4・※5）。行は改行でつなぎ、末尾に改行を付けない。数は字句のまま入れる。"""
+    v = peak.values
+    if kind == 'add':
+        lines = [
+            '国土地理院標高タイルで解析',
+            f'{v["peak_lat"]},{v["peak_lon"]}',
+            f'所在地：{_location_text(location)}',
+        ]
+        if v['key_col_resolved'] != 'true':
+            lines += ['コル位置：未確定', 'コル標高：未確定', 'プロミネンス：未確定']
+        else:
+            # 陸のコルは緯度と経度のどちらも 0 でない（片方だけ 0 は海面として扱う）
+            is_land = decimal.Decimal(v['col_lat']) != 0 and decimal.Decimal(v['col_lon']) != 0
+            where = f'{v["col_lat"]},{v["col_lon"]}' if is_land else '海面'
+            lines += [f'コル位置：{where}', f'コル標高：{v["col_elev"]}m', f'プロミネンス：{v["prominence"]}m']
+    elif kind == 'change':
+        lines = [
+            f'国土地理院 DEM 解析による標高再測定: {summit.alt_m}m ({sota_points}pt)'
+            f' → {_floor_m(v["peak_elev"])}m ({peak_points}pt)',
+            f'座標: {v["peak_lat"]},{v["peak_lon"]}（{_location_text(location)}）',
+        ]
+    else:  # delete
+        ref = parent_code if parent_code != '' else f'追加申請するピーク（{v["peak_lat"]},{v["peak_lon"]}）'
+        lines = [f'国土地理院標高タイルを解析し、{ref}に従属している事を確認']
+    return '\n'.join(lines)
