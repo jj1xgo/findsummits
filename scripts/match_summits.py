@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -214,6 +215,21 @@ _SHEET_SOURCES: dict[str, dict[str, tuple[str, str] | None]] = {
     'area_complete': {'P': ('az', 'area_complete'), 'A': ('az', 'area_complete'), 'S': None},
     'dominant_peak_code': {'P': None, 'A': ('self', 'dominant_peak_code'), 'S': ('self', 'dominant_peak_code')},
     'dominant_peak_dist_m': {'P': None, 'A': ('self', 'dominant_peak_dist_m'), 'S': ('self', 'dominant_peak_dist_m')},
+}
+
+# 起動と書き出し（LLD 7.5.2）
+_CONFIG_KEYS_USED = (
+    'data_dir',
+    'log_dir',
+    'provisional_code_max_prefix',
+    'unmatched_summit_threshold',
+    'sota_geojson_version',
+)
+# 警告 GT1 の「確かめる列」（どれも _SHEET_COLUMNS にある列）
+_DEFECT_COLUMNS = {
+    'unmatched_over_threshold': 'match_status',
+    'is_area_incomplete': 'area_complete',
+    'is_key_col_unresolved': 'key_col_resolved',
 }
 
 # モジュールの状態（LLD 7.5.2）
@@ -2500,3 +2516,380 @@ def check_defect_gate(
     if unresolved:
         defects.append(('is_key_col_unresolved', unresolved))
     return defects
+
+
+# --- 起動の部分（LLD 7.5.3 の _parse_args と main） ---
+
+
+def _parse_args(argv: Sequence[str]) -> _Args:
+    """起動の引数を読む。最初に見つけた誤り 1 つで EXIT_USAGE で止まる。"""
+    value: str | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg != '--config':
+            _stop(
+                f'match_summits の知らない引数: {shlex.quote(arg)}',
+                'match_summits は run_pipeline が起動する内部の起動口。使える名前は --config（値は次の引数で渡す）',
+                common.EXIT_USAGE,
+            )
+        # 2 回目は、値の有無を見る前に誤りにする
+        if value is not None:
+            _stop('--config を 2 回渡した', '--config は 1 回だけ渡す', common.EXIT_USAGE)
+        if i + 1 == len(argv):
+            _stop('--config の値が無い', '--config の後に値を渡す', common.EXIT_USAGE)
+        value = argv[i + 1]
+        i += 2
+    if value is None:
+        _stop('--config が無い', '--config と設定ファイルの絶対パスを渡す', common.EXIT_USAGE)
+    if not os.path.isabs(value):
+        _stop(
+            f'--config のパスが絶対パスでない: {shlex.quote(value)}',
+            '--config に設定ファイルの絶対パスを渡す',
+            common.EXIT_USAGE,
+        )
+    return _Args(value)
+
+
+def _peak_text(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], pixel: tuple[int, int]) -> str:
+    """{peak_lat},{peak_lon}（入力の字句のまま）。"""
+    values = peaks[pixel].values
+    return f'{values["peak_lat"]},{values["peak_lon"]}'
+
+
+def _warn_boundaries(boundaries: Boundaries) -> None:
+    """BN1・BN2（Boundaries.warnings の順）。2 行目は {cmp1}。"""
+    for _symbol, text in boundaries.warnings:
+        common.log_warning(text, _cmp1())
+
+
+def _warn_overlaps(activation: ActivationMatch, peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow]) -> None:
+    """AO2（ActivationMatch.overlaps の順。サミット 1 件ごとに 1 組）。"""
+    for overlap in activation.overlaps:
+        listed = '、'.join(
+            f'{_peak_text(peaks, p)}（key_col_resolved={peaks[p].values["key_col_resolved"]}）' for p in overlap.pixels
+        )
+        s = overlap.summit
+        common.log_warning(
+            f'確定していないピークの AZ が重なる: {s.code}（{s.lat},{s.lon}）: {listed}、'
+            f'含めた AZ のピーク {_peak_text(peaks, overlap.chosen)}',
+            'key_col_resolved=false のピークがあるので、ほかの理由で先に止まらなければ、続く不備ゲートで止まる。'
+            'AZ に含めたピークのまま続ける',
+        )
+
+
+def _warn_unmatched(deletion: DeleteMatch) -> None:
+    """UM1（unmatched のサミットがあれば 1 組）。"""
+    if deletion.unmatched:
+        listed = '、'.join(f'{s.code}（{s.name}、{s.lat},{s.lon}）' for s in deletion.unmatched)
+        common.log_warning(
+            f'unmatched のサミットがある（{len(deletion.unmatched)} 件）: {listed}',
+            '止まらずに続ける。件数が unmatched_summit_threshold を超えると、ほかの理由で先に止まらなければ、'
+            '続く不備ゲートで止まる。出力のそれぞれのサミットを確かめる',
+        )
+
+
+def _warn_outside(
+    regions: RegionMatch,
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    activation: ActivationMatch,
+    deletion: DeleteMatch,
+    codes: dict[tuple[int, int], str],
+) -> None:
+    """RG1（RegionMatch.outside の順。点 1 つごとに 1 組）。1 行目は組み立て終えた全体を _loggable に通す。"""
+    kinds = {'peak': 'ピーク', 'col': 'コル', 'summit': 'サミット'}
+    for outside in regions.outside:
+        point = outside.point
+        if point.kind == 'summit':
+            what = f'サミット {point.key}'
+        elif point.kind == 'col':
+            what = f'親のピーク {_peak_text(peaks, point.key)}'
+        else:
+            p = point.key
+            status = activation.peak_status.get(p) or deletion.peak_status[p]
+            if status in ('new', 'dominant'):
+                owners = f'仮サミットコード {codes[p]}'
+            else:
+                owners = 'AZ の中のサミット ' + '、'.join(s.code for s in activation.peak_summits[p])
+            what = f'match_status {status}、{owners}'
+        layers = '・'.join(outside.layers)
+        common.log_warning(
+            _loggable(
+                f'地域か市区町村のどれにも入らない点: {kinds[point.kind]} {point.lat},{point.lon}: '
+                f'入らなかった層 {layers}: {what}'
+            ),
+            '止まらずに続ける。点が海上や境界の外にあるか、地域と市区町村の GeoJSON が古いかを確かめる',
+        )
+
+
+def _warn_sota_names(names: SotaNames) -> None:
+    """SN1〜SN4（SotaNames.warnings の順）。2 行目は組の記号で選ぶ。"""
+    actions = {
+        'SN1': '止まらずに続ける。山岳名が要るときは、sota_geojson_version を設定して '
+        f'$DATA_DIR/ref/geojson_v<版>/ に SOTA 既存サミット GeoJSON を置いてから、{_rerun4()}',
+        'SN2': f'止まらずに続ける。このファイルのサミットの summit_name_jp は空文字になる。'
+        f'ファイルを置き直してから、{_rerun4()}',
+        'SN3': '止まらずに続ける。飛ばした Feature の山岳名は使われない。'
+        'name が コード(山岳名) の形になっているかを確かめる',
+        'SN4': '止まらずに続ける。該当するコードの summit_name_jp は空文字にした',
+    }
+    for symbol, text in names.warnings:
+        common.log_warning(text, actions[symbol])
+
+
+def _warn_attributes(attrs: Attributes, peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow]) -> None:
+    """PT1（三つの件数がすべて 0 なら出さない）と MR1（groups が空なら出さない）。"""
+    null = attrs.null_points
+    if null.peaks or null.summits or null.band_false:
+        peak_list = '、'.join(
+            f'{_peak_text(peaks, p)}（peak_elev={peaks[p].values["peak_elev"]}）' for p in null.peaks
+        )
+        summit_list = '、'.join(f'{s.code}（AltM={s.alt_m}）' for s in null.summits)
+        band_list = '、'.join(_peak_text(peaks, p) for p in null.band_false)
+        common.log_warning(
+            f'標高が算出表に無く、ポイントを null にした: ピーク {len(null.peaks)} 件（{peak_list or "なし"}）；'
+            f'サミット {len(null.summits)} 件（{summit_list or "なし"}）；'
+            f'is_band_change_candidate を false にした matched のピーク {len(null.band_false)} 件'
+            f'（{band_list or "なし"}）',
+            '止まらずに続ける。算出表に無い標高のポイントは null で、バンドの比べには使わない。出力の標高を確かめる',
+        )
+    if attrs.groups:
+        az_count = sum(len(g.az_codes) for g in attrs.groups)
+        held_count = sum(len(g.held_codes) for g in attrs.groups)
+        listed = '；'.join(
+            f'{g.group_id}（ピーク {_peak_text(peaks, g.pixel)}、AZ 内 {"、".join(g.az_codes)}、'
+            f'保留した削除候補 {"、".join(g.held_codes) or "なし"}）'
+            for g in attrs.groups
+        )
+        common.log_warning(
+            f'1 つの AZ に 2 件以上の登録がある: {len(attrs.groups)} 組'
+            f'（AZ 内の登録 {az_count} 件、保留した AZ 外の削除候補 {held_count} 件）: {listed}',
+            '止まらずに続ける。複数登録のフィーチャは category=review で、出力の末尾に review_group_id の順に並ぶ。'
+            '登録の重なりを確かめる',
+        )
+
+
+def _warn_notices(notices: Sequence[Notice]) -> None:
+    """UN1（Pending.notices の順。知らせる行 1 件ごとに 1 組）。空の値は（空）と書く。"""
+
+    def shown(text: str) -> str:
+        return text or '（空）'
+
+    for n in notices:
+        where = f'{n.year} 年の表' if n.row is None else f'{n.year} 年の表の {n.row} 行目'
+        common.log_warning(
+            f'登録変更リストの知らせる行: {n.kind}: {n.reason}: {where}、アクション {shown(n.action)}、'
+            f'山岳 ID か県名 {shown(n.target)}、申請者 {shown(n.applicant)}、申請日 {shown(n.applied_on)}、'
+            f'問題の値 {shown(n.value)}（全体で {len(notices)} 件）',
+            '止まらずに続ける。ページの元の行を確かめて、直すか放置するかを決める',
+        )
+
+
+def _warn_metadata(metadata: Metadata) -> None:
+    """MT1・MT2（Metadata.warnings の順）。2 行目は組の記号で選ぶ。"""
+    actions = {
+        'MT1': '止まらずに続ける。リポジトリの中の git が使えるか'
+        f'（git が入っているか、スクリプトのあるディレクトリがリポジトリの中か）を確かめてから、{_rerun4()}',
+        'MT2': '止まらずに続ける。標高タイルのディレクトリ（$DATA_DIR/tiles/）の読み取りの権限と、'
+        f'タイルを取得済みかを確かめてから、{_rerun4()}',
+    }
+    for symbol, text in metadata.warnings:
+        common.log_warning(text, actions[symbol])
+
+
+def _gate_error(defects: list[tuple[str, int]], threshold: int) -> None:
+    """GT1（ERROR:。出すだけで、止まるのは main の終わり）。"""
+    parts = []
+    for kind, count in defects:
+        extra = f'unmatched_summit_threshold={threshold}、' if kind == 'unmatched_over_threshold' else ''
+        parts.append(f'{kind} {count} 件（{extra}確かめる列 {_DEFECT_COLUMNS[kind]}）')
+    look = '確かめる列を見て'
+    if any(kind == 'is_area_incomplete' for kind, _ in defects):
+        look += '、merged_summit.geojson の activation_zone と delete_zone の area_complete=false も見て'
+    common.log_error(
+        f'不備ゲートに当たった: {"；".join(parts)}',
+        f'merged_summit.geojson と merged_summit.xlsx は調査用に書いた。merged_summit.xlsx の{look}原因を調べ、'
+        f'直してから、{_rerun4()}',
+    )
+
+
+def _status_counts(statuses: Sequence[str], names: Sequence[str]) -> list[int]:
+    return [sum(1 for s in statuses if s == name) for name in names]
+
+
+def _state_text() -> str:
+    """SM4 の {state}。出力の状態の文。"""
+    if _outputs_placed:
+        return 'merged_summit.geojson と merged_summit.xlsx は書いた'
+    if _replacing:
+        return (
+            'merged_summit.geojson と merged_summit.xlsx の置き換えに入った後に止まった（そろえて置いたかは分からない）'
+        )
+    return 'merged_summit.geojson と merged_summit.xlsx はそろえて置いていない'
+
+
+def main() -> None:
+    """起動の部分（LLD 7.5.3 の main）。"""
+    global _config_opt
+    start = common.StartTime.now()
+    args = _parse_args(sys.argv[1:])
+    config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))
+    data_dir = config.values['data_dir'].value
+    log_dir = config.values['log_dir'].value
+    max_prefix = config.values['provisional_code_max_prefix'].value
+    threshold = config.values['unmatched_summit_threshold'].value
+    sota_version = config.values['sota_geojson_version'].value
+    common.start_log(log_dir, config, 'match_summits', sys.argv[1:], start)
+    _config_opt = '' if config.path == common.DEFAULT_CONFIG_PATH else ' --config ' + shlex.quote(config.path)
+
+    completed = False
+    code = common.EXIT_OK
+    # 結果の要約の材料（入った時機の順。まだ入っていないものは None）
+    peak_count: int | None = None
+    summit_counts: tuple[int, int] | None = None
+    update_counts: tuple[str, int] | None = None
+    areas: str | None = None
+    status_counts: tuple[list[int], list[int]] | None = None
+    pending_counts: tuple[int, int, int, int] | None = None
+    try:
+        results_dir = os.path.join(data_dir, 'results')
+        merged_path = os.path.join(results_dir, 'merged_peak.csv')
+        try:
+            peaks = cmp5_common.index_peaks_by_pixel(
+                cmp5_common.read_merged_peak(merged_path, cmp5_common.MERGED_PEAK_ALL_COLUMNS)
+            )
+        except cmp5_common.InputError as e:
+            _stop(e.what, _input_error_advice(e.symbol))
+        peak_count = len(peaks)
+        geojson_path = os.path.join(results_dir, 'merged_peak.geojson')
+        try:
+            zones = cmp5_common.read_zone_features(geojson_path)
+        except cmp5_common.InputError as e:
+            _stop(e.what, _input_error_advice(e.symbol))
+        peak_zones = match_zones_to_peaks(peaks, zones, geojson_path)
+        del zones  # ゾーンの並びを持ち続けない
+        ref_dir = os.path.join(data_dir, 'ref')
+        summits_list = read_summits_list(os.path.join(ref_dir, 'summitslist.csv'))
+        summit_counts = (len(summits_list.summits), summits_list.retired_count)
+        updatelist = read_updatelist(find_updatelist(ref_dir))
+        update_counts = (updatelist.file_name, updatelist.row_count)
+        boundaries = read_boundaries(
+            os.path.join(data_dir, 'boundaries', 'regions.geojson'),
+            os.path.join(data_dir, 'boundaries', 'municipalities.geojson'),
+        )
+        _warn_boundaries(boundaries)
+        indexes = build_spatial_indexes(peak_zones, boundaries)
+        activation = match_activation_zones(summits_list.summits, peaks, indexes.activation)
+        _warn_overlaps(activation, peaks)
+        deletion = match_delete_zones(
+            [s for s in summits_list.summits if s.code not in activation.summit_peak], peaks, activation, indexes.delete
+        )
+        _warn_unmatched(deletion)
+        regions = locate_regions(_region_points(peaks, summits_list.summits), boundaries, indexes)
+        codes = assign_provisional_codes(
+            deletion.peak_status, peaks, regions.locations, max_prefix, boundaries.regions is None
+        )
+        _warn_outside(regions, peaks, activation, deletion, codes)
+        per_area: dict[str, int] = {}
+        for summit_code in codes.values():
+            area = summit_code.rsplit('-', 1)[0]
+            per_area[area] = per_area.get(area, 0) + 1
+        areas = '、'.join(f'{area} {per_area[area]} 件' for area in sorted(per_area)) or 'なし'
+        names = read_sota_names(ref_dir, sota_version)
+        _warn_sota_names(names)
+        attrs = derive_attributes(peaks, summits_list.summits, activation, deletion, codes, regions, names.names)
+        _warn_attributes(attrs, peaks)
+        status_counts = (
+            _status_counts(
+                [activation.peak_status.get(p) or deletion.peak_status[p] for p in peaks],
+                ('matched', 'ambiguous', 'dominant', 'new'),
+            ),
+            _status_counts(
+                [a.match_status for a in attrs.summits.values()], ('matched', 'ambiguous', 'delete', 'unmatched')
+            ),
+        )
+        pending = match_pending_applications(
+            updatelist, summits_list, peaks, activation, deletion, indexes.activation, attrs
+        )
+        _warn_notices(pending.notices)
+        matches = [row.match for row in pending.rows.values()]
+        pending_counts = (
+            pending.taken,
+            sum(1 for m in matches if m == 'same'),
+            sum(1 for m in matches if m == 'different'),
+            len(pending.notices),
+        )
+        now = datetime.datetime.now(datetime.UTC)
+        metadata = build_metadata(
+            summits_list.ref_date,
+            os.path.join(data_dir, 'tiles'),
+            os.path.dirname(os.path.abspath(__file__)),
+            updatelist,
+            pending.notices,
+            now,
+        )
+        _warn_metadata(metadata)
+        summit_features = build_summit_features(
+            peaks,
+            peak_zones,
+            summits_list.summits,
+            activation,
+            deletion,
+            codes,
+            regions,
+            attrs,
+            pending,
+            metadata.items,
+        )
+        workbook = build_summit_sheets(summit_features.features)
+        write_summit_outputs(summit_features.text, workbook, results_dir)
+        defects = check_defect_gate(peaks, peak_zones, deletion, threshold)
+        if defects:
+            _gate_error(defects, threshold)
+            code = common.EXIT_DEFECT
+        completed = True
+    finally:
+        if completed:
+            assert summit_counts and update_counts and status_counts and pending_counts
+            pm, pa, pd, pn = status_counts[0]
+            sm, sa, sd, su = status_counts[1]
+            common.log_info(
+                f'結果の要約: ピーク {peak_count} 件（matched {pm}・ambiguous {pa}・dominant {pd}・new {pn}）、'
+                f'現役のサミット {summit_counts[0]} 件（matched {sm}・ambiguous {sa}・delete {sd}・unmatched {su}。'
+                f'廃止済みとして除いた {summit_counts[1]} 件）'
+            )
+            common.log_info(_loggable(f'結果の要約: 仮サミットコードの数（エリアごと）: {areas}'))
+            common.log_info(
+                f'結果の要約: 登録変更リスト {update_counts[0]}、申請の行 {update_counts[1]} 件、'
+                f'取り込んだ申請 {pending_counts[0]} 件、pending_match が same の候補 {pending_counts[1]} 件・'
+                f'different の候補 {pending_counts[2]} 件、知らせる行 {pending_counts[3]} 件'
+            )
+        else:
+            items = []
+            if peak_count is not None:
+                items.append(f'ピーク {peak_count} 件')
+            if summit_counts is not None:
+                items.append(f'現役のサミット {summit_counts[0]} 件（廃止済みとして除いた {summit_counts[1]} 件）')
+            if update_counts is not None:
+                items.append(f'登録変更リスト {update_counts[0]}、申請の行 {update_counts[1]} 件')
+            if areas is not None:
+                items.append(f'仮サミットコードの数（エリアごと）: {areas}')
+            if status_counts is not None:
+                pm, pa, pd, pn = status_counts[0]
+                sm, sa, sd, su = status_counts[1]
+                items.append(
+                    f'peak.match_status は matched {pm}・ambiguous {pa}・dominant {pd}・new {pn}、'
+                    f'summit.match_status は matched {sm}・ambiguous {sa}・delete {sd}・unmatched {su}'
+                )
+            if pending_counts is not None:
+                items.append(
+                    f'取り込んだ申請 {pending_counts[0]} 件、pending_match が same の候補 {pending_counts[1]} 件・'
+                    f'different の候補 {pending_counts[2]} 件、知らせる行 {pending_counts[3]} 件'
+                )
+            shown = '、'.join(items) or 'まだ数えたものが無い'
+            common.log_info(_loggable(f'結果の要約: 途中で止まった（{shown}）。{_state_text()}'))
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    main()

@@ -9,11 +9,14 @@ import dataclasses
 import datetime
 import decimal
 import errno
+import hashlib
 import importlib
 import io
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -2887,12 +2890,13 @@ def place_tiles(tmp, names=None):
         os.utime(path, (mtime, mtime))
 
 
-def run_git(test, cwd, *args):
+def run_git(test, cwd, *args, env=None):
     """UT 7.5 の git の呼び出し（identity の -c を付け、UT 1.2「待ちの上限」の形で起動して終了コード 0 を確かめる）。"""
     argv = ["git", "-c", "user.name=u", "-c", "user.email=u@example.com", *args]
     proc = subprocess.Popen(
         argv,
         cwd=cwd,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -4462,13 +4466,6 @@ class WriteSummitOutputsTest(SameProcessTest):
         self.assertEqual(err.getvalue(), "")
         return cm.exception
 
-    def assert_sw1(self, err, path, reason):
-        self.assertEqual(
-            err,
-            f"ERROR: {SW_HEAD}{path}: {reason}。2 つの出力はどちらも置いていない\n"
-            f"対処: {self.tmp} の空きと権限を確かめてから、{RERUN4}\n",
-        )
-
     def patch_replace(self, second):
         """os.replace を差し替える。1 回目は本物、2 回目は second(src, dst)（None 以外を返せば本物は呼ばない）。"""
         calls = []
@@ -4986,6 +4983,1102 @@ print(json.dumps({{"names": result.names, "warnings": result.warnings}}))
             want = [list(sn2(f"{ref}/geojson_v1", 0, "通常のファイルでない", "ja{}_v1.geojson"))]
             want += [list(sn2(f"{ref}/geojson_v1", n, "ファイルが無い", "ja{}_v1.geojson")) for n in range(1, 10)]
             self.assertEqual(json.loads(out)["warnings"], want)
+
+
+# --- _parse_args・main と起動の部分（UT 7.5 068〜075・079〜081・083・084・087〜090） ---
+
+TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}"
+ABSENT = object()  # プロパティが無いことを表す印
+
+
+class Prefix(str):
+    """前方一致で照らす期待（UT が「…で始まる」と書いたもの）。"""
+
+
+class ParseArgsTest(SameProcessTest):
+    def test_ut_match_summits_068(self):  # trace: UT-match_summits-068
+        with self.subTest("a"):
+            self.assertEqual(match_summits._parse_args(["--config", "/a.ini"]), match_summits._Args("/a.ini"))
+        with self.subTest("b"):
+            self.assertEqual(match_summits._parse_args(["--config", "/a b.ini"]), match_summits._Args("/a b.ini"))
+
+
+# UT 7.5 の共通の準備「起動の場面」
+LON_K2 = "138.77030611"
+LON_K1 = "138.81322145"
+MERGED_HEADER = ",".join(cmp5_common.MERGED_PEAK_ALL_COLUMNS)
+ROW_K2 = "35.36058364,138.77030611,800.00,0.00000000,0.00000000,0.00,800.00,true,-1,3-5338,1,9,unstable"
+ROW_K1 = "35.36058364,138.81322145,1500.00,35.34308245,138.74884844,1000.00,500.00,true,20,3-5338,1,9,unstable"
+ROW_K3 = "35.36058364,138.77459764,140.00,0.00000000,0.00000000,,,false,1,3-5338,1,9,unstable"
+BOX_K2_AZ = ("138.7683", "35.3586", "138.7723", "35.3626")
+BOX_K2_DZ = ("138.7603", "35.3506", "138.7803", "35.3706")
+BOX_K1_AZ = ("138.8112", "35.3586", "138.8152", "35.3626")
+BOX_K1_DZ = ("138.8032", "35.3506", "138.8232", "35.3706")
+
+
+def zone_line(lon, kind, box, complete=True):
+    """UT 7.5「起動の場面」の merged_peak.geojson の Feature 1 行（数は字句のまま）。"""
+    w, s, e, n = box
+    flag = "true" if complete else "false"
+    ring_text = f"[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]"
+    return (
+        f'{{"type":"Feature","properties":{{"peak_lat":35.36058364,"peak_lon":{lon},"feature_type":"{kind}",'
+        f'"area_complete":{flag}}},"geometry":{{"type":"Polygon","coordinates":[{ring_text}]}}}}'
+    )
+
+
+def zones_text(lines):
+    """1 行目、Feature を 1 行に 1 つ（最後のほかは行末に ,）、最後の行 ]}。どの行も LF。"""
+    return '{"type":"FeatureCollection","features":[\n' + ",\n".join(lines) + "\n]}\n"
+
+
+def scene_zone_lines():
+    return [
+        zone_line(LON_K2, "activation_zone", BOX_K2_AZ),
+        zone_line(LON_K2, "delete_zone", BOX_K2_DZ),
+        zone_line(LON_K1, "activation_zone", BOX_K1_AZ),
+        zone_line(LON_K1, "delete_zone", BOX_K1_DZ),
+    ]
+
+
+SCENE_RING = [
+    [138.74, 35.335],
+    [138.83, 35.335],
+    [138.83, 35.37],
+    [138.80, 35.37],
+    [138.80, 35.355],
+    [138.74, 35.355],
+    [138.74, 35.335],
+]
+SCENE_UPDATELIST = xhtml(
+    title(2026),
+    upd("2026-10-14"),
+    head(),
+    app("追加", "県", "", "A 2026/1/1", "abc"),
+    app("変更", "JA/HS-001", "1400", "B 2026/10/1", ""),
+)
+
+
+def scene_files():
+    """UT 7.5「起動の場面」の <tmp>/data/ の下のファイル（相対パス → 中身）。"""
+    return {
+        "results/merged_peak.csv": MERGED_HEADER + "\n" + ROW_K2 + "\n" + ROW_K1 + "\n",
+        "results/merged_peak.geojson": zones_text(scene_zone_lines()),
+        "ref/summitslist.csv": summits_text(
+            row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "31/12/2099"),
+            row("JA/HS-002", "S2", "600", "138.95", "35.45", "31/12/2099"),
+        ),
+        "ref/sota_updatelist_2026.xhtml": SCENE_UPDATELIST,
+        "boundaries/regions.geojson": geojson_text(
+            collection(feature(region_props("JA", "HS", "広島県"), {"type": "Polygon", "coordinates": [SCENE_RING]}))
+        ),
+        "boundaries/municipalities.geojson": geojson_text(
+            collection(
+                feature(
+                    municipality_props("廿日市市", "34210"), {"type": "MultiPolygon", "coordinates": [[SCENE_RING]]}
+                )
+            )
+        ),
+    }
+
+
+def scene_084_files():
+    """UT 7.5 084 の入力（起動の場面から替える・足す）。c.ini の [match] は別（unmatched_summit_threshold = 0）。"""
+    files = scene_files()
+    k1 = "35.36058364,138.81322145,1500.00,35.36000000,138.79000000,1000.00,500.00,true,20,3-5338,1,9,unstable"
+    files["results/merged_peak.csv"] = "\n".join([MERGED_HEADER, ROW_K2, ROW_K3, k1]) + "\n"
+    lines = scene_zone_lines()
+    k3 = [
+        zone_line("138.77459764", "activation_zone", ("138.7713", "35.3586", "138.7779", "35.3626")),
+        zone_line("138.77459764", "delete_zone", ("138.7666", "35.3526", "138.7826", "35.3686"), complete=False),
+    ]
+    files["results/merged_peak.geojson"] = zones_text(lines[:2] + k3 + lines[2:])
+    files["ref/summitslist.csv"] = summits_text(
+        row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "31/12/2099"),
+        row("JA/HS-002", "S2", "600", "138.95", "35.45", "31/12/2099"),
+        row("JA/HS-003", "S3", "100", "138.7718", "35.3610", "31/12/2099"),
+        row("JA/HS-004", "S4", "1400", "138.8122", "35.3600", "31/12/2099"),
+        row("JA/HS-005", "S5", "1000", "138.8062", "35.3650", "31/12/2099"),
+    )
+    return files
+
+
+# UT 7.5 の期待する文（{config_opt} を含まないもの）
+MARKS = ("WARNING: ", "ERROR: ")
+UM1_LINE = "WARNING: unmatched のサミットがある（1 件）: JA/HS-002（S2、35.45,138.95）"
+UM1_ACTION = (
+    "止まらずに続ける。件数が unmatched_summit_threshold を超えると、ほかの理由で先に止まらなければ、"
+    "続く不備ゲートで止まる。出力のそれぞれのサミットを確かめる"
+)
+SN1_LINE = (
+    "WARNING: SOTA 既存サミット GeoJSON を使わない: 設定の sota_geojson_version が未設定。"
+    "すべてのサミットの summit_name_jp が空文字になる"
+)
+UN1_LINE = (
+    "WARNING: 登録変更リストの知らせる行: unreadable_row: 追加の位置が 緯度,経度 の形で読めない: "
+    "2026 年の表の 1 行目、アクション 追加、山岳 ID か県名 県、申請者 A、申請日 2026-01-01、問題の値 abc"
+    "（全体で 1 件）"
+)
+MT1_PREFIX = Prefix("WARNING: software_version を求められない:")
+AO2_ACTION = (
+    "key_col_resolved=false のピークがあるので、ほかの理由で先に止まらなければ、続く不備ゲートで止まる。"
+    "AZ に含めたピークのまま続ける"
+)
+
+
+def rg1(kind_where, layers, what):
+    """RG1 の 1 行目（WARNING: 付き）。"""
+    return f"WARNING: 地域か市区町村のどれにも入らない点: {kind_where}: 入らなかった層 {layers}: {what}"
+
+
+RG1_K2 = rg1(
+    "ピーク 35.36058364,138.77030611", "地域・市区町村", "match_status new、仮サミットコード ZZ/ZZ-A00"
+)
+RG1_S2 = rg1("サミット 35.45,138.95", "地域・市区町村", "サミット JA/HS-002")
+SM1_TEXT = (
+    "結果の要約: ピーク 2 件（matched 1・ambiguous 0・dominant 0・new 1）、"
+    "現役のサミット 2 件（matched 1・ambiguous 0・delete 0・unmatched 1。廃止済みとして除いた 0 件）"
+)
+SM2_TEXT = "結果の要約: 仮サミットコードの数（エリアごと）: ZZ/ZZ 1 件"
+SM3_TEXT = (
+    "結果の要約: 登録変更リスト sota_updatelist_2026.xhtml、申請の行 2 件、取り込んだ申請 1 件、"
+    "pending_match が same の候補 0 件・different の候補 0 件、知らせる行 1 件"
+)
+STATE_NOT_PLACED = "merged_summit.geojson と merged_summit.xlsx はそろえて置いていない"
+STATE_WROTE = "merged_summit.geojson と merged_summit.xlsx は書いた"
+STATE_REPLACING = (
+    "merged_summit.geojson と merged_summit.xlsx の置き換えに入った後に止まった（そろえて置いたかは分からない）"
+)
+ITEMS_PEAKS = "ピーク 2 件"
+ITEMS_SUMMITS = "現役のサミット 2 件（廃止済みとして除いた 0 件）"
+ITEMS_075 = (
+    "ピーク 2 件、現役のサミット 2 件（廃止済みとして除いた 0 件）、登録変更リスト sota_updatelist_2026.xhtml、"
+    "申請の行 2 件、仮サミットコードの数（エリアごと）: ZZ/ZZ 1 件、"
+    "peak.match_status は matched 1・ambiguous 0・dominant 0・new 1、"
+    "summit.match_status は matched 1・ambiguous 0・delete 0・unmatched 1、"
+    "取り込んだ申請 1 件、pending_match が same の候補 0 件・different の候補 0 件、知らせる行 1 件"
+)
+
+
+def sm4(items, state=STATE_NOT_PLACED):
+    return f"結果の要約: 途中で止まった（{items}）。{state}"
+
+
+class Launch:
+    """UT 7.5 の「子のプロセス」の準備: 一時のソースツリー <tmp>/src、<tmp>/c.ini、データ、作業ディレクトリ。"""
+
+    def __init__(self, test: unittest.TestCase, match_lines: tuple[str, ...] = ()):
+        self.test = test
+        self.tmp = make_tmp(test)
+        tmp = self.tmp
+        os.makedirs(f"{tmp}/src/scripts")
+        for name in ("match_summits.py", "common.py", "cmp5_common.py"):
+            shutil.copy(ROOT / "scripts" / name, f"{tmp}/src/scripts/{name}")
+        text = f"[paths]\ndata_dir = {tmp}/data\nlog_dir = {tmp}/logs\n"
+        if match_lines:
+            text += "[match]\n" + "".join(f"{line}\n" for line in match_lines)
+        write_file(f"{tmp}/c.ini", text)
+        os.makedirs(f"{tmp}/data")
+        os.makedirs(f"{tmp}/work")
+        self.env = {**os.environ, "GIT_CEILING_DIRECTORIES": tmp, "LC_ALL": "C"}
+
+    @property
+    def config(self) -> str:
+        return f"{self.tmp}/c.ini"
+
+    @property
+    def data(self) -> str:
+        return f"{self.tmp}/data"
+
+    @property
+    def results(self) -> str:
+        return f"{self.tmp}/data/results"
+
+    @property
+    def opt(self) -> str:
+        return " --config " + shlex.quote(self.config)
+
+    @property
+    def redo(self) -> str:
+        return f"scripts/run_pipeline.sh{self.opt} を --phase なしで起動して、フェーズ2 から通しでやり直す"
+
+    @property
+    def rerun4(self) -> str:
+        return f"scripts/run_pipeline.sh --phase 4{self.opt} を起動し直す"
+
+    @property
+    def cmp1(self) -> str:
+        return (
+            f"venv/bin/python3 scripts/preprocess_boundaries.py{self.opt} で地域と市区町村の GeoJSON を作り"
+            "（無いファイルがあれば --rebuild が無くても作り直す）、"
+            f"venv/bin/python3 scripts/fetch_tiles.py{self.opt} を起動して取得完了の記録を作り直してから、{self.redo}"
+        )
+
+    @property
+    def update_advice(self) -> str:
+        return update_advice(f"{self.tmp}/data/ref").replace(RERUN4, self.rerun4)
+
+    def put(self, files: dict[str, str | bytes | None]) -> None:
+        """<tmp>/data/ の下にファイルを書く。None は置かない。"""
+        for rel, content in files.items():
+            if content is None:
+                continue
+            path = f"{self.data}/{rel}"
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write_file(path, content)
+
+    def run(self) -> tuple[int, str, str]:
+        """子のプロセスで match_summits.py を <引数> が ['--config', '<tmp>/c.ini'] で起動する。"""
+        return self.run_with(["--config", self.config])
+
+    def run_with(self, argv: list[str]) -> tuple[int, str, str]:
+        """子のプロセスで match_summits.py を argv（空でもよい）で起動する。"""
+        return self.spawn([sys.executable, f"{self.tmp}/src/scripts/match_summits.py", *argv], None)
+
+    def run_driver(self, body: str, cwd: str | None = None) -> tuple[int, str, str]:
+        """ドライバ（-c）を起動する。body は import 行から main() の前まで。"""
+        program = (
+            "import sys\n"
+            f"sys.path.insert(0, {self.tmp + '/src/scripts'!r})\n"
+            f"sys.argv = ['match_summits.py', '--config', {self.config!r}]\n"
+            f"{body}\n"
+            "match_summits.main()\n"
+        )
+        return self.spawn([sys.executable, "-c", program], cwd)
+
+    def spawn(self, argv: list[str], cwd: str | None) -> tuple[int, str, str]:
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd or f"{self.tmp}/work",
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            process_group=0,
+        )
+        self.test.addCleanup(reap, proc)
+        out, err = communicate_limited(self.test, proc, time.monotonic() + CHILD_LIMIT)
+        return proc.returncode, out, err
+
+    def log_lines(self) -> list[str]:
+        """ログファイルの行から、先頭の時刻と空白 1 つを照らして除いたもの。"""
+        names = os.listdir(f"{self.tmp}/logs")
+        self.test.assertEqual(len(names), 1, names)
+        text = Path(f"{self.tmp}/logs/{names[0]}").read_bytes().decode("utf-8")
+        lines = []
+        for line in text.splitlines():
+            m = re.match(rf"{TIME_RE} ", line)
+            self.test.assertIsNotNone(m, line)
+            lines.append(line[m.end() :])
+        return lines
+
+    def result_names(self) -> list[str]:
+        return sorted(os.listdir(self.results))
+
+    def assert_outputs(self, placed: bool) -> None:
+        """results/ の merged_summit.geojson・merged_summit.xlsx の有無と、.tmp で終わる名前が無いこと。"""
+        names = self.result_names()
+        for name in ("merged_summit.geojson", "merged_summit.xlsx"):
+            self.test.assertEqual(name in names, placed, names)
+        self.test.assertEqual([n for n in names if n.endswith(".tmp")], [], names)
+
+
+def marked(err: str) -> list[str]:
+    """標準エラー出力のうち WARNING: か ERROR: で始まる行（警告と誤りの 1 行目）。"""
+    return [line for line in err.split("\n") if line.startswith(MARKS)]
+
+
+def assert_marked(test: unittest.TestCase, err: str, expected: list[str]) -> None:
+    """WARNING:・ERROR: の行の並びと、それぞれの文（Prefix は前方一致、ほかは全文）を照らす。"""
+    got = marked(err)
+    test.assertEqual(len(got), len(expected), got)
+    for line, want in zip(got, expected, strict=True):
+        if isinstance(want, Prefix):
+            test.assertTrue(line.startswith(want), line)
+        else:
+            test.assertEqual(line, want)
+
+
+def pair(what: str, action: str, level: str = "ERROR") -> str:
+    return f"{level}: {what}\n対処: {action}\n"
+
+
+def assert_tail(test: unittest.TestCase, err: str, what: str, action: str) -> None:
+    """標準エラー出力の最後の 2 行（ERROR: と 対処:）の全文を照らす。"""
+    test.assertEqual(err.split("\n")[-3:], [f"ERROR: {what}", f"対処: {action}", ""])
+
+
+def assert_last_log(test: unittest.TestCase, line: str, code: int | None, signame: str | None = None) -> None:
+    """ログの最後の行（L3）。code が None なら「終了:」で始まることだけ（UT がそう書いたもの）。"""
+    test.assertTrue(line.startswith("終了: " if code is None else f"終了: 終了コード {code}"), line)
+    if signame is not None:
+        test.assertIn(signame, line)
+
+
+def read_xlsx(path: str):
+    wb = openpyxl.load_workbook(path)
+    return wb
+
+
+class MainTest(unittest.TestCase):
+    def test_ut_match_summits_069(self):  # trace: UT-match_summits-069
+        cases = {
+            "a": ([], "--config が無い", "--config と設定ファイルの絶対パスを渡す"),
+            "b": (["--config"], "--config の値が無い", "--config の後に値を渡す"),
+            "c": (
+                ["--config", "a.ini"],
+                "--config のパスが絶対パスでない: a.ini",
+                "--config に設定ファイルの絶対パスを渡す",
+            ),
+            "d": (["--config", "/a", "--config", "/b"], "--config を 2 回渡した", "--config は 1 回だけ渡す"),
+            "e": (["--config", "/a", "--mesh", "5338"], None, None),
+            "f": (["--config=/a"], None, None),
+            "g": (
+                ["--config", ""],
+                "--config のパスが絶対パスでない: ''",
+                "--config に設定ファイルの絶対パスを渡す",
+            ),
+            "h": (["x"], None, None),
+            "i": (["--config", "/a", "--help"], None, None),
+            "j": (["--config", "/a", ""], None, None),
+            "k": (["--"], None, None),
+            "l": (["--config", "/a", "--config"], "--config を 2 回渡した", "--config は 1 回だけ渡す"),
+        }
+        sa1_args = {"e": "--mesh", "f": "--config=/a", "h": "x", "i": "--help", "j": "''", "k": "--"}
+        sa1_action = (
+            "match_summits は run_pipeline が起動する内部の起動口。使える名前は --config（値は次の引数で渡す）"
+        )
+        for label, (args, what, action) in cases.items():
+            with self.subTest(label):
+                t = Launch(self)
+                if what is None:
+                    what, action = f"match_summits の知らない引数: {sa1_args[label]}", sa1_action
+                code, out, err = t.run_with(args)
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertEqual(err, pair(what, action))
+                self.assertFalse(os.path.exists(f"{t.tmp}/logs"))
+
+    def assert_070_files(self, t, t0, t1):
+        """UT 070 の merged_summit.geojson と merged_summit.xlsx の期待（072・071 は出力の有無だけ）。"""
+        raw = Path(f"{t.results}/merged_summit.geojson").read_bytes().decode("utf-8")
+        found = re.findall(r'"generated_at":"([^"]*)"', raw)
+        self.assertEqual(len(found), 1)
+        generated = found[0]
+        self.assertIsNotNone(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", generated), generated)
+        text = raw.replace(f'"generated_at":"{generated}"', '"generated_at":"T"', 1)
+        g = datetime.datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
+        self.assertLessEqual(t0.replace(microsecond=0), g)
+        self.assertLessEqual(g, t1)
+        notice = {
+            "kind": "unreadable_row",
+            "reason": "追加の位置が 緯度,経度 の形で読めない",
+            "year": 2026,
+            "row": 1,
+            "action": "追加",
+            "target": "県",
+            "applicant": "A",
+            "applied_on": "2026-01-01",
+            "value": "abc",
+        }
+        want1 = (
+            '{"type":"FeatureCollection","metadata":{"summitslist_date":"2026-10-18","generated_at":"T",'
+            '"updatelist_file":"sota_updatelist_2026.xhtml","updatelist_update":"2026-10-14","updatelist_notices":['
+            + json.dumps(notice, separators=(",", ":"))
+            + '],"gsi_tile_latest_date":"","attribution":'
+            + json.dumps("地理院タイル（標高タイル）を加工して作成。出典: 国土地理院")
+            + ',"source_url":"https://maps.gsi.go.jp/development/ichiran.html",'
+            '"license_url":"https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html",'
+            '"software_version":"unknown"},"features":['
+        )
+        lines = text.split("\n")
+        self.assertEqual(lines[0], want1)
+        self.assertEqual(len(lines), 14)  # 13 行と、最後の LF の後の空
+        self.assertEqual(text.count("\n"), 13)
+        self.assertEqual(lines[12], "]}")
+        self.assertEqual(lines[13], "")
+        feature_lines = lines[1:12]
+        self.assertTrue(all(x.endswith(",") for x in feature_lines[:10]))
+        self.assertFalse(feature_lines[10].endswith(","))
+        got = []
+        for x in feature_lines:
+            props = json.loads(x.removesuffix(","))["properties"]
+            got.append(
+                (
+                    props["feature_type"],
+                    props["category"],
+                    props["summit_code"],
+                    props["match_status"] if "match_status" in props else ABSENT,
+                )
+            )
+        a = ABSENT
+        self.assertEqual(
+            got,
+            [
+                ("peak", "add", "ZZ/ZZ-A00", "new"),
+                ("activation_zone", "add", "ZZ/ZZ-A00", a),
+                ("delete_zone", "add", "ZZ/ZZ-A00", a),
+                ("peak", "no_change", "JA/HS-001", "matched"),
+                ("key_col", "no_change", "JA/HS-001", a),
+                ("activation_zone", "no_change", "JA/HS-001", a),
+                ("delete_zone", "no_change", "JA/HS-001", a),
+                ("peak_col_link", "no_change", "JA/HS-001", a),
+                ("summit", "no_change", "JA/HS-001", "matched"),
+                ("coord_diff", "no_change", "JA/HS-001", "matched"),
+                ("summit", "review", "JA/HS-002", "unmatched"),
+            ],
+        )
+        self.assertEqual(len(text.encode("utf-8")), 7051)
+        self.assertEqual(
+            hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "b52377f62fb10b8c5c7fc80c126c98ef4040f06fcd222bd175133a71fe0342c0",
+        )
+        wb = read_xlsx(f"{t.results}/merged_summit.xlsx")
+        self.assertEqual(wb.sheetnames, ["サミット一覧", "出典"])
+        self.assertEqual(wb["サミット一覧"].max_row, 4)
+
+    def test_ut_match_summits_070(self):  # trace: UT-match_summits-070
+        t = Launch(self)
+        t.put(scene_files())
+        t0 = datetime.datetime.now(datetime.UTC)
+        code, _, err = t.run()
+        t1 = datetime.datetime.now(datetime.UTC)
+        self.assertLessEqual(t0, t1, "時計が戻った")
+        self.assertEqual(code, 0, err)
+        mt2 = (
+            f"WARNING: gsi_tile_latest_date を求められない: ディレクトリをたどれない: {t.data}/tiles: "
+            "No such file or directory。空文字を書く"
+        )
+        assert_marked(self, err, [UM1_LINE, RG1_K2, RG1_S2, SN1_LINE, UN1_LINE, MT1_PREFIX, mt2])
+        t.assert_outputs(True)
+        self.assert_070_files(t, t0, t1)
+        log = t.log_lines()
+        self.assertEqual(log[-4:-1], [SM1_TEXT, SM2_TEXT, SM3_TEXT])
+        assert_last_log(self, log[-1], None)
+
+    def test_ut_match_summits_071(self):  # trace: UT-match_summits-071
+        for label in "ab":
+            with self.subTest(label):
+                t = Launch(self)
+                files = scene_files()
+                if label == "a":
+                    files["boundaries/regions.geojson"] = None
+                    first = (
+                        f"WARNING: 地域の GeoJSON が無い: {t.data}/boundaries/regions.geojson。"
+                        "仮サミットコードのエリアがすべて ZZ になり、region_name が空文字になる"
+                        "（全国の実行では仮サミットコードの連番上限で止まりうる）"
+                    )
+                    layers = "市区町村"
+                else:
+                    files["boundaries/municipalities.geojson"] = None
+                    first = (
+                        f"WARNING: 市区町村の GeoJSON が無い: {t.data}/boundaries/municipalities.geojson。"
+                        "municipality が空文字になる"
+                    )
+                    layers = "地域"
+                t.put(files)
+                code, _, err = t.run()
+                self.assertEqual(code, 0, err)
+                lines = err.split("\n")
+                self.assertEqual(lines[0], first)
+                self.assertEqual(lines[1], f"対処: {t.cmp1}")
+                mt2 = (
+                    f"WARNING: gsi_tile_latest_date を求められない: ディレクトリをたどれない: {t.data}/tiles: "
+                    "No such file or directory。空文字を書く"
+                )
+                assert_marked(
+                    self,
+                    err,
+                    [
+                        first,
+                        UM1_LINE,
+                        rg1("ピーク 35.36058364,138.77030611", layers, "match_status new、仮サミットコード ZZ/ZZ-A00"),
+                        rg1("サミット 35.45,138.95", layers, "サミット JA/HS-002"),
+                        SN1_LINE,
+                        UN1_LINE,
+                        MT1_PREFIX,
+                        mt2,
+                    ],
+                )
+                t.assert_outputs(True)
+                self.assertIn(SM2_TEXT, t.log_lines())
+
+    def test_ut_match_summits_072(self):  # trace: UT-match_summits-072
+        action = (
+            "merged_summit.geojson と merged_summit.xlsx は調査用に書いた。"
+            "merged_summit.xlsx の確かめる列を見て原因を調べ、直してから、{rerun4}"
+        )
+        action_area = (
+            "merged_summit.geojson と merged_summit.xlsx は調査用に書いた。"
+            "merged_summit.xlsx の確かめる列を見て、merged_summit.geojson の activation_zone と delete_zone の "
+            "area_complete=false も見て原因を調べ、直してから、{rerun4}"
+        )
+        with self.subTest("a"):
+            t = Launch(self, ("unmatched_summit_threshold = 0",))
+            t.put(scene_files())
+            code, _, err = t.run()
+            self.assertEqual(code, 4, err)
+            t.assert_outputs(True)
+            what = (
+                "不備ゲートに当たった: "
+                "unmatched_over_threshold 1 件（unmatched_summit_threshold=0、確かめる列 match_status）"
+            )
+            assert_tail(self, err, what, action.replace("{rerun4}", t.rerun4))
+            log = t.log_lines()
+            self.assertEqual(log[-4:-1], [SM1_TEXT, SM2_TEXT, SM3_TEXT])
+            assert_last_log(self, log[-1], 4)
+        with self.subTest("b"):
+            t = Launch(self, ("unmatched_summit_threshold = 1",))
+            t.put(scene_files())
+            code, _, err = t.run()
+            self.assertEqual(code, 0, err)
+            self.assertEqual([x for x in err.split("\n") if "不備ゲートに当たった" in x], [])
+        with self.subTest("c"):
+            t = Launch(self)
+            files = scene_files()
+            lines = scene_zone_lines()
+            lines[1] = replaced(self, lines[1], '"area_complete":true', '"area_complete":false')
+            files["results/merged_peak.geojson"] = zones_text(lines)
+            t.put(files)
+            code, _, err = t.run()
+            self.assertEqual(code, 4, err)
+            t.assert_outputs(True)
+            what = "不備ゲートに当たった: is_area_incomplete 1 件（確かめる列 area_complete）"
+            assert_tail(self, err, what, action_area.replace("{rerun4}", t.rerun4))
+            collected = json.loads(Path(f"{t.results}/merged_summit.geojson").read_bytes().decode("utf-8"))
+            falses = [
+                f for f in collected["features"] if f["properties"]["feature_type"] == "delete_zone"
+                and f["properties"]["area_complete"] is False
+            ]
+            self.assertTrue(falses)
+            ws = read_xlsx(f"{t.results}/merged_summit.xlsx")["サミット一覧"]
+            column = [c.value for c in ws[1]].index("area_complete") + 1
+            for r in (2, 3):
+                self.assertEqual(ws.cell(r, column).value, "true")
+                self.assertIsInstance(ws.cell(r, column).value, str)
+            self.assertIsNone(ws.cell(4, column).value)
+
+    def test_ut_match_summits_073(self):  # trace: UT-match_summits-073
+        for label in "ab":
+            with self.subTest(label):
+                t = Launch(self)
+                files = scene_files()
+                if label == "a":
+                    files["results/merged_peak.csv"] = None
+                    what = f"merged_peak.csv が無い: {t.results}/merged_peak.csv"
+                    action = t.redo
+                    items = "まだ数えたものが無い"
+                else:
+                    files["ref/summitslist.csv"] = None
+                    path = f"{t.data}/ref/summitslist.csv"
+                    what = f"SOTA サミットリスト CSV が無い: {path}"
+                    action = f"SOTA サミットリスト CSV を提供元から落とし直して {path} に置いてから、{t.rerun4}"
+                    items = "ピーク 2 件"
+                t.put(files)
+                code, _, err = t.run()
+                self.assertEqual(code, 1, err)
+                t.assert_outputs(False)
+                self.assertEqual(err, pair(what, action))
+                log = t.log_lines()
+                self.assertEqual([x for x in log if x.startswith("結果の要約:")], [sm4(items)])
+
+    def test_ut_match_summits_074(self):  # trace: UT-match_summits-074
+        t = Launch(self)
+        files = scene_files()
+        files["ref/sota_updatelist_2026.xhtml"] = None
+        t.put(files)
+        code, _, err = t.run()
+        self.assertEqual(code, 1, err)
+        what = (
+            f"登録変更リストが無い: {t.data}/ref（ファイル名が sota_updatelist_<4 桁の年>.xhtml の形のもの）"
+        )
+        assert_tail(self, err, what, t.update_advice)
+        self.assertIn(sm4(f"{ITEMS_PEAKS}、{ITEMS_SUMMITS}"), t.log_lines())
+
+    def test_ut_match_summits_075(self):  # trace: UT-match_summits-075
+        t = Launch(self)
+        t.put(scene_files())
+        os.makedirs(f"{t.results}/merged_summit.geojson")
+        code, _, err = t.run()
+        self.assertEqual(code, 1, err)
+        what = (
+            f"merged_summit.geojson か merged_summit.xlsx を書けない: {t.results}/merged_summit.geojson: "
+            "Is a directory。2 つの出力はどちらも置いていない"
+        )
+        assert_tail(self, err, what, f"{t.results} の空きと権限を確かめてから、{t.rerun4}")
+        self.assertNotIn("merged_summit.xlsx", t.result_names())
+        self.assertEqual([n for n in t.result_names() if n.endswith(".tmp")], [])
+        self.assertEqual([x for x in t.log_lines() if x.startswith("結果の要約:")], [sm4(ITEMS_075)])
+
+    # --- UT 079・083: シグナルで止まる ---
+
+    def test_ut_match_summits_079(self):  # trace: UT-match_summits-079
+        for label, signame, want_code in (("a", "SIGTERM", 143), ("b", "SIGINT", 130)):
+            with self.subTest(label):
+                t = Launch(self)
+                t.put(scene_files())
+                body = (
+                    "import os, signal, match_summits\n"
+                    "real = os.replace\n"
+                    "def fake(src, dst, *args, **kwargs):\n"
+                    "    real(src, dst, *args, **kwargs)\n"
+                    "    if os.path.basename(dst) == 'merged_summit.xlsx':\n"
+                    f"        os.kill(os.getpid(), signal.{signame})\n"
+                    "os.replace = fake"
+                )
+                code, _, err = t.run_driver(body, cwd=t.tmp)
+                self.assertEqual(code, want_code, err)
+                t.assert_outputs(False)
+                self.assertEqual([x for x in err.split("\n") if x.startswith("ERROR:")], [])
+                self.assertEqual([x for x in err.split("\n") if "中断のため、置いた" in x], [])
+                log = t.log_lines()
+                self.assertEqual(log[-2], sm4(ITEMS_075))
+                assert_last_log(self, log[-1], None, signame)
+
+    def driver_083(self, label):
+        sig = "SIGINT" if label == "b" else "SIGTERM"
+        if label in "ab":
+            return (
+                "import os, signal, match_summits\n"
+                "real = match_summits.write_summit_outputs\n"
+                "def fake(*args, **kwargs):\n"
+                "    result = real(*args, **kwargs)\n"
+                f"    os.kill(os.getpid(), signal.{sig})\n"
+                "    return result\n"
+                "match_summits.write_summit_outputs = fake"
+            )
+        body = (
+            "import errno, os, signal, match_summits\n"
+            "real = os.replace\n"
+            "def fake(src, dst, *args, **kwargs):\n"
+            "    real(src, dst, *args, **kwargs)\n"
+            "    if os.path.basename(dst) == 'merged_summit.geojson':\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "os.replace = fake"
+        )
+        if label == "d":
+            body += (
+                "\nreal_remove = os.remove\n"
+                "def fake_remove(path, *args, **kwargs):\n"
+                "    if os.path.basename(path) in ('merged_summit.xlsx', 'merged_summit.geojson'):\n"
+                "        raise OSError(errno.EACCES, 'Permission denied')\n"
+                "    return real_remove(path, *args, **kwargs)\n"
+                "os.remove = fake_remove"
+            )
+        return body
+
+    def test_ut_match_summits_083(self):  # trace: UT-match_summits-083
+        cases = (("a", "SIGTERM", 143), ("b", "SIGINT", 130), ("c", "SIGTERM", 143), ("d", "SIGTERM", 143))
+        for label, signame, want_code in cases:
+            with self.subTest(label):
+                t = Launch(self)
+                t.put(scene_files())
+                code, _, err = t.run_driver(self.driver_083(label), cwd=t.tmp)
+                self.assertEqual(code, want_code, err)
+                self.assertEqual([x for x in err.split("\n") if x.startswith("ERROR:")], [])
+                names = t.result_names()
+                self.assertEqual([n for n in names if n.endswith(".tmp")], [], names)
+                for name in ("merged_summit.xlsx", "merged_summit.geojson"):
+                    self.assertEqual(name in names, label != "c", names)
+                log = t.log_lines()
+                state = STATE_WROTE if label in "ab" else STATE_REPLACING
+                self.assertEqual(log[-2], sm4(ITEMS_075, state))
+                assert_last_log(self, log[-1], None, signame)
+                sw3 = [x for x in err.split("\n") if "中断のため、置いた" in x]
+                if label != "d":
+                    self.assertEqual(sw3, [])
+                else:
+                    lines = []
+                    for name in ("merged_summit.xlsx", "merged_summit.geojson"):
+                        path = f"{t.results}/{name}"
+                        lines += [
+                            f"WARNING: 中断のため、置いた {name} を消せなかった: {path}: Permission denied",
+                            f"対処: {path} を手で消してから、{t.rerun4}",
+                        ]
+                    self.assertEqual(err.split("\n")[-5:], [*lines, ""])
+                    self.assertEqual(len(sw3), 2)
+
+    # --- UT 080・081: ドライバで置き換えと呼び出しを見る ---
+
+    def test_ut_match_summits_080(self):  # trace: UT-match_summits-080
+        t = Launch(self, ("sota_geojson_version = 1",))
+        t.put(basic_080_files())
+        os.utime(f"{t.data}/tiles/15/1/a.png", (1700000000, 1700000000))
+        git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        t.env = {**t.env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        src = f"{t.tmp}/src"
+        run_git(self, src, "init", env=git_env)
+        run_git(self, src, "add", "scripts", env=git_env)
+        run_git(self, src, "commit", "-m", "m", env=git_env)
+        run_git(self, src, "tag", "-a", "v0.1.0", "-m", "v0.1.0", env=git_env)
+        before = snapshot(t.data)
+        seen = f"{t.tmp}/seen.json"
+        body = (
+            "import errno, json, os, sys\n"
+            "real_replace = os.replace\n"
+            "replaced = []\n"
+            "def fake_replace(src, dst, *args, **kwargs):\n"
+            f"    if os.path.basename(dst) == 'merged_summit.geojson' and not os.path.lexists({seen!r}):\n"
+            f"        with open({seen!r}, 'w') as f:\n"
+            "            json.dump([replaced, sorted(os.listdir(os.path.dirname(dst))), "
+            "os.path.relpath(src, os.path.dirname(dst))], f)\n"
+            "        raise OSError(errno.EIO, 'Input/output error')\n"
+            "    real_replace(src, dst, *args, **kwargs)\n"
+            "    replaced.append([os.path.basename(src), os.path.basename(dst)])\n"
+            "os.replace = fake_replace\n"
+            "import match_summits"
+        )
+        code, _, err = t.run_driver(body)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(
+            json.loads(Path(seen).read_bytes().decode("utf-8")),
+            [
+                [["merged_summit.xlsx.tmp", "merged_summit.xlsx"]],
+                ["merged_peak.csv", "merged_peak.geojson", "merged_summit.geojson.tmp", "merged_summit.xlsx"],
+                "merged_summit.geojson.tmp",
+            ],
+        )
+        self.assertEqual(snapshot(t.data), before)
+        what = (
+            f"merged_summit.geojson か merged_summit.xlsx を書けない: {t.results}/merged_summit.geojson: "
+            "Input/output error。2 つの出力はどちらも置いていない"
+        )
+        action = f"{t.results} の空きと権限を確かめてから、{t.rerun4}"
+        self.assertEqual(err, pair(what, action))
+        sm4_080 = sm4(
+            "ピーク 2 件、現役のサミット 1 件（廃止済みとして除いた 0 件）、登録変更リスト sota_updatelist_2026.xhtml、"
+            "申請の行 0 件、仮サミットコードの数（エリアごと）: JA/YN 1 件、"
+            "peak.match_status は matched 1・ambiguous 0・dominant 0・new 1、"
+            "summit.match_status は matched 1・ambiguous 0・delete 0・unmatched 0、"
+            "取り込んだ申請 0 件、pending_match が same の候補 0 件・different の候補 0 件、知らせる行 0 件"
+        )
+        log = t.log_lines()
+        self.assertEqual(log[-4:-1], [f"ERROR: {what}", f"対処: {action}", sm4_080])
+        assert_last_log(self, log[-1], 1)
+
+    def test_ut_match_summits_081(self):  # trace: UT-match_summits-081
+        t = Launch(self)
+        t.put(scene_files())
+        seen = f"{t.tmp}/seen.json"
+        body = (
+            "import json, match_summits\n"
+            "real = match_summits.match_delete_zones\n"
+            "def fake(*args, **kwargs):\n"
+            f"    with open({seen!r}, 'w') as f:\n"
+            "        json.dump([s.code for s in args[0]], f)\n"
+            "    return real(*args, **kwargs)\n"
+            "match_summits.match_delete_zones = fake"
+        )
+        code, _, err = t.run_driver(body)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(Path(seen).read_bytes().decode("utf-8")), ["JA/HS-002"])
+
+    # --- UT 084・088: 警告の順と文面 ---
+
+    def lines_084(self, t, s2="S2"):
+        ao2 = (
+            "WARNING: 確定していないピークの AZ が重なる: JA/HS-003（35.3610,138.7718）: "
+            "35.36058364,138.77030611（key_col_resolved=true）、35.36058364,138.77459764（key_col_resolved=false）、"
+            "含めた AZ のピーク 35.36058364,138.77030611"
+        )
+        um1 = f"WARNING: unmatched のサミットがある（1 件）: JA/HS-002（{s2}、35.45,138.95）"
+        rg = [
+            rg1(
+                "ピーク 35.36058364,138.77030611",
+                "地域・市区町村",
+                "match_status matched、AZ の中のサミット JA/HS-003",
+            ),
+            rg1(
+                "ピーク 35.36058364,138.77459764",
+                "地域・市区町村",
+                "match_status new、仮サミットコード ZZ/ZZ-A00",
+            ),
+            rg1("コル 35.36000000,138.79000000", "地域・市区町村", "親のピーク 35.36058364,138.81322145"),
+            rg1("サミット 35.45,138.95", "地域・市区町村", "サミット JA/HS-002"),
+            rg1("サミット 35.3610,138.7718", "地域・市区町村", "サミット JA/HS-003"),
+        ]
+        pt1 = (
+            "WARNING: 標高が算出表に無く、ポイントを null にした: "
+            "ピーク 1 件（35.36058364,138.77459764（peak_elev=140.00））；"
+            "サミット 1 件（JA/HS-003（AltM=100））；"
+            "is_band_change_candidate を false にした matched のピーク 1 件（35.36058364,138.77030611）"
+        )
+        mr1 = (
+            "WARNING: 1 つの AZ に 2 件以上の登録がある: 1 組（AZ 内の登録 2 件、保留した AZ 外の削除候補 1 件）: "
+            "az:JA/HS-001|JA/HS-004（ピーク 35.36058364,138.81322145、AZ 内 JA/HS-001、JA/HS-004、"
+            "保留した削除候補 JA/HS-005）"
+        )
+        mt2 = (
+            f"WARNING: gsi_tile_latest_date を求められない: ディレクトリをたどれない: {t.data}/tiles: "
+            "No such file or directory。空文字を書く"
+        )
+        return ao2, um1, rg, pt1, mr1, mt2
+
+    def test_ut_match_summits_084(self):  # trace: UT-match_summits-084
+        t = Launch(self, ("unmatched_summit_threshold = 0",))
+        t.put(scene_084_files())
+        seen = f"{t.tmp}/seen.json"
+        body = (
+            "import json, match_summits\n"
+            "firsts = []\n"
+            "warn = match_summits.common.log_warning\n"
+            "real = match_summits.derive_attributes\n"
+            "def fake_warn(*args, **kwargs):\n"
+            "    firsts.append(args[0])\n"
+            "    return warn(*args, **kwargs)\n"
+            "def fake_derive(*args, **kwargs):\n"
+            f"    with open({seen!r}, 'w') as f:\n"
+            "        json.dump(firsts, f)\n"
+            "    return real(*args, **kwargs)\n"
+            "match_summits.common.log_warning = fake_warn\n"
+            "match_summits.derive_attributes = fake_derive"
+        )
+        code, _, err = t.run_driver(body)
+        self.assertEqual(code, 4, err)
+        t.assert_outputs(True)
+        ao2, um1, rg, pt1, mr1, mt2 = self.lines_084(t)
+        gt1 = (
+            "ERROR: 不備ゲートに当たった: "
+            "unmatched_over_threshold 1 件（unmatched_summit_threshold=0、確かめる列 match_status）；"
+            "is_area_incomplete 1 件（確かめる列 area_complete）；"
+            "is_key_col_unresolved 1 件（確かめる列 key_col_resolved）"
+        )
+        assert_marked(self, err, [ao2, um1, *rg, SN1_LINE, pt1, mr1, UN1_LINE, MT1_PREFIX, mt2, gt1])
+        lines = err.split("\n")
+        self.assertEqual(lines[lines.index(ao2) + 1], f"対処: {AO2_ACTION}")
+        gt1_action = (
+            "merged_summit.geojson と merged_summit.xlsx は調査用に書いた。"
+            "merged_summit.xlsx の確かめる列を見て、merged_summit.geojson の activation_zone と delete_zone の "
+            f"area_complete=false も見て原因を調べ、直してから、{t.rerun4}"
+        )
+        self.assertEqual(lines[-3:], [gt1, f"対処: {gt1_action}", ""])
+        want_seen = [x.removeprefix("WARNING: ") for x in [ao2, um1, *rg, SN1_LINE]]
+        self.assertEqual(json.loads(Path(seen).read_bytes().decode("utf-8")), want_seen)
+
+    # --- UT 087・088・089: 止まる前に出した警告 ---
+
+    def test_ut_match_summits_087(self):  # trace: UT-match_summits-087
+        t = Launch(self)
+        t.put(scene_087_files())
+        code, _, err = t.run()
+        self.assertEqual(code, 1, err)
+        t.assert_outputs(False)
+        expected = [
+            f"WARNING: 地域の GeoJSON が無い: {t.data}/boundaries/regions.geojson。"
+            "仮サミットコードのエリアがすべて ZZ になり、region_name が空文字になる"
+            "（全国の実行では仮サミットコードの連番上限で止まりうる）",
+            f"対処: {t.cmp1}",
+            "WARNING: 確定していないピークの AZ が重なる: JA/HS-003（35.3610,138.7686）: "
+            "35.36058364,138.76601458（key_col_resolved=false）、35.36058364,138.77030611（key_col_resolved=true）、"
+            "含めた AZ のピーク 35.36058364,138.77030611",
+            f"対処: {AO2_ACTION}",
+            UM1_LINE,
+            f"対処: {UM1_ACTION}",
+            "ERROR: 地域の GeoJSON が無いため、すべてのピークが ZZ のエリアに入り、仮サミットコードの連番が上限を超える"
+            "（provisional_code_max_prefix=A、1 エリアの上限 100 件）: ZZ/ZZ（101 件、上限を 1 件超える）",
+            f"対処: {t.cmp1}",
+        ]
+        self.assertEqual(err, "".join(f"{x}\n" for x in expected))
+        log = t.log_lines()
+        self.assertEqual([x for x in log if x.startswith(("WARNING: ", "ERROR: ", "対処: "))], expected)
+        self.assertEqual(
+            log[-2],
+            sm4(
+                "ピーク 103 件、現役のサミット 3 件（廃止済みとして除いた 0 件）、"
+                "登録変更リスト sota_updatelist_2026.xhtml、申請の行 2 件"
+            ),
+        )
+        assert_last_log(self, log[-1], 1)
+
+    def test_ut_match_summits_088(self):  # trace: UT-match_summits-088
+        t = Launch(self, ("unmatched_summit_threshold = 0",))
+        files = scene_084_files()
+        files["ref/summitslist.csv"] = replaced(
+            self,
+            files["ref/summitslist.csv"],
+            row("JA/HS-002", "S2", "600", "138.95", "35.45", "31/12/2099"),
+            row("JA/HS-002", "S_x0041_2", "600", "138.95", "35.45", "31/12/2099"),
+        )
+        t.put(files)
+        code, _, err = t.run()
+        self.assertEqual(code, 1, err)
+        t.assert_outputs(False)
+        ao2, um1, rg, pt1, mr1, mt2 = self.lines_084(t, "S_x0041_2")
+        xs2 = (
+            "ERROR: XLSX に値を変えずに書けない文字列がある: summit JA/HS-002: "
+            "summit_name（別の文字と読まれる字句 _x0041_ を含む）"
+        )
+        assert_marked(self, err, [ao2, um1, *rg, SN1_LINE, pt1, mr1, UN1_LINE, MT1_PREFIX, mt2, xs2])
+        lines = err.split("\n")
+        self.assertEqual(lines[lines.index(ao2) + 1], f"対処: {AO2_ACTION}")
+        self.assertEqual(lines[-3:], [xs2, f"対処: {xs2_action(t)}", ""])
+        log = t.log_lines()
+        self.assertEqual([x for x in log if x.startswith(("WARNING: ", "ERROR: ", "対処: "))], lines[:-1])
+        assert_last_log(self, log[-1], 1)
+
+    def test_ut_match_summits_089(self):  # trace: UT-match_summits-089
+        t = Launch(self)
+        files = scene_files()
+        files["boundaries/regions.geojson"] = (
+            r'{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"assoc":"J\ud800",'
+            r'"area_code":"HS","region_name":"広島県"},"geometry":{"type":"Polygon","coordinates":'
+            r"[[[138.74,35.335],[138.83,35.335],[138.83,35.37],[138.74,35.37],[138.74,35.335]]]}}]}"
+        )
+        t.put(files)
+        code, _, err = t.run()
+        self.assertEqual(code, 1, err)
+        t.assert_outputs(False)
+        rg1_k2 = rg1(
+            "ピーク 35.36058364,138.77030611", "市区町村", "match_status new、仮サミットコード J\\ud800/HS-A00"
+        )
+        mt2 = (
+            f"WARNING: gsi_tile_latest_date を求められない: ディレクトリをたどれない: {t.data}/tiles: "
+            "No such file or directory。空文字を書く"
+        )
+        xs2 = (
+            "ERROR: XLSX に値を変えずに書けない文字列がある: peak 35.36058364,138.77030611: "
+            "summit_code（仮サミットコード、書けない文字 U+D800 を含む）"
+        )
+        assert_marked(self, err, [UM1_LINE, rg1_k2, RG1_S2, SN1_LINE, UN1_LINE, MT1_PREFIX, mt2, xs2])
+        self.assertEqual(err.split("\n")[-3:], [xs2, f"対処: {xs2_action(t)}", ""])
+        self.assertEqual([x for x in err.split("\n") if "予期しない例外" in x], [])
+        log = t.log_lines()
+        self.assertIn(rg1_k2, log)
+        sm4_089 = sm4(ITEMS_075.replace("ZZ/ZZ 1 件", "J\\ud800/HS 1 件"))
+        self.assertEqual(log[-2], sm4_089)
+        assert_last_log(self, log[-1], 1)
+
+    def test_ut_match_summits_090(self):  # trace: UT-match_summits-090
+        t = Launch(self)
+        files = scene_files()
+        k1 = "35.36058364,138.81322145,1500.00,0.00000000,0.00000000,,,false,1,3-5338,1,9,unstable"
+        files["results/merged_peak.csv"] = "\n".join([MERGED_HEADER, ROW_K2, k1]) + "\n"
+        files["ref/summitslist.csv"] = summits_text(
+            row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "31/12/2099"),
+            row("JA/HS-002", "S2", "600", "138.95", "35.45", "31/12/2099"),
+            row("JA/HS-004", "S4", "1400", "138.8122", "35.3600", "31/12/2099"),
+        )
+        t.put(files)
+        code, _, err = t.run()
+        self.assertEqual(code, 4, err)
+        t.assert_outputs(True)
+        what = "不備ゲートに当たった: is_key_col_unresolved 1 件（確かめる列 key_col_resolved）"
+        action = (
+            "merged_summit.geojson と merged_summit.xlsx は調査用に書いた。"
+            f"merged_summit.xlsx の確かめる列を見て原因を調べ、直してから、{t.rerun4}"
+        )
+        self.assertEqual(err.split("\n")[-3:], [f"ERROR: {what}", f"対処: {action}", ""])
+        collected = json.loads(Path(f"{t.results}/merged_summit.geojson").read_bytes().decode("utf-8"))
+        found = [
+            f["properties"]
+            for f in collected["features"]
+            if f["properties"]["feature_type"] == "peak" and f["geometry"]["coordinates"] == [138.81322145, 35.36058364]
+        ]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["match_status"], "ambiguous")
+        self.assertIs(found[0]["key_col_resolved"], False)
+
+
+def xs2_action(t: Launch) -> str:
+    """UT 7.5 088 の XS2 の 2 行目（対処: の後）。"""
+    return (
+        "当たった列の値の出どころの入力のファイル"
+        "（summit_code・dominant_peak_code・summit_name は SOTA サミットリスト CSV、"
+        "summit_name_jp は SOTA 既存サミット GeoJSON）を確かめて直してから、"
+        f"{t.rerun4}。列が municipality か region_name のとき（行政区域データの値）と、"
+        "理由が仮サミットコードで始まるとき（地域の GeoJSON の assoc・area_code から作る値）は、"
+        "直さず、プログラムの欠陥として起票して調べる。このメッセージを添える"
+    )
+
+
+def scene_087_files():
+    """UT 7.5 087 の入力（起動の場面から替える・足す）。"""
+    files = scene_files()
+    files["boundaries/regions.geojson"] = None
+    k0 = "35.36058364,138.76601458,140.00,0.00000000,0.00000000,,,false,1,3-5338,1,9,unstable"
+    rows = [k0, ROW_K2]
+    lines = [
+        zone_line("138.76601458", "activation_zone", ("138.7640", "35.3586", "138.7690", "35.3626")),
+        zone_line("138.76601458", "delete_zone", ("138.7600", "35.3526", "138.7760", "35.3686")),
+        *scene_zone_lines(),
+    ]
+    for i in range(1, 101):
+        lon = str(decimal.Decimal("138.77030611") + i * decimal.Decimal("0.00004292"))
+        rows.append(f"35.36058364,{lon},800.00,0.00000000,0.00000000,0.00,800.00,true,-1,3-5338,1,9,unstable")
+        lines.append(zone_line(lon, "activation_zone", ("139.5000", "36.0000", "139.5010", "36.0010")))
+        lines.append(zone_line(lon, "delete_zone", ("139.4990", "35.9990", "139.5020", "36.0020")))
+    rows.append(ROW_K1)
+    files["results/merged_peak.csv"] = "\n".join([MERGED_HEADER, *rows]) + "\n"
+    files["results/merged_peak.geojson"] = zones_text(lines)
+    files["ref/summitslist.csv"] = summits_text(
+        row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "31/12/2099"),
+        row("JA/HS-002", "S2", "600", "138.95", "35.45", "31/12/2099"),
+        row("JA/HS-003", "S3", "1000", "138.7686", "35.3610", "31/12/2099"),
+    )
+    return files
+
+
+PNG_1X1 = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b550000000a4944415478da6360000000020001e527defc"
+    "0000000049454e44ae426082"
+)
+
+
+def basic_080_files():
+    """UT 7.5 の「基本の入力」（UT-match_summits-080）。起動の場面のファイルは置かない。"""
+    p1 = "35.36058364,138.72739077,1500.00,35.34308245,138.74884844,1000.00,500.00,true,20,3-5338,1,1,confirmed"
+    p2 = "35.36058364,138.77030611,1400.00,35.34308245,138.74884844,1000.00,400.00,true,20,3-5338,1,1,confirmed"
+    y = ("35.36049614276988", "35.36067113569001")  # AZ の南北
+    y_dz = ("35.360216153308784", "35.36095112357335")  # delete判定ゾーンの南北
+    boxes = [
+        ("138.72739077", "activation_zone", ("138.7272834777832", y[0], "138.7274980545044", y[1])),
+        ("138.72739077", "delete_zone", ("138.7269401550293", y_dz[0], "138.7278413772583", y_dz[1])),
+        ("138.77030611", "activation_zone", ("138.77019882202148", y[0], "138.77041339874268", y[1])),
+        ("138.77030611", "delete_zone", ("138.76985549926758", y_dz[0], "138.77075672149658", y_dz[1])),
+    ]
+    lines = [zone_line(lon, kind, box) for lon, kind, box in boxes]
+    west = {"type": "Polygon", "coordinates": [ring(138.0, 35.33333333, 138.75, 36.0)]}
+    east = {"type": "Polygon", "coordinates": [ring(138.75, 35.33333333, 139.0, 36.0)]}
+    files = {
+        "results/merged_peak.csv": "\n".join([MERGED_HEADER, p1, p2]) + "\n",
+        "results/merged_peak.geojson": zones_text(lines),
+        "ref/summitslist.csv": (
+            "SOTA Summits List (Date=01/10/2026)\n"
+            "SummitCode,SummitName,AltM,Latitude,Longitude,ValidTo\n"
+            "JA/SO-001,Test Peak,1500,35.36058364,138.72739077,31/12/2099\n"
+        ),
+        "ref/sota_updatelist_2026.xhtml": xhtml(title(2026), upd("2026-10-14"), head()),
+        "boundaries/regions.geojson": geojson_text(
+            collection(
+                feature(region_props("JA", "SO", "静岡県"), west), feature(region_props("JA", "YN", "山梨県"), east)
+            )
+        ),
+        "boundaries/municipalities.geojson": geojson_text(
+            collection(
+                feature(municipality_props("試験町", "19999"), east),
+                feature(municipality_props("試験市", "22999"), west),
+            )
+        ),
+        "tiles/15/1/a.png": PNG_1X1,
+    }
+    for n in range(10):
+        features = [nf("JA/SO-001(試験山)")] if n == 2 else []
+        files[f"ref/geojson_v1/ja{n}_v1.geojson"] = json.dumps(
+            {"type": "FeatureCollection", "features": features}, ensure_ascii=False
+        )
+    return files
+
+
+def snapshot(root: str) -> dict[str, bytes | None]:
+    """root の下のディレクトリ（値 None）とファイル（値はバイト列）の相対パスの一覧。"""
+    found: dict[str, bytes | None] = {}
+    for base, dirs, names in os.walk(root):
+        for d in dirs:
+            found[os.path.relpath(os.path.join(base, d), root)] = None
+        for n in names:
+            path = os.path.join(base, n)
+            found[os.path.relpath(path, root)] = Path(path).read_bytes()
+    return found
 
 
 if __name__ == "__main__":
