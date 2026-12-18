@@ -4,8 +4,10 @@
 """
 
 import contextlib
+import copy
 import dataclasses
 import datetime
+import decimal
 import errno
 import importlib
 import io
@@ -19,9 +21,11 @@ import tempfile
 import time
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
+import openpyxl
 import shapely
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -3783,6 +3787,643 @@ class BuildSummitFeaturesTest(SameProcessTest):
             )
             self.assertEqual(got.features, [])
             self.assertEqual(got.text, '{"type":"FeatureCollection","metadata":{"a":1},"features":[\n]}\n')
+
+
+# UT 7.5 の XLSX（063〜067・085・086）。見出しの 37 列の順の正本は LLD 7.5.2 の _SHEET_COLUMNS
+D = decimal.Decimal
+SHEET_COLUMNS = [
+    "category",
+    "match_status",
+    "review_reason",
+    "review_group_id",
+    "review_decision",
+    "review_note",
+    "application_exclusion",
+    "exclusion_note",
+    "pending_match",
+    "pending_note",
+    "pending_return",
+    "stability",
+    "summit_code",
+    "summit_name",
+    "summit_name_jp",
+    "peak_lat",
+    "peak_lon",
+    "peak_elev",
+    "points",
+    "col_lat",
+    "col_lon",
+    "col_elev",
+    "prominence",
+    "key_col_resolved",
+    "col_margin_px",
+    "analysis_count",
+    "expected_count",
+    "sota_lat",
+    "sota_lon",
+    "sota_alt_m",
+    "sota_points",
+    "is_band_change_candidate",
+    "municipality",
+    "region_name",
+    "area_complete",
+    "dominant_peak_code",
+    "dominant_peak_dist_m",
+]
+SOURCE_TEXT = (
+    "地理院タイル（標高タイル）を加工して作成。出典: 国土地理院 (https://maps.gsi.go.jp/development/ichiran.html)"
+)
+XS1_HEAD = "ERROR: XLSX の行を結べないか、取り元のプロパティが無い: "
+XS2_HEAD = "ERROR: XLSX に値を変えずに書けない文字列がある: "
+
+
+def place_of(municipality="廿日市市"):
+    """UT 063 の「所在地」の 2 列。"""
+    return {"municipality": municipality, "region_name": "広島県"}
+
+
+def ambiguous_row(code, name, lat, lon, alt_m, municipality):
+    """UT 063 の 11・12 行目（ピークとコルを反復する行）。"""
+    return {
+        "category": "review",
+        "match_status": "ambiguous",
+        "review_reason": "multiple_summits_in_az",
+        "review_group_id": GID,
+        "stability": "confirmed",
+        "summit_code": code,
+        "summit_name": name,
+        "peak_lat": D("35.50000000"),
+        "peak_lon": D("138.50000000"),
+        "peak_elev": D("1300.00"),
+        "points": 10,
+        "col_lat": D("35.30000000"),
+        "col_lon": D("138.30000000"),
+        "col_elev": D("1250.00"),
+        "prominence": D("80.00"),
+        "key_col_resolved": "true",
+        "col_margin_px": D("40"),
+        "analysis_count": D("5"),
+        "expected_count": D("5"),
+        "sota_lat": D(lat),
+        "sota_lon": D(lon),
+        "sota_alt_m": D(alt_m),
+        "sota_points": 6,
+        **place_of(municipality),
+        "area_complete": "true",
+    }
+
+
+# 2〜13 行目の、セルが入る列と値（UT 063。全行にある pending_return は下で足す）
+EXPECTED_ROWS = [
+    {
+        "category": "add",
+        "match_status": "new",
+        "pending_match": "same",
+        "pending_note": "追加 2026-10-04（2026年の表）",
+        "stability": "confirmed",
+        "summit_code": "JA/HS-A00",
+        "peak_lat": D("35.10000000"),
+        "peak_lon": D("138.10000000"),
+        "peak_elev": D("1000.60"),
+        "points": 6,
+        "col_lat": D("35.00000000"),
+        "col_lon": D("138.00000000"),
+        "col_elev": D("950.40"),
+        "prominence": D("50.00"),
+        "key_col_resolved": "true",
+        "col_margin_px": D("120"),
+        "analysis_count": D("4"),
+        **place_of(),
+        "area_complete": "true",
+    },
+    {
+        "category": "add",
+        "match_status": "dominant",
+        "stability": "-",
+        "summit_code": "JA/HS-A01",
+        "peak_lat": D("35.20000000"),
+        "peak_lon": D("138.20000000"),
+        "peak_elev": D("900.00"),
+        "points": 6,
+        "prominence": D("60.00"),
+        "key_col_resolved": "true",
+        "analysis_count": D("1"),
+        "expected_count": D("1"),
+        **place_of(),
+        "area_complete": "true",
+    },
+    {
+        "category": "delete",
+        "match_status": "delete",
+        "summit_code": "JA/HS-010",
+        "summit_name": "Mt D2",
+        "sota_lat": D("35.2200"),
+        "sota_lon": D("138.2200"),
+        "sota_alt_m": D("200"),
+        "sota_points": 2,
+        **place_of(),
+        "dominant_peak_code": "JA/HS-A01",
+        "dominant_peak_dist_m": 20.0,
+    },
+    {
+        "category": "delete",
+        "match_status": "delete",
+        "summit_code": "JA/HS-011",
+        "summit_name": "Mt D1",
+        "summit_name_jp": "D1山",
+        "sota_lat": D("35.2100"),
+        "sota_lon": D("138.2100"),
+        "sota_alt_m": D("100"),
+        "sota_points": 1,
+        **place_of(),
+        "dominant_peak_code": "JA/HS-A01",
+        "dominant_peak_dist_m": 1234.6,
+    },
+    {
+        "category": "band_change",
+        "match_status": "matched",
+        "pending_match": "same",
+        "pending_note": "変更 2026-10-01（2026年の表）",
+        "stability": "unstable",
+        "summit_code": "JA/HS-003",
+        "summit_name": "Mt A3",
+        "summit_name_jp": "A3山",
+        "peak_lat": D("35.30000000"),
+        "peak_lon": D("138.30000000"),
+        "peak_elev": D("1200.50"),
+        "points": 8,
+        "col_lat": D("35.20000000"),
+        "col_lon": D("138.20000000"),
+        "col_elev": D("1100.00"),
+        "prominence": D("70.00"),
+        "key_col_resolved": "true",
+        "col_margin_px": D("30"),
+        "analysis_count": D("2"),
+        "expected_count": D("2"),
+        "sota_lat": D("35.3100"),
+        "sota_lon": D("138.3100"),
+        "sota_alt_m": D("1000"),
+        "sota_points": 6,
+        "is_band_change_candidate": "true",
+        **place_of(),
+        "area_complete": "true",
+    },
+    {
+        "category": "delete",
+        "match_status": "delete",
+        "pending_match": "same",
+        "pending_note": "削除 2026-10-03（2025年の表）",
+        "summit_code": "JA/HS-013",
+        "summit_name": "Mt D3",
+        "sota_lat": D("35.3200"),
+        "sota_lon": D("138.3200"),
+        "sota_alt_m": D("300"),
+        "sota_points": 4,
+        **place_of(),
+        "dominant_peak_code": "JA/HS-003",
+        "dominant_peak_dist_m": 0.0,
+    },
+    {
+        "category": "no_change",
+        "match_status": "matched",
+        "stability": "unstable",
+        "summit_code": "JA/HS-004",
+        "summit_name": "Mt A4",
+        "summit_name_jp": "A4山",
+        "peak_lat": D("35.40000000"),
+        "peak_lon": D("138.40000000"),
+        "peak_elev": D("700.00"),
+        "points": 4,
+        "key_col_resolved": "false",
+        "analysis_count": D("3"),
+        "expected_count": D("3"),
+        "sota_lat": D("35.4100"),
+        "sota_lon": D("138.4100"),
+        "sota_alt_m": D("650"),
+        "sota_points": 4,
+        "is_band_change_candidate": "false",
+        **place_of(),
+        "area_complete": "true",
+    },
+    {
+        "category": "review",
+        "match_status": "unmatched",
+        "review_reason": "unmatched",
+        "pending_note": "削除 2026-10-02（2026・2025年の表）",
+        "summit_code": "JA/HS-031",
+        "summit_name": "Mt U2",
+        "sota_lat": D("35.7100"),
+        "sota_lon": D("138.7100"),
+        "sota_alt_m": D("500"),
+        "sota_points": 2,
+    },
+    {
+        "category": "review",
+        "match_status": "unmatched",
+        "review_reason": "unmatched",
+        "summit_code": "JA/HS-032",
+        "summit_name": "Mt U1",
+        "sota_lat": D("35.7000"),
+        "sota_lon": D("138.7000"),
+        "sota_alt_m": D("120"),
+        "sota_points": 1,
+        **place_of(),
+    },
+    ambiguous_row("JA/HS-005", "Mt A5", "35.5100", "138.5100", "800", "大竹市"),
+    ambiguous_row("JA/HS-006", "Mt A6", "35.5200", "138.5200", "900", "廿日市市"),
+    {
+        "category": "review",
+        "match_status": "delete",
+        "review_reason": "ambiguous_parent",
+        "review_group_id": GID,
+        "summit_code": "JA/HS-020",
+        "summit_name": "Mt H1",
+        "sota_lat": D("35.6000"),
+        "sota_lon": D("138.6000"),
+        "sota_alt_m": D("400"),
+        "sota_points": 1,
+        **place_of(),
+        "dominant_peak_dist_m": 55.5,
+    },
+]
+for expected_row in EXPECTED_ROWS:
+    expected_row["pending_return"] = "false"
+
+
+def pick(features, feature_type, **props):
+    """feature_type と、挙げたプロパティの値が合う Feature の添字。ちょうど 1 つのときだけ返す。"""
+    want = {"feature_type": feature_type, **props}
+    (index,) = [
+        i for i, f in enumerate(features) if all(f["properties"].get(k, ...) == v for k, v in want.items())
+    ]
+    return index
+
+
+def props_of(features, feature_type, **props):
+    """pick が選ぶ Feature の properties。"""
+    return features[pick(features, feature_type, **props)]["properties"]
+
+
+def drop(features, feature_type, **props):
+    del features[pick(features, feature_type, **props)]
+
+
+def duplicate(features, feature_type, **props):
+    i = pick(features, feature_type, **props)
+    features.insert(i + 1, copy.deepcopy(features[i]))
+
+
+def sheet_cell(ws, row_number, name):
+    """見出し（1 行目）の名前で列を引いたセル。"""
+    names = [c.value for c in ws[1]]
+    return ws.cell(row_number, names.index(name) + 1)
+
+
+class BuildSummitSheetsTest(SameProcessTest):
+    def setUp(self):
+        super().setUp()
+        self.scene_features = self.assert_returns(build_features, feature_scene()).features
+
+    def fresh(self):
+        """UT-059 (a) の features の新しい写し。"""
+        return copy.deepcopy(self.scene_features)
+
+    def sheets(self, features):
+        wb = self.assert_returns(match_summits.build_summit_sheets, features)
+        self.assertIsInstance(wb, openpyxl.Workbook)
+        return wb
+
+    def reload_file(self, wb):
+        """一時のファイルに保存して読み直す（UT 066 の (b)、086）。"""
+        path = os.path.join(make_tmp(self), "x.xlsx")
+        wb.save(path)
+        return openpyxl.load_workbook(path)
+
+    def assert_first_line(self, features, line):
+        """終了コード 1 と、標準エラー出力の 1 行目の全文を照らす。"""
+        code, _, _, err = self.call(match_summits.build_summit_sheets, features)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(err.split("\n")[0], line)
+
+    def assert_rows_of_063(self, ws):
+        """UT 063 の期待結果（見出し、行の数と並び、行ごとのセルの列と値と型）。"""
+        # ws.cell・ws[...] は読むだけでセルを作るので、置かれたセルの位置を先に控える
+        placed = {}
+        for row_number, col in ws._cells:
+            placed.setdefault(row_number, set()).add(SHEET_COLUMNS[col - 1])
+        self.assertEqual(ws.max_row, 13)
+        self.assertEqual([c.value for c in ws[1]], SHEET_COLUMNS)
+        self.assertEqual(
+            [sheet_cell(ws, n, "summit_code").value for n in range(2, 14)],
+            [
+                "JA/HS-A00",
+                "JA/HS-A01",
+                "JA/HS-010",
+                "JA/HS-011",
+                "JA/HS-003",
+                "JA/HS-013",
+                "JA/HS-004",
+                "JA/HS-031",
+                "JA/HS-032",
+                "JA/HS-005",
+                "JA/HS-006",
+                "JA/HS-020",
+            ],
+        )
+        for n, want in enumerate(EXPECTED_ROWS, start=2):
+            self.assertEqual(placed[n], set(want), n)
+            for name, value in want.items():
+                got = sheet_cell(ws, n, name).value
+                self.assertEqual(got, value, (n, name))
+                self.assertIs(type(got), type(value), (n, name))
+
+    def test_ut_match_summits_063(self):  # trace: UT-match_summits-063
+        self.assert_rows_of_063(self.sheets(self.scene_features)["サミット一覧"])
+
+    def test_ut_match_summits_064(self):  # trace: UT-match_summits-064
+        def save(wb):
+            buffer = io.BytesIO()
+            wb.save(buffer)
+            return buffer
+
+        saved = save(self.sheets(self.scene_features))
+        with zipfile.ZipFile(saved) as z:
+            xml = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        wb2 = openpyxl.load_workbook(saved)
+        ws2 = wb2["サミット一覧"]
+        with self.subTest("a"):
+            self.assertNotIn('<c r="AA2"', xml)
+            self.assertIn('<c r="A2"', xml)
+            values = [c.value for cells in ws2.iter_rows(min_row=2, max_row=13) for c in cells]
+            self.assertEqual(sum(v is not None for v in values), 221)
+        with self.subTest("b"):
+            formats = {
+                "peak_lat": "0.00000000",
+                "peak_lon": "0.00000000",
+                "col_lat": "0.00000000",
+                "col_lon": "0.00000000",
+                "peak_elev": "0.00",
+                "col_elev": "0.00",
+                "prominence": "0.00",
+                "points": "General",
+                "col_margin_px": "General",
+                "analysis_count": "General",
+            }
+            for name, number_format in formats.items():
+                cell = sheet_cell(ws2, 2, name)
+                self.assertEqual(cell.number_format, number_format, name)
+                self.assertEqual(cell.data_type, "n", name)
+            self.assertEqual(sheet_cell(ws2, 5, "dominant_peak_dist_m").number_format, "0.0")
+            self.assertEqual(sheet_cell(ws2, 5, "dominant_peak_dist_m").value, 1234.6)
+            self.assertEqual(sheet_cell(ws2, 5, "sota_lat").number_format, "General")
+        with self.subTest("c"):
+            booleans = [
+                (2, "key_col_resolved", "true"),
+                (2, "area_complete", "true"),
+                (8, "key_col_resolved", "false"),
+                (8, "is_band_change_candidate", "false"),
+                (6, "is_band_change_candidate", "true"),
+                *((n, "pending_return", "false") for n in range(2, 14)),
+            ]
+            for n, name, value in booleans:
+                cell = sheet_cell(ws2, n, name)
+                self.assertEqual(cell.value, value, (n, name))
+                self.assertEqual(cell.data_type, "s", (n, name))
+        with self.subTest("d"):
+            features = self.fresh()
+            props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = "=1+1"
+            wb = self.sheets(features)
+            cell = sheet_cell(wb["サミット一覧"], 4, "summit_name")
+            self.assertEqual(cell.value, "=1+1")
+            self.assertEqual(cell.data_type, "s")
+            again = openpyxl.load_workbook(save(wb))
+            cell = sheet_cell(again["サミット一覧"], 4, "summit_name")
+            self.assertEqual(cell.value, "=1+1")
+            self.assertEqual(cell.data_type, "s")
+        with self.subTest("e"):
+            self.assertEqual(wb2.sheetnames, ["サミット一覧", "出典"])
+            self.assertEqual(wb2["出典"]["A1"].value, SOURCE_TEXT)
+            self.assertEqual([c.value for c in ws2[1]], SHEET_COLUMNS)
+        with self.subTest("f"):
+            wb = self.sheets([])
+            self.assertEqual(wb.sheetnames, ["サミット一覧", "出典"])
+            self.assertEqual(wb["サミット一覧"].max_row, 1)
+            self.assertEqual([c.value for c in wb["サミット一覧"][1]], SHEET_COLUMNS)
+            self.assertEqual(wb["出典"]["A1"].value, SOURCE_TEXT)
+
+    def test_ut_match_summits_065(self):  # trace: UT-match_summits-065
+        def az_removed(features):
+            drop(features, "activation_zone", summit_code="JA/HS-A00")
+
+        def col_doubled(features):
+            duplicate(features, "key_col", summit_code="JA/HS-A00")
+
+        def prominence_removed(features):
+            del props_of(features, "peak", summit_code="JA/HS-A01")["prominence"]
+
+        def a_b_c_and_group_az_removed(features):
+            az_removed(features)
+            col_doubled(features)
+            prominence_removed(features)
+            drop(features, "activation_zone", review_group_id=GID)
+
+        def matched_summit_removed(features):
+            drop(features, "summit", summit_code="JA/HS-004", match_status="matched")
+
+        def az_removed_and_unwritable(features):
+            az_removed(features)
+            props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = "a\x01b"
+
+        def az_doubled(features):
+            duplicate(features, "activation_zone", summit_code="JA/HS-A00")
+
+        def matched_summit_doubled(features):
+            duplicate(features, "summit", summit_code="JA/HS-003", match_status="matched")
+
+        def group_peak_removed(features):
+            drop(features, "peak", review_group_id=GID)
+
+        def group_peak_doubled(features):
+            duplicate(features, "peak", review_group_id=GID)
+
+        cases = [
+            ("a", az_removed, "peak 35.10000000,138.10000000: activation_zone が 0 個"),
+            ("b", col_doubled, "peak 35.10000000,138.10000000: key_col が 2 個"),
+            ("c", prominence_removed, "peak 35.20000000,138.20000000: peak のプロパティ prominence が無い"),
+            (
+                "d",
+                a_b_c_and_group_az_removed,
+                "peak 35.10000000,138.10000000: key_col が 2 個、activation_zone が 0 個；"
+                "peak 35.20000000,138.20000000: peak のプロパティ prominence が無い；"
+                "summit JA/HS-005: activation_zone が 0 個；"
+                "summit JA/HS-006: activation_zone が 0 個",
+            ),
+            ("e", matched_summit_removed, "peak 35.40000000,138.40000000: summit が 0 個"),
+            ("f", az_removed_and_unwritable, "peak 35.10000000,138.10000000: activation_zone が 0 個"),
+            ("g", az_doubled, "peak 35.10000000,138.10000000: activation_zone が 2 個"),
+            ("h", matched_summit_doubled, "peak 35.30000000,138.30000000: summit が 2 個"),
+            ("i", group_peak_removed, "summit JA/HS-005: peak が 0 個；summit JA/HS-006: peak が 0 個"),
+            ("j", group_peak_doubled, "summit JA/HS-005: peak が 2 個；summit JA/HS-006: peak が 2 個"),
+        ]
+        for label, change, listing in cases:
+            with self.subTest(label):
+                features = self.fresh()
+                change(features)
+                # 標準エラー出力の全体を照らすので、(f) に XS2 が出ないことも含む
+                self.assert_stops(
+                    match_summits.build_summit_sheets,
+                    (features,),
+                    1,
+                    f"XLSX の行を結べないか、取り元のプロパティが無い: {listing}",
+                    "プログラムの欠陥として起票して調べる。このメッセージを添える",
+                )
+
+    def test_ut_match_summits_066(self):  # trace: UT-match_summits-066
+        with self.subTest("a"):
+            features = self.fresh()
+            props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = "a\x01b"
+            props_of(features, "summit", summit_code="JA/HS-013")["summit_name_jp"] = "x" * 32768
+            self.assert_stops(
+                match_summits.build_summit_sheets,
+                (features,),
+                1,
+                "XLSX に値を変えずに書けない文字列がある: "
+                "summit JA/HS-010: summit_name（書けない文字 U+0001 を含む）；"
+                "summit JA/HS-013: summit_name_jp（32767 字を超える）",
+                "当たった列の値の出どころの入力のファイル（summit_code・dominant_peak_code・summit_name は"
+                " SOTA サミットリスト CSV、summit_name_jp は SOTA 既存サミット GeoJSON）を確かめて直してから、"
+                f"{RERUN4}。"
+                "列が municipality か region_name のとき（行政区域データの値）と、理由が仮サミットコードで始まるとき"
+                "（地域の GeoJSON の assoc・area_code から作る値）は、直さず、プログラムの欠陥として起票して調べる。"
+                "このメッセージを添える",
+            )
+        with self.subTest("b"):
+            features = self.fresh()
+            props_of(features, "summit", summit_code="JA/HS-013")["summit_name_jp"] = "x" * 32767
+            ws = self.reload_file(self.sheets(features))["サミット一覧"]
+            self.assertEqual(len(sheet_cell(ws, 7, "summit_name_jp").value), 32767)
+        with self.subTest("c"):
+            features = self.fresh()
+            props_of(features, "summit", summit_code="JA/HS-013")["summit_name_jp"] = "x" * 32768
+            props_of(features, "summit", summit_code="JA/HS-010").update(summit_name="a\x01b", summit_name_jp="\x02")
+            props_of(features, "peak", summit_code="JA/HS-A00").update(stability="\x0b", rationale="a\nb\t")
+            self.assert_first_line(
+                features,
+                XS2_HEAD + "peak 35.10000000,138.10000000: stability（書けない文字 U+000B を含む）；"
+                "summit JA/HS-010: summit_name（書けない文字 U+0001 を含む）、"
+                "summit_name_jp（書けない文字 U+0002 を含む）；"
+                "summit JA/HS-013: summit_name_jp（32767 字を超える）",
+            )
+        with self.subTest("d"):
+            features = self.fresh()
+            props_of(features, "peak", summit_code="JA/HS-A00")["summit_name"] = "=1+1"
+            props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = "\nMt D2"
+            ws = self.sheets(features)["サミット一覧"]
+            self.assertEqual(sheet_cell(ws, 2, "summit_code").value, "JA/HS-A00")
+            self.assertEqual(sheet_cell(ws, 2, "summit_name").value, "=1+1")
+            self.assertEqual(sheet_cell(ws, 2, "summit_name").data_type, "s")
+            self.assertEqual(sheet_cell(ws, 4, "summit_code").value, "JA/HS-010")
+            self.assertEqual(sheet_cell(ws, 4, "summit_name").value, "\nMt D2")
+        with self.subTest("e"):
+            features = self.fresh()
+            props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = "\x01" + "x" * 32768
+            self.assert_first_line(
+                features, XS2_HEAD + "summit JA/HS-010: summit_name（書けない文字 U+0001 を含む）"
+            )
+        with self.subTest("f"):
+            features = self.fresh()
+            swaps = {"JA/HS-A01": "JA/HS-A\ud800", "JA/HS-003": "JA/HS-\ud801"}
+            for f in features:
+                for name, value in f["properties"].items():
+                    if isinstance(value, str) and value in swaps:
+                        f["properties"][name] = swaps[value]
+            self.assert_first_line(
+                features,
+                XS2_HEAD
+                + "peak 35.20000000,138.20000000: summit_code（仮サミットコード、書けない文字 U+D800 を含む）；"
+                "summit JA/HS-010: dominant_peak_code（仮サミットコード、書けない文字 U+D800 を含む）；"
+                "summit JA/HS-011: dominant_peak_code（仮サミットコード、書けない文字 U+D800 を含む）；"
+                "peak 35.30000000,138.30000000: summit_code（書けない文字 U+D801 を含む）；"
+                "summit JA/HS-013: dominant_peak_code（書けない文字 U+D801 を含む）",
+            )
+
+    def test_ut_match_summits_067(self):  # trace: UT-match_summits-067
+        with self.subTest("a"):
+            features = self.fresh()
+            props_of(features, "peak", summit_code="JA/HS-A00")["summit_code"] = ""
+            self.assert_first_line(
+                features, XS1_HEAD + "peak 35.10000000,138.10000000: activation_zone が 0 個"
+            )
+        with self.subTest("b"):
+            features = self.fresh()
+            del props_of(features, "summit", summit_code="JA/HS-005")["review_group_id"]
+            self.assert_first_line(
+                features,
+                XS1_HEAD + "summit JA/HS-005: peak が 0 個、activation_zone が 0 個、"
+                "summit のプロパティ review_group_id が無い",
+            )
+        with self.subTest("c"):
+            features = self.fresh()
+            del props_of(features, "peak", summit_code="JA/HS-003")["summit_code"]
+            self.assert_first_line(
+                features,
+                XS1_HEAD + "peak 35.30000000,138.30000000: activation_zone が 0 個、summit が 0 個、"
+                "peak のプロパティ summit_code が無い",
+            )
+        with self.subTest("d"):
+            features = self.fresh()
+            geometry = {"type": "Point", "coordinates": [JN("138.1"), JN("35.1")]}
+            features.append({"type": "Feature", "geometry": dict(geometry)})
+            features.append(
+                {"type": "Feature", "properties": {"summit_code": "JA/HS-A00"}, "geometry": dict(geometry)}
+            )
+            self.assert_rows_of_063(self.sheets(features)["サミット一覧"])
+
+    def test_ut_match_summits_085(self):  # trace: UT-match_summits-085
+        cases = [
+            ("a", "a\rb", "書けない文字 U+000D を含む"),
+            ("b", "a\U0000fffeb", "書けない文字 U+FFFE を含む"),
+            ("c", "a\U0000ffffb", "書けない文字 U+FFFF を含む"),
+            ("d", "a\ud800b", "書けない文字 U+D800 を含む"),
+            ("e", "a\udc00b", "書けない文字 U+DC00 を含む"),
+            ("f", "a_x0041_b", "別の文字と読まれる字句 _x0041_ を含む"),
+            ("g", "a_X0041_b", "別の文字と読まれる字句 _X0041_ を含む"),
+            ("h", "a_x005F_b", "別の文字と読まれる字句 _x005F_ を含む"),
+            ("i", "_x0041_\x01", "書けない文字 U+0001 を含む"),
+            ("j", "_x0041_" + "x" * 32768, "別の文字と読まれる字句 _x0041_ を含む"),
+            ("k", "\x02a\x01", "書けない文字 U+0002 を含む"),
+            ("l", "\U0001f600" * 16384, "32767 字を超える"),
+            ("m", "x&amp;y", "別の文字と読まれる字句 &amp; を含む"),
+            ("n", "x&#65;y", "別の文字と読まれる字句 &#65; を含む"),
+            ("o", "x&#X41;y", "別の文字と読まれる字句 &#X41; を含む"),
+            ("p", "x&AMP;y", "別の文字と読まれる字句 &AMP; を含む"),
+            ("q", "x&#1A;y", "別の文字と読まれる字句 &#1A; を含む"),
+            ("r", "<![CDATA[A]]>", "別の文字と読まれる字句 <![CDATA[ を含む"),
+            ("s", "a&lt;b_x0041_", "別の文字と読まれる字句 &lt; を含む"),
+        ]
+        for label, value, why in cases:
+            with self.subTest(label):
+                features = self.fresh()
+                props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = value
+                self.assert_first_line(features, XS2_HEAD + f"summit JA/HS-010: summit_name（{why}）")
+
+    def test_ut_match_summits_086(self):  # trace: UT-match_summits-086
+        cases = [
+            ("a", "a\tb\nc"),
+            ("b", "\U0001f600" * 16383 + "x"),
+            ("c", "_x004g_"),
+            ("d", "ax005F_b"),
+            ("e", "\U0001f600"),
+            ("f", "\x7f\x85\U00002028\U0000feff\U0000fdd0\U0001fffe"),
+            ("g", "x&y &nbsp; &#; &#65 &amp <![cdata[ ]]> &#xG1;"),
+        ]
+        for label, value in cases:
+            with self.subTest(label):
+                features = self.fresh()
+                props_of(features, "summit", summit_code="JA/HS-010")["summit_name"] = value
+                ws = self.reload_file(self.sheets(features))["サミット一覧"]
+                (n,) = [n for n in range(2, 14) if sheet_cell(ws, n, "summit_code").value == "JA/HS-010"]
+                self.assertEqual(sheet_cell(ws, n, "summit_name").value, value)
 
 
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---

@@ -22,6 +22,7 @@ from typing import IO
 
 import cmp5_common
 import common
+import openpyxl
 import shapely
 import shapely.errors
 import shapely.geometry
@@ -83,6 +84,137 @@ _KIND_ORDER = {'unreadable_row': 0, 'unknown_id': 1, 'ambiguous_region': 2, 'unm
 _ATTRIBUTION = '地理院タイル（標高タイル）を加工して作成。出典: 国土地理院'
 _SOURCE_URL = 'https://maps.gsi.go.jp/development/ichiran.html'
 _LICENSE_URL = 'https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html'
+
+# XLSX（LLD 7.5.2）。列の名前と順（FR-012 の「出力カラム」の表の順）
+_SHEET_COLUMNS: tuple[str, ...] = (
+    'category',
+    'match_status',
+    'review_reason',
+    'review_group_id',
+    'review_decision',
+    'review_note',
+    'application_exclusion',
+    'exclusion_note',
+    'pending_match',
+    'pending_note',
+    'pending_return',
+    'stability',
+    'summit_code',
+    'summit_name',
+    'summit_name_jp',
+    'peak_lat',
+    'peak_lon',
+    'peak_elev',
+    'points',
+    'col_lat',
+    'col_lon',
+    'col_elev',
+    'prominence',
+    'key_col_resolved',
+    'col_margin_px',
+    'analysis_count',
+    'expected_count',
+    'sota_lat',
+    'sota_lon',
+    'sota_alt_m',
+    'sota_points',
+    'is_band_change_candidate',
+    'municipality',
+    'region_name',
+    'area_complete',
+    'dominant_peak_code',
+    'dominant_peak_dist_m',
+)
+# シートの名前と、「出典」の A1 の文（FR-012 の出典シートの文の全体）
+_SHEET_NAME = 'サミット一覧'
+_SOURCE_SHEET_NAME = '出典'
+_SOURCE_SHEET_TEXT = (
+    '地理院タイル（標高タイル）を加工して作成。出典: 国土地理院 (https://maps.gsi.go.jp/development/ichiran.html)'
+)
+# 数のセルの表示形式（ほかの数には付けない）
+_NUMBER_FORMATS = {
+    'peak_lat': '0.00000000',
+    'peak_lon': '0.00000000',
+    'col_lat': '0.00000000',
+    'col_lon': '0.00000000',
+    'peak_elev': '0.00',
+    'col_elev': '0.00',
+    'prominence': '0.00',
+    'dominant_peak_dist_m': '0.0',
+}
+# XLSX に値を変えずに書けない文字列（DEC199）: (1) 書けない文字、(2) 別の文字と読まれる字句、(3) UTF-16 の単位の上限
+_UNWRITABLE_CHAR_RE = re.compile(r'[\x00-\x08\x0b-\x1f\ud800-\udfff\U0000FFFE\U0000FFFF]')
+_ESCAPE_LEXEME_RE = re.compile(
+    r'_[xX][0-9A-Fa-f]{4}_'
+    r'|&(?:[Qq][Uu][Oo][Tt]|[Aa][Pp][Oo][Ss]|[Gg][Tt]|[Ll][Tt]|[Aa][Mm][Pp]|#[Xx]?[0-9A-Fa-f]+);'
+    r'|<!\[CDATA\['
+)
+_CELL_TEXT_MAX = 32767
+# 列の取り元。行の種類（'P'＝ピークの点、'A'＝ambiguous のサミットの点、'S'＝ほかのサミットの点）から
+# (取り元, 取るもの) か None（空にする列）へ
+_SHEET_SOURCES: dict[str, dict[str, tuple[str, str] | None]] = {
+    'category': {'P': ('self', 'category'), 'A': ('self', 'category'), 'S': ('self', 'category')},
+    'match_status': {'P': ('self', 'match_status'), 'A': ('self', 'match_status'), 'S': ('self', 'match_status')},
+    'review_reason': {'P': ('self', 'review_reason'), 'A': ('self', 'review_reason'), 'S': ('self', 'review_reason')},
+    'review_group_id': {
+        'P': ('self', 'review_group_id'),
+        'A': ('self', 'review_group_id'),
+        'S': ('self', 'review_group_id'),
+    },
+    'review_decision': {
+        'P': ('self', 'review_decision'),
+        'A': ('self', 'review_decision'),
+        'S': ('self', 'review_decision'),
+    },
+    'review_note': {'P': ('self', 'review_note'), 'A': ('self', 'review_note'), 'S': ('self', 'review_note')},
+    'application_exclusion': {
+        'P': ('self', 'application_exclusion'),
+        'A': ('self', 'application_exclusion'),
+        'S': ('self', 'application_exclusion'),
+    },
+    'exclusion_note': {
+        'P': ('self', 'exclusion_note'),
+        'A': ('self', 'exclusion_note'),
+        'S': ('self', 'exclusion_note'),
+    },
+    'pending_match': {'P': ('self', 'pending_match'), 'A': ('self', 'pending_match'), 'S': ('self', 'pending_match')},
+    'pending_note': {'P': ('self', 'pending_note'), 'A': ('self', 'pending_note'), 'S': ('self', 'pending_note')},
+    'pending_return': {
+        'P': ('self', 'pending_return'),
+        'A': ('self', 'pending_return'),
+        'S': ('self', 'pending_return'),
+    },
+    'stability': {'P': ('self', 'stability'), 'A': ('peak', 'stability'), 'S': None},
+    'summit_code': {'P': ('self', 'summit_code'), 'A': ('self', 'summit_code'), 'S': ('self', 'summit_code')},
+    'summit_name': {'P': ('self', 'summit_name'), 'A': ('self', 'summit_name'), 'S': ('self', 'summit_name')},
+    'summit_name_jp': {
+        'P': ('self', 'summit_name_jp'),
+        'A': ('self', 'summit_name_jp'),
+        'S': ('self', 'summit_name_jp'),
+    },
+    'peak_lat': {'P': ('self', 'lat'), 'A': ('peak', 'lat'), 'S': None},
+    'peak_lon': {'P': ('self', 'lon'), 'A': ('peak', 'lon'), 'S': None},
+    'peak_elev': {'P': ('self', 'peak_elev'), 'A': ('peak', 'peak_elev'), 'S': None},
+    'points': {'P': ('self', 'points'), 'A': ('peak', 'points'), 'S': None},
+    'col_lat': {'P': ('col', 'lat'), 'A': ('col', 'lat'), 'S': None},
+    'col_lon': {'P': ('col', 'lon'), 'A': ('col', 'lon'), 'S': None},
+    'col_elev': {'P': ('col', 'col_elev'), 'A': ('col', 'col_elev'), 'S': None},
+    'prominence': {'P': ('self', 'prominence'), 'A': ('peak', 'prominence'), 'S': None},
+    'key_col_resolved': {'P': ('self', 'key_col_resolved'), 'A': ('peak', 'key_col_resolved'), 'S': None},
+    'col_margin_px': {'P': ('col', 'col_margin_px'), 'A': ('col', 'col_margin_px'), 'S': None},
+    'analysis_count': {'P': ('self', 'analysis_count'), 'A': ('peak', 'analysis_count'), 'S': None},
+    'expected_count': {'P': ('self', 'expected_count'), 'A': ('peak', 'expected_count'), 'S': None},
+    'sota_lat': {'P': ('az_summit', 'lat'), 'A': ('self', 'lat'), 'S': ('self', 'lat')},
+    'sota_lon': {'P': ('az_summit', 'lon'), 'A': ('self', 'lon'), 'S': ('self', 'lon')},
+    'sota_alt_m': {'P': ('az_summit', 'sota_alt_m'), 'A': ('self', 'sota_alt_m'), 'S': ('self', 'sota_alt_m')},
+    'sota_points': {'P': ('az_summit', 'sota_points'), 'A': ('self', 'sota_points'), 'S': ('self', 'sota_points')},
+    'is_band_change_candidate': {'P': ('self', 'is_band_change_candidate'), 'A': None, 'S': None},
+    'municipality': {'P': ('self', 'municipality'), 'A': ('self', 'municipality'), 'S': ('self', 'municipality')},
+    'region_name': {'P': ('self', 'region_name'), 'A': ('self', 'region_name'), 'S': ('self', 'region_name')},
+    'area_complete': {'P': ('az', 'area_complete'), 'A': ('az', 'area_complete'), 'S': None},
+    'dominant_peak_code': {'P': None, 'A': ('self', 'dominant_peak_code'), 'S': ('self', 'dominant_peak_code')},
+    'dominant_peak_dist_m': {'P': None, 'A': ('self', 'dominant_peak_dist_m'), 'S': ('self', 'dominant_peak_dist_m')},
+}
 
 # モジュールの状態（LLD 7.5.2）
 _config_opt: str = ''  # メッセージの {config_opt}
@@ -2087,3 +2219,166 @@ def build_summit_features(
     lines.extend(_encode_json(f) + (',' if i < len(features) - 1 else '') for i, f in enumerate(features))
     lines.append(']}')
     return SummitFeatures(features, '\n'.join(lines) + '\n')
+
+
+def _index_features(features: list[dict]) -> dict[tuple[str, str, str], list[dict]]:
+    """(feature_type, 鍵の名前, 鍵の値) から、その鍵のフィーチャを features の順に並べたもの（LLD 7.5.3）。
+
+    空でない str の鍵だけを入れる（保留組の地形のフィーチャの summit_code は空文字で、別の行に結ばない）。
+    """
+    index: dict[tuple[str, str, str], list[dict]] = {}
+    for f in features:
+        props = f.get('properties')
+        if props is None or 'feature_type' not in props:
+            continue
+        for name in ('summit_code', 'review_group_id'):
+            key = props.get(name)
+            if isinstance(key, str) and key != '':
+                index.setdefault((props['feature_type'], name, key), []).append(f)
+    return index
+
+
+def _cell_text_problem(value: str) -> str | None:
+    """XLSX に値を変えずに書けない文字列（DEC199）なら、(1)・(2)・(3) の順に見て最初に当たったものの文。"""
+    m = _UNWRITABLE_CHAR_RE.search(value)
+    if m:
+        return f'書けない文字 U+{ord(m.group()):04X} を含む'
+    m = _ESCAPE_LEXEME_RE.search(value)
+    if m:
+        return f'別の文字と読まれる字句 {m.group()} を含む'
+    if len(value) + sum(1 for c in value if ord(c) > 0xFFFF) > _CELL_TEXT_MAX:
+        return '32767 字を超える'
+    return None
+
+
+def _write_cell(ws, row: int, col: int, value: object, number_format: str | None) -> None:
+    """1 つのセルを置く。値の検査は済んでいる（build_summit_sheets の手順 4）。"""
+    cell = ws.cell(row=row, column=col)
+    cell.value = value
+    if isinstance(value, str):
+        cell.data_type = 's'  # openpyxl は = で始まる文字列を式にするので、文字列に戻す
+    if number_format is not None:
+        cell.number_format = number_format
+
+
+def build_summit_sheets(features: list[dict]) -> openpyxl.Workbook:
+    """merged_summit.xlsx のシートを組み立てる（HLD 4.12.2 の 1〜5）。
+
+    止まるかどうかは、Workbook を作る前に、すべての行の値を控えて決める（XS1・XS2）。
+    """
+    # 1. 行を生む点
+    rows: list[tuple[str, dict]] = []
+    for f in features:
+        props = f.get('properties') or {}
+        feature_type, match_status = props.get('feature_type'), props.get('match_status')
+        if feature_type == 'peak' and match_status in ('new', 'dominant', 'matched'):
+            rows.append(('P', f))
+        elif feature_type == 'summit' and match_status in ('delete', 'unmatched'):
+            rows.append(('S', f))
+        elif feature_type == 'summit' and match_status == 'ambiguous':
+            rows.append(('A', f))
+    index = _index_features(features)
+
+    def link(kind: str, props: dict) -> tuple[dict[str, dict], list[str]]:
+        """2. 結んだ相手（取り元 → フィーチャ。1 個のものだけ）と、数が合わない相手の文。"""
+        if kind == 'S':
+            return {}, []
+        key_name = 'summit_code' if kind == 'P' else 'review_group_id'
+        wanted = [('col', 'key_col'), ('az', 'activation_zone')]
+        if kind == 'A':
+            wanted.insert(0, ('peak', 'peak'))
+        elif props['match_status'] == 'matched':
+            wanted.append(('az_summit', 'summit'))
+        linked: dict[str, dict] = {}
+        problems: list[str] = []
+        key = props.get(key_name)
+        for source, feature_type in wanted:
+            # 行を生む点の鍵が空文字か無ければ、相手を引かない（0 個）
+            found = index.get((feature_type, key_name, key), []) if key else []
+            if source == 'az_summit':
+                found = [f for f in found if f['properties'].get('match_status') == 'matched']
+            if len(found) == 1:
+                linked[source] = found[0]
+            elif found or source != 'col':  # key_col は 0 個でもよい
+                problems.append(f'{feature_type} が {len(found)} 個')
+        return linked, problems
+
+    def is_provisional(column: str, value: str) -> bool:
+        """仮サミットコードか（new・dominant のピークの summit_code と同じ値。SOTA サミットリスト CSV から来ない）。"""
+        return column in ('summit_code', 'dominant_peak_code') and any(
+            f['properties'].get('match_status') in ('new', 'dominant')
+            for f in index.get(('peak', 'summit_code', value), [])
+        )
+
+    # 2〜4. 行ごとに、置くセル (row, col, value, number_format) と問題を控える。ここでは Workbook を作らない
+    cells: list[tuple[int, int, object, str | None]] = []
+    unlinked: list[str] = []  # XS1 の、行を生む点ごとの文
+    unwritable: list[str] = []  # XS2 の、行を生む点ごとの文
+    for row, (kind, point) in enumerate(rows, start=2):
+        linked, link_problems = link(kind, point['properties'])
+        sources = {'self': point, **linked}
+        missing: list[str] = []
+        texts: list[str] = []
+        for col, column in enumerate(_SHEET_COLUMNS, start=1):
+            source = _SHEET_SOURCES[column][kind]
+            if source is None or source[0] not in sources:
+                continue
+            origin, name = source
+            f = sources[origin]
+            if name in ('lat', 'lon'):
+                value = f['geometry']['coordinates'][1 if name == 'lat' else 0]
+            elif name in f['properties']:
+                value = f['properties'][name]
+            else:
+                missing.append(f'{f["properties"].get("feature_type", origin)} のプロパティ {name} が無い')
+                continue
+            if value is None or value == '':
+                continue
+            if isinstance(value, bool):  # int より先に見る
+                value = 'true' if value else 'false'
+            elif isinstance(value, cmp5_common.JsonNumber):
+                value = decimal.Decimal(value.text)
+            if isinstance(value, str):
+                problem = _cell_text_problem(value)
+                if problem is not None:
+                    mark = '仮サミットコード、' if is_provisional(column, value) else ''
+                    texts.append(f'{column}（{mark}{problem}）')
+                    continue
+                cells.append((row, col, value, None))
+            else:
+                cells.append((row, col, value, _NUMBER_FORMATS.get(column)))
+        if kind == 'P':
+            lon, lat = point['geometry']['coordinates'][:2]
+            what = f'peak {lat.text},{lon.text}'
+        else:
+            what = f'summit {point["properties"].get("summit_code", "?")}'
+        if link_problems or missing:
+            unlinked.append(f'{what}: {"、".join(link_problems + missing)}')
+        if texts:
+            unwritable.append(f'{what}: {"、".join(texts)}')
+    # 5. 止まる。プログラムの誤り（XS1）を先に直すため、両方に当たるときは XS1 だけを出す
+    if unlinked:
+        _stop(
+            f'XLSX の行を結べないか、取り元のプロパティが無い: {"；".join(unlinked)}',
+            'プログラムの欠陥として起票して調べる。このメッセージを添える',
+        )
+    if unwritable:
+        _stop(
+            f'XLSX に値を変えずに書けない文字列がある: {"；".join(unwritable)}',
+            '当たった列の値の出どころの入力のファイル（summit_code・dominant_peak_code・summit_name は'
+            ' SOTA サミットリスト CSV、summit_name_jp は SOTA 既存サミット GeoJSON）を確かめて直してから、'
+            f'{_rerun4()}。'
+            '列が municipality か region_name のとき（行政区域データの値）と、理由が仮サミットコードで始まるとき'
+            '（地域の GeoJSON の assoc・area_code から作る値）は、直さず、プログラムの欠陥として起票して調べる。'
+            'このメッセージを添える',
+        )
+    # 6. シートを組み立てる
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = _SHEET_NAME
+    for col, column in enumerate(_SHEET_COLUMNS, start=1):
+        _write_cell(ws, 1, col, column, None)
+    for row, col, value, number_format in cells:
+        _write_cell(ws, row, col, value, number_format)
+    _write_cell(wb.create_sheet(_SOURCE_SHEET_NAME), 1, 1, _SOURCE_SHEET_TEXT, None)
+    return wb
