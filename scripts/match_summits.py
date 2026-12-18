@@ -62,6 +62,10 @@ _REASON_ELEV = '変更後の標高が数として読めない'
 _REASON_DATE = '申請日が読めない'
 _REASON_UPDATE = 'Update の日付が読めない'
 
+# 照合と採番（LLD 7.5.2）。地域に入らないピークのアソシエーションとエリアの値と、接頭の文字 1 つが受け持つ連番の数
+_ZZ = 'ZZ'
+_CODE_PER_PREFIX = 100
+
 # モジュールの状態（LLD 7.5.2）
 _config_opt: str = ''  # メッセージの {config_opt}
 _outputs_placed: bool = False  # write_summit_outputs が 2 つ目の置き換えまで済ませた
@@ -393,6 +397,20 @@ def _redo() -> str:
 def _rerun4() -> str:
     """メッセージの {rerun4}。--phase 4 は引数なので、{config_opt} はその後ろに入れる。"""
     return f'scripts/run_pipeline.sh --phase 4{_config_opt} を起動し直す'
+
+
+def _loggable(text: str) -> str:
+    """ログに書けない字を逃がす（LLD 7.5.3 の前置き）。対になっていないサロゲートを \\uXXXX の 6 字の ASCII にする。"""
+    return text.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _cmp1() -> str:
+    """メッセージの {cmp1}（地域と市区町村の GeoJSON が無いときの案内）。"""
+    return (
+        f'venv/bin/python3 scripts/preprocess_boundaries.py{_config_opt} で地域と市区町村の GeoJSON を作り'
+        '（無いファイルがあれば --rebuild が無くても作り直す）、'
+        f'venv/bin/python3 scripts/fetch_tiles.py{_config_opt} を起動して取得完了の記録を作り直してから、{_redo()}'
+    )
 
 
 def _cmp1_rebuild() -> str:
@@ -1230,3 +1248,111 @@ def match_delete_zones(
         pixel: 'dominant' if pixel in chosen else 'new' for pixel in peaks if pixel not in activation.peak_summits
     }
     return DeleteMatch(summit_status, dominant, peak_status, unmatched)
+
+
+# --- 照合と採番 ---
+
+
+def _region_points(
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], summits: list[Summit]
+) -> list[LocatePoint]:
+    """所在地を調べる点の並び（ピーク → 陸のコル → サミット）。"""
+    points = [
+        LocatePoint('peak', pixel, row.values['peak_lat'], row.values['peak_lon']) for pixel, row in peaks.items()
+    ]
+    for pixel, row in peaks.items():
+        v = row.values
+        # 海面確定のコルは位置を持たず緯度経度が 0 になる。片方だけ 0 のコルは入れない。値で比べる
+        if (
+            v['key_col_resolved'] == 'true'
+            and decimal.Decimal(v['col_lat']) != 0
+            and decimal.Decimal(v['col_lon']) != 0
+        ):
+            points.append(LocatePoint('col', pixel, v['col_lat'], v['col_lon']))
+    points.extend(LocatePoint('summit', s.code, s.lat, s.lon) for s in summits)
+    return points
+
+
+def _first_covering(index: SpatialIndex, point: shapely.Point) -> int | None:
+    """点を覆う（境界の上を含む）形のうち、ファイルの順（添字の昇順）の最初の添字。無ければ None。"""
+    for i in sorted(index.tree.query(point).tolist()):
+        if shapely.covers(index.tree.geometries[i], point):
+            return i
+    return None
+
+
+def locate_regions(points: list[LocatePoint], boundaries: Boundaries, indexes: SpatialIndexes) -> RegionMatch:
+    """点の地域と市区町村を調べる。警告は出さず、入らなかった点を outside に並べて返す。"""
+    locations: dict[tuple[str, object], Location] = {}
+    outside: list[OutsidePoint] = []
+    for point in points:
+        shape = shapely.Point(float(point.lon), float(point.lat))  # 元の緯度経度の点（画素の中心ではない）
+        layers: list[str] = []
+        region: RegionFeature | None = None
+        municipality = ''
+        if boundaries.regions is not None:  # None は照合しない（BN1・BN2 が受け持つ）
+            found = _first_covering(indexes.regions, shape)
+            if found is None:
+                layers.append('地域')
+            else:
+                region = boundaries.regions[indexes.regions.keys[found]]
+        if boundaries.municipalities is not None:
+            found = _first_covering(indexes.municipalities, shape)
+            if found is None:
+                layers.append('市区町村')
+            else:
+                municipality = boundaries.municipalities[indexes.municipalities.keys[found]].municipality
+        if layers:
+            outside.append(OutsidePoint(point, tuple(layers)))
+        locations[(point.kind, point.key)] = Location(region, municipality)
+    return RegionMatch(locations, outside)
+
+
+def _code_key(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], pixel: tuple[int, int]) -> tuple:
+    """採番の順の key。降順は copy_negate で作る（単項の - は 28 桁で丸まり、差が潰れる）。"""
+    v = peaks[pixel].values
+    elev = decimal.Decimal(v['peak_elev']).copy_negate()
+    lat = decimal.Decimal(v['peak_lat']).copy_negate()
+    lon = decimal.Decimal(v['peak_lon'])
+    if v['key_col_resolved'] == 'true':
+        return (elev, 0, decimal.Decimal(v['prominence']).copy_negate(), lat, lon)
+    return (elev, 1, decimal.Decimal(0), lat, lon)
+
+
+def assign_provisional_codes(
+    peak_status: dict[tuple[int, int], str],
+    peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow],
+    locations: dict[tuple[str, object], Location],
+    max_prefix: str,
+    regions_missing: bool,
+) -> dict[tuple[int, int], str]:
+    """new・dominant のピークに、エリアごとに仮サミットコードを付ける。連番が上限を超えるエリアは PN1・PN2 で止まる。"""
+    areas: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    for pixel in peak_status:
+        region = locations[('peak', pixel)].region
+        area = (region.assoc, region.area_code) if region is not None else (_ZZ, _ZZ)
+        areas.setdefault(area, []).append(pixel)
+    limit = (ord(max_prefix) - ord('A') + 1) * _CODE_PER_PREFIX
+    exceeded = [
+        (f'{assoc}/{area_code}', len(pixels)) for (assoc, area_code), pixels in areas.items() if len(pixels) > limit
+    ]
+    if exceeded:  # すべてのエリアを数え終えてから、超えたエリアをすべて挙げて止まる
+        listing = '、'.join(
+            f'{name}（{count} 件、上限を {count - limit} 件超える）' for name, count in sorted(exceeded)
+        )
+        if regions_missing:
+            what = (
+                '地域の GeoJSON が無いため、すべてのピークが ZZ のエリアに入り、仮サミットコードの連番が上限を超える'
+                f'（provisional_code_max_prefix={max_prefix}、1 エリアの上限 {limit} 件）: {listing}'
+            )
+            _stop(_loggable(what), _cmp1())
+        what = (
+            '仮サミットコードの連番が上限を超えるエリアがある'
+            f'（provisional_code_max_prefix={max_prefix}、1 エリアの上限 {limit} 件）: {listing}'
+        )
+        _stop(_loggable(what), f'provisional_code_max_prefix を上げてから、{_rerun4()}')
+    codes: dict[tuple[int, int], str] = {}
+    for (assoc, area_code), pixels in areas.items():
+        for i, pixel in enumerate(sorted(pixels, key=lambda p: _code_key(peaks, p))):
+            codes[pixel] = f'{assoc}/{area_code}-{chr(ord("A") + i // _CODE_PER_PREFIX)}{i % _CODE_PER_PREFIX:02d}'
+    return {pixel: codes[pixel] for pixel in peak_status}

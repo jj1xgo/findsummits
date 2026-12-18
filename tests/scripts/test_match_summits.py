@@ -1677,6 +1677,259 @@ class MatchDeleteZonesTest(SameProcessTest):
             self.assertEqual(got.peak_status, {K1: "new"})
 
 
+class RegionPointsTest(SameProcessTest):
+    def test_ut_match_summits_031(self):  # trace: UT-match_summits-031
+        peaks = {
+            K1: mrow(2, "35.1", "138.1", "1000", "10", "true", "35.0", "138.0"),
+            K2: mrow(3, "35.2", "138.2", "900", "9", "true", "0.0", "0.0"),
+            K3: mrow(4, "35.3", "138.3", "800", "8", "true", "0", "0.00000000"),
+            (4, 4): mrow(5, "35.4", "138.4", "700", "", "false", "35.1", "138.1"),
+            (5, 5): mrow(6, "35.5", "138.5", "600", "7", "true", "0", "138.0"),
+            (6, 6): mrow(7, "35.6", "138.6", "500", "6", "true", "35.0", "0.00"),
+        }
+        summits = [smt("JA/HS-001", "35.05", "138.05", 3), smt("JA/HS-002", "36", "139", 4)]
+        got = self.assert_returns(match_summits._region_points, peaks, summits)
+        L = match_summits.LocatePoint
+        self.assertEqual(
+            got,
+            [
+                L("peak", K1, "35.1", "138.1"),
+                L("peak", K2, "35.2", "138.2"),
+                L("peak", K3, "35.3", "138.3"),
+                L("peak", (4, 4), "35.4", "138.4"),
+                L("peak", (5, 5), "35.5", "138.5"),
+                L("peak", (6, 6), "35.6", "138.6"),
+                L("col", K1, "35.0", "138.0"),
+                L("summit", "JA/HS-001", "35.05", "138.05"),
+                L("summit", "JA/HS-002", "36", "139"),
+            ],
+        )
+        self.assertEqual(len(got), 9)
+        self.assertEqual([p.key for p in got if p.kind == "col"], [K1])
+
+    def ut032_input(self):
+        r1 = match_summits.RegionFeature("JA", "HS", "広島県", {})
+        r2 = match_summits.RegionFeature("JA", "YN", "山梨県", {})
+        m1 = match_summits.MunicipalityFeature("廿日市市", "34210", {})
+        regions = sindex((0, shapely.box(0, 0, 10, 10)), (1, shapely.box(5, 5, 15, 15)))
+        municipalities = sindex((0, shapely.box(0, 0, 8, 8)))
+        L = match_summits.LocatePoint
+        points = [
+            L("peak", K1, "5", "10"),
+            L("peak", K2, "12", "12"),
+            L("summit", "JA/HS-001", "20", "20"),
+            L("col", K1, "9", "12"),
+            L("peak", K3, "3", "3"),
+        ]
+        return r1, r2, m1, regions, municipalities, points
+
+    def test_ut_match_summits_032(self):  # trace: UT-match_summits-032
+        r1, r2, m1, regions, municipalities, points = self.ut032_input()
+        boundaries = match_summits.Boundaries([r1, r2], [m1], [])
+        indexes = match_summits.SpatialIndexes(None, None, regions, municipalities)
+        got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
+        Loc = match_summits.Location
+        self.assertEqual(
+            list(got.locations),
+            [("peak", K1), ("peak", K2), ("summit", "JA/HS-001"), ("col", K1), ("peak", K3)],
+        )
+        self.assertEqual(
+            list(got.locations.values()),
+            [Loc(r1, ""), Loc(r2, ""), Loc(None, ""), Loc(r2, ""), Loc(r1, "廿日市市")],
+        )
+        Out = match_summits.OutsidePoint
+        self.assertEqual(
+            got.outside,
+            [
+                Out(points[0], ("市区町村",)),
+                Out(points[1], ("市区町村",)),
+                Out(points[2], ("地域", "市区町村")),
+                Out(points[3], ("市区町村",)),
+            ],
+        )
+
+    def test_ut_match_summits_033(self):  # trace: UT-match_summits-033
+        r1, r2, m1, regions, municipalities, points = self.ut032_input()
+        Loc = match_summits.Location
+        Out = match_summits.OutsidePoint
+        with self.subTest("a"):
+            boundaries = match_summits.Boundaries(None, None, [])
+            indexes = match_summits.SpatialIndexes(None, None, None, None)
+            got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
+            self.assertEqual(len(got.locations), 5)
+            self.assertEqual(list(got.locations.values()), [Loc(None, "")] * 5)
+            self.assertEqual(got.outside, [])
+        with self.subTest("b"):
+            boundaries = match_summits.Boundaries([r1], None, [])
+            indexes = match_summits.SpatialIndexes(None, None, sindex((0, shapely.box(0, 0, 10, 10))), None)
+            got = self.assert_returns(match_summits.locate_regions, points[:3], boundaries, indexes)
+            self.assertEqual(list(got.locations.values()), [Loc(r1, ""), Loc(None, ""), Loc(None, "")])
+            self.assertEqual(got.outside, [Out(points[1], ("地域",)), Out(points[2], ("地域",))])
+        with self.subTest("c"):
+            boundaries = match_summits.Boundaries([r1, r2], [m1], [])
+            indexes = match_summits.SpatialIndexes(None, None, regions, municipalities)
+            got = self.assert_returns(match_summits.locate_regions, [], boundaries, indexes)
+            self.assertEqual(got, match_summits.RegionMatch({}, []))
+        with self.subTest("d"):
+            boundaries = match_summits.Boundaries([], [], [])
+            empty = match_summits.SpatialIndex(shapely.STRtree([]), [])
+            indexes = match_summits.SpatialIndexes(None, None, empty, empty)
+            got = self.assert_returns(match_summits.locate_regions, points[:1], boundaries, indexes)
+            self.assertEqual(list(got.locations.values()), [Loc(None, "")])
+            self.assertEqual(got.outside, [Out(points[0], ("地域", "市区町村"))])
+
+
+def cmp1():
+    """LLD 7.5.4 の {cmp1}（{config_opt} は空）。"""
+    return (
+        "venv/bin/python3 scripts/preprocess_boundaries.py で地域と市区町村の GeoJSON を作り"
+        "（無いファイルがあれば --rebuild が無くても作り直す）、"
+        f"venv/bin/python3 scripts/fetch_tiles.py を起動して取得完了の記録を作り直してから、{REDO}"
+    )
+
+
+def pn1_what(listing):
+    """LLD 7.5.4 の PN1 の 1 行目（prefix は A、上限 100 件）。"""
+    return (
+        "仮サミットコードの連番が上限を超えるエリアがある（provisional_code_max_prefix=A、1 エリアの上限 100 件）: "
+        f"{listing}"
+    )
+
+
+def pn2_what(listing):
+    """LLD 7.5.4 の PN2 の 1 行目（prefix は A、上限 100 件）。"""
+    return (
+        "地域の GeoJSON が無いため、すべてのピークが ZZ のエリアに入り、仮サミットコードの連番が上限を超える"
+        f"（provisional_code_max_prefix=A、1 エリアの上限 100 件）: {listing}"
+    )
+
+
+class AssignProvisionalCodesTest(SameProcessTest):
+    def ut034_input(self, rows, locations=None):
+        """rows は (画素, peak_lat, peak_lon, 標高, prominence, key_col_resolved, peak_status の値) の並び。"""
+        rh = match_summits.RegionFeature("JA", "HS", "広島県", {})
+        peaks = {r[0]: mrow(n + 2, r[1], r[2], r[3], r[4], r[5]) for n, r in enumerate(rows)}
+        status = {r[0]: r[6] for r in rows}
+        located = {("peak", r[0]): match_summits.Location(rh, "") for r in rows}
+        located.update(locations or {})
+        return status, peaks, located
+
+    def test_ut_match_summits_034(self):  # trace: UT-match_summits-034
+        rows = [
+            (K1, "35.10000000", "138.10000000", "1000", "50", "true", "new"),
+            (K2, "35.20000000", "138.20000000", "1000", "60", "true", "dominant"),
+            (K3, "35.30000000", "138.30000000", "1000", "", "false", "new"),
+            ((4, 4), "35.40000000", "138.40000000", "1100", "10", "true", "new"),
+            ((5, 5), "35.20000000", "138.10000000", "1000", "60", "true", "new"),
+        ]
+        with self.subTest("a"):
+            status, peaks, located = self.ut034_input(rows)
+            got = self.assert_returns(match_summits.assign_provisional_codes, status, peaks, located, "A", False)
+            self.assertEqual(
+                list(got.items()),
+                [
+                    (K1, "JA/HS-A03"),
+                    (K2, "JA/HS-A02"),
+                    (K3, "JA/HS-A04"),
+                    ((4, 4), "JA/HS-A00"),
+                    ((5, 5), "JA/HS-A01"),
+                ],
+            )
+        with self.subTest("b"):
+            outside = match_summits.Location(None, "")
+            status, peaks, located = self.ut034_input(rows, {("peak", K3): outside, ("peak", (5, 5)): outside})
+            got = self.assert_returns(match_summits.assign_provisional_codes, status, peaks, located, "A", False)
+            self.assertEqual(
+                got,
+                {K1: "JA/HS-A02", K2: "JA/HS-A01", K3: "ZZ/ZZ-A01", (4, 4): "JA/HS-A00", (5, 5): "ZZ/ZZ-A00"},
+            )
+        with self.subTest("c"):
+            _, peaks, located = self.ut034_input(rows)
+            got = self.assert_returns(match_summits.assign_provisional_codes, {}, peaks, located, "A", False)
+            self.assertEqual(got, {})
+        with self.subTest("d"):
+            two = [
+                (K1, "35.10000000", "138.10000000", "1000", "60", "true", "new"),
+                (K2, "35.20000000", "138.10000000", "1000", "60", "true", "new"),
+            ]
+            status, peaks, located = self.ut034_input(two)
+            got = self.assert_returns(match_summits.assign_provisional_codes, status, peaks, located, "A", False)
+            self.assertEqual(list(got.items()), [(K1, "JA/HS-A01"), (K2, "JA/HS-A00")])
+
+    def many(self, locations):
+        """ピーク (i, i)。locations は i 番目の Location の並び。(peak_status, ピークの表, locations) を返す。"""
+        peaks = {(i, i): mrow(i + 2, "35.10000000", "138.10000000", str(5000 - i), "1") for i in range(len(locations))}
+        status = {pixel: "new" for pixel in peaks}
+        return status, peaks, {("peak", pixel): loc for pixel, loc in zip(peaks, locations, strict=True)}
+
+    def test_ut_match_summits_035(self):  # trace: UT-match_summits-035
+        rh = match_summits.RegionFeature("JA", "HS", "広島県", {})
+        ry = match_summits.RegionFeature("JA", "YN", "山梨県", {})
+        rj = match_summits.RegionFeature("J\ud800", "HS", "広島県", {})
+        rk = match_summits.RegionFeature("Ja", "HS", "広島県", {})
+        loc = match_summits.Location
+        act = match_summits.assign_provisional_codes
+        retry = f"provisional_code_max_prefix を上げてから、{RERUN4}"
+        with self.subTest("a"):
+            got = self.assert_returns(act, *self.many([loc(rh, "")] * 100), "A", False)
+            self.assertEqual(got[(0, 0)], "JA/HS-A00")
+            self.assertEqual(got[(99, 99)], "JA/HS-A99")
+        with self.subTest("b"):
+            got = self.assert_returns(act, *self.many([loc(rh, "")] * 101), "B", False)
+            self.assertEqual(got[(99, 99)], "JA/HS-A99")
+            self.assertEqual(got[(100, 100)], "JA/HS-B00")
+        with self.subTest("c"):
+            self.assert_stops(
+                act,
+                (*self.many([loc(rh, "")] * 101), "A", False),
+                1,
+                pn1_what("JA/HS（101 件、上限を 1 件超える）"),
+                retry,
+            )
+        two_areas = "JA/HS（101 件、上限を 1 件超える）、JA/YN（102 件、上限を 2 件超える）"
+        with self.subTest("d"):
+            self.assert_stops(
+                act,
+                (*self.many([loc(rh, "")] * 101 + [loc(ry, "")] * 102), "A", False),
+                1,
+                pn1_what(two_areas),
+                retry,
+            )
+        with self.subTest("e"):
+            self.assert_stops(
+                act,
+                (*self.many([loc(None, "")] * 101), "A", True),
+                1,
+                pn2_what("ZZ/ZZ（101 件、上限を 1 件超える）"),
+                cmp1(),
+            )
+        with self.subTest("f"):
+            self.assert_stops(
+                act,
+                (*self.many([loc(ry, "")] * 102 + [loc(rh, "")] * 101), "A", False),
+                1,
+                pn1_what(two_areas),
+                retry,
+            )
+        with self.subTest("g"):
+            args = (*self.many([loc(rj, "")] * 101 + [loc(rk, "")] * 101), "A", False)
+            listing = "Ja/HS（101 件、上限を 1 件超える）、J\\ud800/HS（101 件、上限を 1 件超える）"
+            self.assert_stops(act, args, 1, pn1_what(listing), retry)
+            _, _, _, err = self.call(act, *args)
+            err.encode("utf-8")  # 例外を上げない
+
+    def test_ut_match_summits_036(self):  # trace: UT-match_summits-036
+        rh = match_summits.RegionFeature("JA", "HS", "広島県", {})
+        peaks = {
+            K1: mrow(2, "35.20000000", "138.20000000", "1000.0000000000000000000000001", "1"),
+            K2: mrow(3, "35.10000000", "138.10000000", "1000.0000000000000000000000002", "1"),
+        }
+        status = {K1: "new", K2: "dominant"}
+        located = {("peak", K1): match_summits.Location(rh, ""), ("peak", K2): match_summits.Location(rh, "")}
+        got = self.assert_returns(match_summits.assign_provisional_codes, status, peaks, located, "A", False)
+        self.assertEqual(got, {K1: "JA/HS-A01", K2: "JA/HS-A00"})
+
+
 # --- 入力ファイルの開き方（UT 7.5 082。UT 1.2「入力ファイルの開き方の置き方」の「子で関数を呼ぶ形」） ---
 
 
