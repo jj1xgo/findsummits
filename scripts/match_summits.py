@@ -2558,9 +2558,10 @@ def _peak_text(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], pixel: t
 
 
 def _warn_boundaries(boundaries: Boundaries) -> None:
-    """BN1・BN2（Boundaries.warnings の順）。2 行目は {cmp1}。"""
-    for _symbol, text in boundaries.warnings:
-        common.log_warning(text, _cmp1())
+    """BN1・BN2（Boundaries.warnings の順）。2 行目は組の記号で選ぶ。"""
+    actions = {'BN1': _cmp1(), 'BN2': _cmp1()}
+    for symbol, text in boundaries.warnings:
+        common.log_warning(text, actions[symbol])
 
 
 def _warn_overlaps(activation: ActivationMatch, peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow]) -> None:
