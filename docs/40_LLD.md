@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-10-18 |
-| 最終更新日 | 2026-12-17 |
+| 最終更新日 | 2026-12-18 |
 | ステータス | 確定 |
 | 参照 HLD | [`30_HLD.md`](30_HLD.md) |
 
@@ -5188,13 +5188,13 @@ dominant_peak = min(candidates, key=key)
 
 **`Workbook` を返す（Ruling）**: [HLD 3.5.3](30_HLD.md#353-関数)の表は返すものを「シートの行」とするが、処理の正本の欄が [HLD 4.12.2](30_HLD.md#4122-処理の流れ)の 1〜5 で、4「セルを書く」のセルの型と表示形式と 5「シートを組み立てる」のシートの名前と文までがこの関数の受け持ち。それを運ぶ形を `openpyxl.Workbook` にして、`write_summit_outputs` は保存だけにする。UT がセルの `data_type` と `number_format` を直接確かめられる。**結ぶ相手は、自分が作ったフィーチャから探す**（[HLD 4.9.2](30_HLD.md#492-処理の流れ)の 5 の「結び付かない行」、[DEC114](30_HLD.md#4124-設計判断)「結び付かない行があればエクスポートを止める」）。`Attributes` や判定の結果から行を直接作らない。文書のプロパティ（作成日時など）は触らない（`openpyxl` の既定のまま。[DEC200](30_HLD.md#534-設計判断)「XLSX の文書のプロパティは内容に入れない」）。列の幅・書式・固定の枠も触らない（[HLD](30_HLD.md#4122-処理の流れ)に定めが無く、DEC111 の同値の試験がセルの値と表示形式とシートの名前と順を比べるため）。
 
-止まり方は、結べない行か取り元のプロパティが無いものを XS1、値を変えずに書けない文字列を XS2 で止まる（[7.5.4](#754-メッセージ文面)。どちらも `common.log_error` の後に `sys.exit(common.EXIT_ERROR)`。書き出しの前なので、[DEC93](30_HLD.md#494-設計判断)「入力の誤りは書かずに止め、不備ゲートは書いて止める」と同じく何も書かずに止まる）。
+止まり方は、結べない行か取り元のプロパティが無いものを XS1、値を変えずに書けない文字列を XS2 で止まる（[7.5.4](#754-メッセージ文面)。どちらも `common.log_error` の後に `sys.exit(common.EXIT_ERROR)`。書き出しの前なので、[DEC93](30_HLD.md#494-設計判断)「入力の誤りは書かずに止め、不備ゲートは書いて止める」と同じく何も書かずに止まる）。止まるかどうかは、`Workbook` を作る前に、すべての行の値を控えて決める（手順 4・5）。`Workbook` を作ってセルを置くのは、止まらないと決まった後の手順 6 だけにする（セルを置きながら検査すると、書けない文字列を `openpyxl` に渡す前に止められない）。
 
 内部の関数（モジュールの最上位）:
 
 - `_index_features(features: list[dict]) -> dict[tuple[str, str, str], list[dict]]`: 鍵は `(feature_type, 鍵の名前, 鍵の値)`、鍵の名前は `'summit_code'` と `'review_group_id'`。値は、その鍵のフィーチャを `features` の順に並べた `list`。**鍵の扱い**: 鍵の値が空でない `str` のフィーチャだけを入れる（保留組の地形のフィーチャは `summit_code` が空文字なので、ピークの点の行の索引に入らない。入れると、保留組が 1 組のとき空文字の鍵で別の行に黙って結ばれる）。フィーチャに `properties`・`feature_type` が無いときは `KeyError` にせず、索引に入れない。
 - `_cell_text_problem(value: str) -> str | None`: [DEC199](30_HLD.md#4124-設計判断)「XLSX に値を変えずに書けない文字列で止める」の (1)・(2)・(3) の順に見て、最初に当たったものの文を返す。(1) `m = _UNWRITABLE_CHAR_RE.search(value)` が当たれば `f'書けない文字 U+{ord(m.group()):04X} を含む'`。(2) `m = _ESCAPE_LEXEME_RE.search(value)` が当たれば `f'別の文字と読まれる字句 {m.group()} を含む'`。(3) `len(value) + sum(1 for c in value if ord(c) > 0xFFFF) > _CELL_TEXT_MAX`（UTF-16 の単位の数。対のサロゲートで書く文字を 2 に数える）なら `'32767 字を超える'`。どれでもなければ `None`。`search` は値の先頭から探すので、(1)(2) は値の中で最初に当たったものになる。
-- `_write_cell(ws, row: int, col: int, value: object, number_format: str | None) -> str | None`: セルを書く（手順 4）。文字列が書けないときは、書かずに `_cell_text_problem` の文を返し（呼ぶ側が問題として控える）、書いたときと空のセルのときは `None` を返す。
+- `_write_cell(ws, row: int, col: int, value: object, number_format: str | None) -> None`: 手順 6 で、1 つのセルを置く。`cell = ws.cell(row=row, column=col)`、`cell.value = value`。`value` が `str` なら続けて `cell.data_type = 's'`（手順 6 の Ruling）、`number_format` が `None` でなければ `cell.number_format = number_format`。渡されるのは、手順 4 で変換と `_cell_text_problem` の検査を済ませて控えた値と、見出しと「出典」の文（どれも `_cell_text_problem` に当たらない定数）だけなので、この関数は検査せず、何も返さない。
 
 手順:
 
@@ -5206,10 +5206,15 @@ dominant_peak = min(candidates, key=key)
    - 行を生む点自身の鍵（`'P'` の行の `summit_code`、`'A'` の行の `review_group_id`）が空文字か、鍵のプロパティが無いときは、相手を引かず、結ぶ相手が 0 個の問題として控える（1 個が要るものについて）。
    - 数が合わない行（`key_col` が 2 個以上、ほかが 0 個か 2 個以上）は、行を生む点ごとの問題として控える。
 3. **列の値を取る**（4.12.2 の 3）。列の順（`_SHEET_COLUMNS`）に、その行の種類の `_SHEET_SOURCES[列][種類]` を引く。`None` の列と、取り元のフィーチャが 0 個の列（`key_col` が 0 個の `'col'` の列、`matched` でないピークの行の `'az_summit'` の列）は空にする。取り元のフィーチャが 1 個なら、取るものがプロパティの名前なら `properties[名前]`、`'lat'`・`'lon'` なら `geometry['coordinates']` の 2 番目・1 番目（`JsonNumber`）を取る。結ぶ相手が数が合わなかったものは、値を取らない。**取り元のフィーチャのプロパティに名前が無い**ときは、問題として控える（値が `None` か空文字なのは、無いことに当たらない）。
-4. **セルを書く**（4.12.2 の 4、[DEC112](30_HLD.md#4124-設計判断)「空文字と null はどちらも空のセルにする」、[DEC104](30_HLD.md#494-設計判断)）。`_write_cell` は、値が `None` か空文字か、3 で空とした列は、セルを置かない（`ws.cell` を呼ばない）。`bool` は文字列の `true`・`false` にする（`bool` は `int` の子なので、`int` より先に見る。逆にすると数のセル 1・0 になる）。`cmp5_common.JsonNumber` は `decimal.Decimal(v.text)` の数のセルにする。`int`・`float` はそのまま数のセルにする。表示形式は `_NUMBER_FORMATS` の列だけに付ける（数のセルにだけ。ほかの数には付けない）。`str`（`bool` の文字列を含む）は、置く前に `_cell_text_problem` を見て、当たれば問題として控える。置くときは `cell.value = s` の後に `cell.data_type = 's'` にする（**Ruling**: `openpyxl` は `=` で始まる文字列を式として書く〈`data_type` が `'f'`〉。[FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定)の「登録変更リスト由来の文字列は…コードとして実行しない」と同じ扱いを、SOTA サミットリストの名前などにも当てる。見出しと「出典」の文にも同じ）。LF とタブは文字列のまま残す（CR は DEC199 の (1) に当たり、書かずに止まる）。
-   - **書けない文字列で止める（[DEC199](30_HLD.md#4124-設計判断)「XLSX に値を変えずに書けない文字列で止める」）**: `openpyxl` 3.1.5 は、制御文字（CR を除く）を含む文字列で `IllegalCharacterError` を上げ、CR は書いても読み返すと LF になり、U+FFFE・U+FFFF・対になっていないサロゲートでは XML として壊れたファイルを書き、32,768 字以上の文字列は代入の時に黙って 32,767 字に切り詰め、`_x0041_` の形の字句は字句のまま書く（SheetJS で読むと別の文字になる）。文字参照の形と `<![CDATA[` は書いて読み返せるが、ブラウザの一覧と範囲をそろえるので止める（SheetJS で書いて SheetJS で読むと別の値になる）。値を黙って変えず、例外の生の出力にもしないよう、すべての行を見てから XS2 で止まる（UTF-16 の単位で 32,767 ちょうどは書ける）。2026-11-03 の jj1xgo の暫定の決定を、2026-12-10 に [ADR-SRS-092](decisions/ADR-SRS-092-stop-on-text-unwritable-to-xlsx.md) で正式にした。
-5. **止まる**。手順 2〜4 で控えた問題がすべての行を見た後に 1 つ以上あれば、XS1 の問題（結べない相手と取り元のプロパティ）があれば XS1 だけを、なければ XS2 を出して止まる（プログラムの誤りを先に直すため。XS1 と XS2 の両方に当たるときは XS1 だけ）。当たったものは省かずすべて並べる（[HLD 4.9.3](30_HLD.md#493-異常系)の「すべて」。件数と最初の数件にしない）。並びは行を生む点の順、同じ点の中は列の順（XS1 は結べない相手を先に、取り元のプロパティが無い列をその後に）。
-6. **シートを組み立てる**（4.12.2 の 5、[DEC115](30_HLD.md#4124-設計判断)「データのシートは『サミット一覧』、最後のシートは『出典』」、[DEC102](30_HLD.md#494-設計判断)「`merged_summit.xlsx` にも出典のシート」）。`wb = openpyxl.Workbook()`、`wb.active.title = _SHEET_NAME`、1 行目に `_SHEET_COLUMNS` の見出し、2 行目から 1 の順に 1 行ずつ。`wb.create_sheet(_SOURCE_SHEET_NAME)` の `A1` に `_SOURCE_SHEET_TEXT`。シートは 2 つだけ。`wb` を返す。行を生む点が 0 個なら、見出しの 1 行だけのシートと「出典」を返す。
+4. **セルの値を控える**（4.12.2 の 4、[DEC112](30_HLD.md#4124-設計判断)「空文字と null はどちらも空のセルにする」、[DEC104](30_HLD.md#494-設計判断)）。ここでは `Workbook` を作らず、`ws` も使わない。行と列の位置ごとに、置く値と表示形式を `(row, col, value, number_format)` の組として、行を生む点の順、同じ行の中は列の順に控える。`row` は見出しを 1 行目としたシートの行の番号（1 の順の `i` 番目〈0 から〉の行を生む点は `i + 2`）、`col` は `_SHEET_COLUMNS` の中の位置（1 から）。値は次のとおり変えてから控える。
+   - 値が `None` か空文字か、3 で空とした列は、控えない（手順 6 でセルを置かない。`ws.cell` を呼ばない）。
+   - `bool` は文字列の `true`・`false` にする（`bool` は `int` の子なので、`int` より先に見る。逆にすると数のセル 1・0 になる）。
+   - `cmp5_common.JsonNumber` は `decimal.Decimal(v.text)` の数にする。`int`・`float` はそのまま数にする。
+   - 表示形式は `_NUMBER_FORMATS` の列の数にだけ付け（`_NUMBER_FORMATS[列]`）、ほかは `None`（ほかの数にも、文字列にも付けない）。
+   - `str`（`bool` から作った文字列を含む）は、控える前に `_cell_text_problem` を見る。当たれば、その文を問題（XS2 の材料）として控え、そのセルは控えない。当たらなければ、文字列のまま控える。LF とタブは文字列のまま残す（CR は DEC199 の (1) に当たり、XS2 で止まる）。
+   - **書けない文字列で止める（[DEC199](30_HLD.md#4124-設計判断)「XLSX に値を変えずに書けない文字列で止める」）**: `openpyxl` 3.1.5 は、制御文字（CR を除く）を含む文字列で `IllegalCharacterError` を上げ、CR は書いても読み返すと LF になり、U+FFFE・U+FFFF・対になっていないサロゲートでは XML として壊れたファイルを書き、32,768 字以上の文字列は代入の時に黙って 32,767 字に切り詰め、`_x0041_` の形の字句は字句のまま書く（SheetJS で読むと別の文字になる）。文字参照の形と `<![CDATA[` は書いて読み返せるが、ブラウザの一覧と範囲をそろえるので止める（SheetJS で書いて SheetJS で読むと別の値になる）。値を黙って変えず、例外の生の出力にもしないよう、`openpyxl` に渡す前に、すべての行を見てから XS2 で止まる（UTF-16 の単位で 32,767 ちょうどは書ける）。2026-11-03 の jj1xgo の暫定の決定を、2026-12-10 に [ADR-SRS-092](decisions/ADR-SRS-092-stop-on-text-unwritable-to-xlsx.md) で正式にした。
+5. **止まる**。`Workbook` を作る前に決める。手順 2〜4 で控えた問題がすべての行を見た後に 1 つ以上あれば、XS1 の問題（結べない相手と取り元のプロパティ）があれば XS1 だけを、なければ XS2 を出して止まる（プログラムの誤りを先に直すため。XS1 と XS2 の両方に当たるときは XS1 だけ）。当たったものは省かずすべて並べる（[HLD 4.9.3](30_HLD.md#493-異常系)の「すべて」。件数と最初の数件にしない）。並びは行を生む点の順、同じ点の中は列の順（XS1 は結べない相手を先に、取り元のプロパティが無い列をその後に）。
+6. **シートを組み立てる**（4.12.2 の 5、[DEC115](30_HLD.md#4124-設計判断)「データのシートは『サミット一覧』、最後のシートは『出典』」、[DEC102](30_HLD.md#494-設計判断)「`merged_summit.xlsx` にも出典のシート」）。5 で止まらなかったときだけ行う。`wb = openpyxl.Workbook()`、`ws = wb.active`、`ws.title = _SHEET_NAME`。1 行目に `_SHEET_COLUMNS` の見出しを、列ごとに `_write_cell(ws, 1, <列の位置>, <列の名前>, None)` で置く。続けて、手順 4 で控えた組を控えた順に `_write_cell(ws, row, col, value, number_format)` で置く（2 行目から 1 の順に 1 行ずつになる。控えていない位置にはセルを置かない）。`wb.create_sheet(_SOURCE_SHEET_NAME)` の `A1` に `_SOURCE_SHEET_TEXT` を `_write_cell(<そのシート>, 1, 1, _SOURCE_SHEET_TEXT, None)` で置く。シートは 2 つだけ。`wb` を返す。行を生む点が 0 個なら、見出しの 1 行だけのシートと「出典」を返す。文字列のセルは `_write_cell` が `cell.value = s` の後に `cell.data_type = 's'` にする（**Ruling**: `openpyxl` は `=` で始まる文字列を式として書く〈`data_type` が `'f'`〉。[FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定)の「登録変更リスト由来の文字列は…コードとして実行しない」と同じ扱いを、SOTA サミットリストの名前などにも当てる。見出しと「出典」の文にも同じ）。
 
 ##### write_summit_outputs
 
