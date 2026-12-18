@@ -999,11 +999,12 @@ class MainTest(unittest.TestCase):
 
     def test_ut_merge_zones_015(self):  # trace: UT-merge_zones-015
         both_p = [zone_line(LON_U, "delete_zone", "1"), zone_line(LON_U, "activation_zone", "2")]
-        for label, args, n, files, dz_c, az_c in (
-            ("a", (), ("1", "2"), 2, False, False),
-            ("b", ("--mesh", "5339"), ("3", "4"), 1, False, False),
-            ("c", ("--mesh", "5339"), ("3", "4"), 1, True, False),
-            ("d", ("--mesh", "5339"), ("3", "4"), 1, False, True),
+        # in_*: 3-5339.geojson に書く area_complete、want_*: 出力に選ばれたゾーンの area_complete
+        for label, args, n, files, in_dz, in_az, want_dz, want_az in (
+            ("a", (), ("1", "2"), 2, False, False, True, True),
+            ("b", ("--mesh", "5339"), ("3", "4"), 1, False, False, False, False),
+            ("c", ("--mesh", "5339"), ("3", "4"), 1, True, False, True, False),
+            ("d", ("--mesh", "5339"), ("3", "4"), 1, False, True, False, True),
         ):
             with self.subTest(label):
                 t = Tree(self)
@@ -1011,17 +1012,17 @@ class MainTest(unittest.TestCase):
                 t.put_zones("3-5338.geojson", both_p)
                 t.put_zones(
                     "3-5339.geojson",
-                    [zone_line(LON_U, "delete_zone", "3", dz_c), zone_line(LON_U, "activation_zone", "4", az_c)],
+                    [zone_line(LON_U, "delete_zone", "3", in_dz), zone_line(LON_U, "activation_zone", "4", in_az)],
                 )
                 code, _, err = t.run(*args)
                 self.assertEqual(code, 0, err)
-                if label == "a":
-                    dz_c = az_c = True
-                dz = zone_line(LON_U, "delete_zone", n[0], dz_c)
-                az = zone_line(LON_U, "activation_zone", n[1], az_c)
+                dz = zone_line(LON_U, "delete_zone", n[0], want_dz)
+                az = zone_line(LON_U, "activation_zone", n[1], want_az)
                 want = collection([dz, az, link_line(LON_U), col_line(LON_U), peak_line(LON_U)])
                 self.assertEqual(t.out_text(), want)
-                self.assertEqual(t.log_lines()[-2], zl1(files, 1, int(not az_c), int(not dz_c), (1, 1, 1, 1, 1)))
+                self.assertEqual(
+                    t.log_lines()[-2], zl1(files, 1, int(not want_az), int(not want_dz), (1, 1, 1, 1, 1))
+                )
 
     def test_ut_merge_zones_016(self):  # trace: UT-merge_zones-016
         state_after = "merged_peak.geojson の置き換えに入った後に止まった（書き換えたかは分からない）"
