@@ -5605,7 +5605,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 8.1.5 UT 候補
 
-ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-026`）にある。
+ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-028`）にある。
 
 ## 9. CMP7 申請書生成 UI
 
