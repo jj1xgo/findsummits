@@ -71,3 +71,4 @@ jj1xgo は 2026-10-07 に、開発とドキュメントを国際標準に沿わ�
 - 2026-10-18: Decision 3 の表の 5 行目に、どの欠陥と指摘にメンテナの確認と承認が要るかを個人の補足に置くことを足した（[ADR-OPS-008](ADR-OPS-008-defects-of-confirmed-artifacts-and-who-approves-fixes.md)）。
 - 2026-11-26: Decision 2 の表にテスト技法の行（29119-4:2021）を、Decision 3 の表にテスト文書の対応表を指す 1 行（10 行目）を足した（[ADR-OPS-013](ADR-OPS-013-test-documentation-mapping-to-29119-3.md)）。
 - 2026-11-26: Decision 3 の表の 10 行目から、「保留」の文を消した（[ADR-OPS-013](ADR-OPS-013-test-documentation-mapping-to-29119-3.md) の追記）。
+- 2026-12-19: Decision 3 の表の 8 行目に、テストレベルの完了報告の置き場を足した（[ADR-OPS-021](ADR-OPS-021-test-level-completion-criteria.md)）。
