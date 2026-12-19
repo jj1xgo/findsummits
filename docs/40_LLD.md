@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-10-18 |
-| 最終更新日 | 2026-12-17 |
+| 最終更新日 | 2026-12-19 |
 | ステータス | 確定 |
 | 参照 HLD | [`30_HLD.md`](30_HLD.md) |
 
@@ -654,7 +654,7 @@ def main() -> None:
   1. 対象: Python・C++・bash のプログラム（2.1〜8.1 のモジュール）が、入力のファイルを開いて読む所と、有無だけを見る所。10.1 の `build_public_site`（公開用の入力のシンボリックリンクそのものを SB5 で拒む）と、9 章のブラウザのファイルの選択（`File.arrayBuffer()` で読む）は対象の外とし、それぞれの節に従う。標高タイルのキャッシュ（[6.3.3](#633-関数の細部) の `check_mesh_tiles`、[6.4.3](#643-関数の細部) の `read_tile`）は、すでに同じ「無い」の判定を持つので対象の外とし、それぞれの節に従う（`read_tile` は、この 3 の開き方と種類の見方を同じ形で持つ）。書き込みの開き方（上の一時ファイル、ログ、ロック）とディレクトリの一覧（下の 8）は、この 1〜7 の対象の外。
   2. 無い: 開く（有無を見る）失敗の `errno` が `ENOENT` か `ENOTDIR` のときだけ「無い」とし、そのモジュールが「無い」に当てている扱い（誤りの記号、空の集合、`None`、警告）を当てる。ほかの失敗は「無い」にしない（親のディレクトリを探索する権限が無いだけで「無い」と案内しないため）。
   3. 開き方: `O_RDONLY | O_NONBLOCK | O_CLOEXEC` で開き（`O_NONBLOCK` は、書き手のいない名前付きパイプでも待たないため。通常のファイルの読み方は変わらない）、`fstat` で種類を見る。ディレクトリなら、記述子を閉じてディレクトリの理由（`EISDIR` の文。`Is a directory`）で「読めない」。通常のファイルでない（名前付きパイプ、文字デバイスなど）なら、記述子を閉じて理由 `通常のファイルでない` で「読めない」。通常のファイルなら今の読み方で読む（シンボリックリンクの先が通常のファイルなら受ける）。開くこと自体の失敗（`EACCES` など。ソケットは Linux では `open` が `ENXIO` で失敗し、理由は `No such device or address`）と `fstat` の失敗は、記述子を開いていれば閉じてから、そのモジュールが「読めない」に当てている扱いを当てる（理由は `errno` の文）。
-  4. Python: `fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)`、`st = os.fstat(fd)` で見てから、`os.fdopen(fd, <今の open と同じ引数〈'rb'、encoding・newline〉>)` で読む。「無い」は `FileNotFoundError`・`NotADirectoryError`。ディレクトリなら `os.close(fd)` の後に `IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)`、通常のファイルでないなら `os.close(fd)` の後に `OSError(errno.EINVAL, '通常のファイルでない', path)` を上げる。`os.fstat` か `os.fdopen` が失敗したら、`os.close(fd)` してから上げ直す。`os.fdopen` が成功した後は、ファイルオブジェクトが記述子を持つ（`with` で閉じる）。どれも `OSError` の子なので、呼ぶ側の `except OSError` の扱い（`{reason}` は `strerror`）は変わらない。
+  4. Python: `fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)`、`st = os.fstat(fd)` で見てから、`os.fdopen(fd, <今の open と同じ引数〈'rb'、encoding・newline〉>)` で読む。「無い」は `FileNotFoundError`・`NotADirectoryError`。ディレクトリなら `os.close(fd)` の後に `IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)`、通常のファイルでないなら `os.close(fd)` の後に `OSError(errno.EINVAL, '通常のファイルでない', path)` を上げる。`os.fstat` か `os.fdopen` が失敗したら、`os.close(fd)` してから上げ直す（`os.fdopen` は、記述子を引き取った後に失敗すると〈知らない `encoding` の `LookupError` など〉、自分で閉じてから例外を上げる。そのときの `os.close(fd)` の `OSError` は無視し、元の例外を上げ直す）。`os.fdopen` が成功した後は、ファイルオブジェクトが記述子を持つ（`with` で閉じる）。ここまでの失敗のうち `OSError` の子は、呼ぶ側の `except OSError` の扱い（`{reason}` は `strerror`）に入る。`os.fdopen` の `LookupError`・`ValueError` は引数の書き誤りで、`OSError` の子でないので、型を変えずにそのまま伝わる。
   5. C++: [6.12.3](#6123-関数の細部) の `_read_file`（`missing` と `reason` を返す形）に従う。
   6. bash（[5.1](#51-run_pipeline)）: 有無と種類は、開かずに `LC_ALL=C stat -L -c %F -- "$path"` で見る。種類は標準出力に、失敗の理由は標準エラー出力に出るので、`rc=0; out=$(LC_ALL=C stat -L -c %F -- "$path" 2>&1) || rc=$?` のように 1 つの変数で受け、`rc` が 0 なら `out` を種類として読み、0 以外なら下の「失敗したら」の理由を `out` から取る（リダイレクトで有無を確かめない。bash はリダイレクトの `/dev/tcp/…` などをファイルでなく接続として扱い、無いパスでも接続を試みるため）。`stat` が失敗したら、`out` の最後の行から [1.2](#12-lld-の規約)の bash の規約の 6 の形で理由を取り、`No such file or directory` か `Not a directory` なら「無い」、ほかは「読めない」（`{reason}` はその文）にする。成功したら、出力が `directory` なら理由 `Is a directory` で「読めない」、`regular file`・`regular empty file` なら読み（読めるかは `: <"$path"` で試す。ここで初めてリダイレクトする）、そのほかなら理由 `通常のファイルでない` で「読めない」にする。`stat` と開く間に入れ替わることは扱わない（手で入れ替えない限り起きないため）。
   7. 有無だけを見る所: 確かめ（Python は `os.stat`、bash は 6 の `stat`）の失敗が `ENOENT`・`ENOTDIR` なら「無い」。確かめが成功したときの種類の扱いは今のまま（`os.path.isfile` で見ていた所は通常のファイルでなければ「無い」、`[[ -e ]]` で見ていた所は種類を問わない）。`os.path.exists`・`os.path.isfile` は失敗の理由を捨てるので使わない。ほかの失敗（`EACCES` など）は所ごとに分ける。後で読む段が無い検査と、前回の出力を消す前の守りの検査は、その場で「確かめられない」の記号で止める（5.1 の PC3、4.1 の TP5）。止めなくても害の無い判定は「ある」として扱い、読む段の「読めない」に任せる（3.1 の `needs_rebuild` など）。どちらにするかは、各モジュールの節に書く。
@@ -5455,9 +5455,9 @@ dominant_peak = min(candidates, key=key)
   - `_INPUT_NAME = 'merged_summit.geojson'`、`_DATA_NAME = 'merged_viewer_data.js'`、`_HTML_NAME = 'merged_viewer.html'`（[SRS §6.2.4](20_SRS.md#624-突合済み統合-geojson)・[§6.2.5](20_SRS.md#625-作業用-html-ビューア)）。
   - `_DATA_PREFIX = 'window.FINDSUMMITS_DATA = '`、`_DATA_SUFFIX = ';\n'`（[HLD の DEC126](30_HLD.md#4134-設計判断)「データファイルは GeoJSON を変数に代入する 1 文」。`=` の前後の空白は 1 つずつ）。`_TRAILING = ' \t\r\n'`（除く末尾の空白文字。[HLD 4.13.2](30_HLD.md#4132-処理の流れ)の 2「データファイルの中身を作る」の「スペース・タブ・CR・LF」の 4 字だけ）。
 - 内部の状態（モジュールの最上位）:
-  - `_config_opt: str = ''`（`main` の 5 が入れる、[8.1.4](#814-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)〜[7.5.2](#752-型とデータ)と同じ）。
+  - `_config_opt: str = ''`（`main` の 5 が入れる、[8.1.4](#814-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は、ケースが値を書かない限り空のまま使う。形は[7.2.2](#722-型とデータ)〜[7.5.2](#752-型とデータ)と同じ）。
   - `_outputs_placed: bool = False`（`write_viewer_outputs` が、2 つ目の置き換えまで済んだら真にする。関数の最初〈本体の `try` より前〉に偽にする。`main` の `finally` が VL2 の `{state}` を分ける。理由は [7.5.2](#752-型とデータ)の `_outputs_placed` と同じ）。
-  - `_replacing: bool = False`（`write_viewer_outputs` が、1 つ目の置き換えの直前〈`data_started = True` と同じ所〉に真にする。戻すのは、`OSError` の `except` に入って `placed` を控えた直後と、「中断」の片づけの 1 の後に置いた出力が 2 つともでないときだけ。`main` の `finally` が VL2 の `{state}` を分ける。理由は 7.5.2 の `_replacing` と同じ）。`main` を通らない同じプロセスの UT は、ケースの前に 2 つとも `False` に戻す。
+  - `_replacing: bool = False`（`write_viewer_outputs` が、1 つ目の置き換えの直前〈`data_started = True` と同じ所〉に真にする。戻すのは、`OSError` の `except` に入って `placed` を控えた直後と、「中断」の片づけの 1 の後に置いた出力が 2 つともでないときだけ。`main` の `finally` が VL2 の `{state}` を分ける。理由は 7.5.2 の `_replacing` と同じ）。`main` を通らない同じプロセスの UT は、ケースの前に 2 つとも `False` に戻す（ケースが別の値を書くときは、戻した後にその値にする）。
 - `@dataclass(frozen=True) class _Args`（内部）: `config: str`（`--config` の値のまま。[7.5.2](#752-型とデータ)の `_Args` と同じ形）。
 - 一時ファイルの名前（[2.3](#23-ファイルの名前と書き方)の決まり。[HLD 4.13.1](30_HLD.md#4131-目的と範囲)の対象外の行が LLD に送った一時ファイルの名前）: `merged_viewer_data.js.tmp`・`merged_viewer.html.tmp`（出力と同じディレクトリ。名前は固定）。
 - `slots=True` は付けない（[7.1](#71-cmp5_common)〜[7.5](#75-match_summits)と同じく、メモリの実測の後に決める）。
@@ -5605,7 +5605,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 8.1.5 UT 候補
 
-ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-017`）にある。
+ケースは単体テスト仕様書の [8.1](50_UT.md#81-generate_viewer)（`UT-generate_viewer-001`〜`UT-generate_viewer-026`）にある。
 
 ## 9. CMP7 申請書生成 UI
 
