@@ -65,3 +65,7 @@ Decision 5 の単位を閉じる条件 3 は、その単位を `tools/lint_trace
 ## 追記（2026-12-19）: 単位に入る前の UT の確かめ
 
 [開発ガイド §7.4](../03_development.md#74-製造codの進め方) に、単位に入る前に、その単位の UT が誤った実装を見分けるかを確かめることを足した。単位を閉じる条件の 3 つは変わらないが、閉じる前に、確かめた版と今の版の中身が同じかを照らし、違えば確かめをやり直す（[ADR-OPS-020](ADR-OPS-020-fault-detection-check-before-test-document-confirmation.md)）。
+
+## 追記（2026-12-19）: 単位を閉じる条件の網羅
+
+Decision 5 の単位を閉じる条件に、その単位の行と分岐の網羅を 5 つ目として足した。網羅率を測る道具を devel に取り込んだ後に閉じる単位から当て、それより前に閉じた単位は取りまとめの前までに済ませる。条件の文は [開発ガイド §7.4](../03_development.md#74-製造codの進め方) に置く（[ADR-OPS-021](ADR-OPS-021-test-level-completion-criteria.md)）。
