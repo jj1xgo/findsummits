@@ -80,3 +80,7 @@ ADR-OPS-011（[#246](https://github.com/jj1xgo/findsummits/issues/246)）で、�
 ## 追記（2026-12-04）: 単位ごとの照合
 
 UT を `IMPLEMENTED_STAGES` に入れたときから効かせるテストのコードの T5 のうち、UT の自動のケースのテストのコードの欠けは、単位の集合（`CLOSED_UNITS` と `make lint-trace UNIT=<モジュール名>`）にある単位の分だけ先に効かせる道を足した。どのケースも名乗らないテストのファイルは段のまま（[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。
+
+## 追記（2026-12-19）: IT・ST の確定の前の確かめ
+
+IT と ST のヘッダーを「確定」にする前に確かめることに、[テスト方針書 3.5](../02_test_policy.md#35-テスト仕様が誤りを見分けるかの確かめ) の確かめ（誤った実装を、どのケースのどの期待が落とすか）が済み、不足が残っていないことを足した。UT の確定の条件は変わらない（[ADR-OPS-020](ADR-OPS-020-fault-detection-check-before-test-document-confirmation.md)）。

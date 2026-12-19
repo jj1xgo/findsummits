@@ -61,3 +61,7 @@ COD の進め方そのものは、[ADR-SRS-089](ADR-SRS-089-build-cod-per-lld-un
 ## 追記（2026-12-04）: 単位ごとの照合
 
 Decision 5 の単位を閉じる条件 3 は、その単位を `tools/lint_trace.py` の `CLOSED_UNITS` に足した版で追跡の照合の指摘が 0 件で、`make lint` が通ることと読む。同じ Decision の「単位ごとに追跡を照合する手段は、まだ無い」の手段は、`make lint-trace UNIT=<モジュール名>` と `CLOSED_UNITS` として ADR-OPS-017 で定めた（実装は ADR-OPS-017 の状態欄と Consequences による。[ADR-OPS-017](ADR-OPS-017-unit-trace-checks-and-closed-units.md)）。
+
+## 追記（2026-12-19）: 単位に入る前の UT の確かめ
+
+[開発ガイド §7.4](../03_development.md#74-製造codの進め方) に、単位に入る前に、その単位の UT が誤った実装を見分けるかを確かめることを足した。単位を閉じる条件は変わらない（[ADR-OPS-020](ADR-OPS-020-fault-detection-check-before-test-document-confirmation.md)）。
