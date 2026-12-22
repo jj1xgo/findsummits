@@ -28,6 +28,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import numpy
 import openpyxl
 import shapely
 
@@ -1635,7 +1636,19 @@ class MatchActivationZonesTest(SameProcessTest):
             "2 つ以上の確定したピークの AZ に含まれるサミットがある: "
             f"JA/HS-001（35.15,138.15）: {peaks_text}；JA/HS-003（35.12,138.12）: {peaks_text}"
         )
-        self.assert_stops(match_summits.match_activation_zones, (summits, peaks, index), 1, what, REPORT_ANALYSIS)
+        with self.subTest("a"):
+            self.assert_stops(match_summits.match_activation_zones, (summits, peaks, index), 1, what, REPORT_ANALYSIS)
+        # (b) 確定していない K3 を peaks の先頭に足し、AZ_2 を K2 と共有させる
+        peaks_b = {K3: mrow(4, "35.16000000", "138.16000000", "800", "", "false")} | peaks
+        index_b = sindex((K1, AZ_1), (K2, AZ_2), (K3, AZ_2))
+        peaks_text_b = f"35.16000000,138.16000000（key_col_resolved=false）、{peaks_text}"
+        what_b = (
+            "2 つ以上の確定したピークの AZ に含まれるサミットがある: "
+            f"JA/HS-001（35.15,138.15）: {peaks_text_b}；JA/HS-003（35.12,138.12）: {peaks_text_b}"
+        )
+        with self.subTest("b"):
+            args = (summits, peaks_b, index_b)
+            self.assert_stops(match_summits.match_activation_zones, args, 1, what_b, REPORT_ANALYSIS)
 
     def test_ut_match_summits_026(self):  # trace: UT-match_summits-026
         summit = smt("JA/HS-001", "35.15", "138.15", 3)
@@ -1696,6 +1709,38 @@ class MatchActivationZonesTest(SameProcessTest):
             peaks = {K1: mrow(2, "35.10000000", "138.10000000", "1000", "300")}
             got = self.assert_returns(match_summits.match_activation_zones, [], peaks, sindex((K1, AZ_1)))
             self.assertEqual(got, empty)
+        with self.subTest("d"):
+            summits, peaks, index = self.ut024_input([(K1, AZ_1), (K2, AZ_3)])
+            swapped = {K2: peaks[K2], K1: peaks[K1]}
+            got = self.assert_returns(match_summits.match_activation_zones, summits, swapped, index)
+            s1, s2, s3 = summits[1], summits[0], summits[2]
+            self.assertEqual(
+                list(got.summit_peak.items()), [("JA/HS-002", K2), ("JA/HS-001", K1), ("JA/HS-003", K2)]
+            )
+            self.assertEqual(list(got.peak_summits.items()), [(K2, [s2, s3]), (K1, [s1])])
+            self.assertEqual(list(got.peak_status.items()), [(K2, "ambiguous"), (K1, "matched")])
+            self.assertEqual(got.overlaps, [])
+        # (e) UT-026 (a) の値を K2・K1 の順にしたピークの表。3 つ目の索引は K1・K2 の順に返すものに固定する
+        peaks = {
+            K2: mrow(3, "35.20000000", "138.20000000", "1001", "200", "false"),
+            K1: mrow(2, "35.10000000", "138.10000000", "1000", "300", "false"),
+        }
+        summit = smt("JA/HS-001", "35.15", "138.15", 3)
+        fixed_tree = types.SimpleNamespace(
+            geometries=numpy.array([AZ_1, AZ_2], dtype=object), query=lambda *args, **kwargs: numpy.array([0, 1])
+        )
+        indexes = {
+            "K1,K2": sindex((K1, AZ_1), (K2, AZ_2)),
+            "K2,K1": sindex((K2, AZ_2), (K1, AZ_1)),
+            "固定": match_summits.SpatialIndex(fixed_tree, [K1, K2]),
+        }
+        for order, index in indexes.items():
+            with self.subTest("e", index=order):
+                got = self.assert_returns(match_summits.match_activation_zones, [summit], peaks, index)
+                self.assertEqual(got.summit_peak, {"JA/HS-001": K2})
+                self.assertEqual(got.peak_summits, {K2: [summit]})
+                self.assertEqual(got.peak_status, {K2: "matched"})
+                self.assertEqual(got.overlaps, [match_summits.AzOverlap(summit, (K2, K1), K2)])
 
 
 class MatchDeleteZonesTest(SameProcessTest):
@@ -1842,26 +1887,40 @@ class RegionPointsTest(SameProcessTest):
         r1, r2, m1, regions, municipalities, points = self.ut032_input()
         boundaries = match_summits.Boundaries([r1, r2], [m1], [])
         indexes = match_summits.SpatialIndexes(None, None, regions, municipalities)
-        got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
         Loc = match_summits.Location
-        self.assertEqual(
-            list(got.locations),
-            [("peak", K1), ("peak", K2), ("summit", "JA/HS-001"), ("col", K1), ("peak", K3)],
-        )
-        self.assertEqual(
-            list(got.locations.values()),
-            [Loc(r1, ""), Loc(r2, ""), Loc(None, ""), Loc(r2, ""), Loc(r1, "廿日市市")],
-        )
         Out = match_summits.OutsidePoint
-        self.assertEqual(
-            got.outside,
-            [
-                Out(points[0], ("市区町村",)),
-                Out(points[1], ("市区町村",)),
-                Out(points[2], ("地域", "市区町村")),
-                Out(points[3], ("市区町村",)),
-            ],
-        )
+        with self.subTest("a"):
+            got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
+            self.assertEqual(
+                list(got.locations),
+                [("peak", K1), ("peak", K2), ("summit", "JA/HS-001"), ("col", K1), ("peak", K3)],
+            )
+            self.assertEqual(
+                list(got.locations.values()),
+                [Loc(r1, ""), Loc(r2, ""), Loc(None, ""), Loc(r2, ""), Loc(r1, "廿日市市")],
+            )
+            self.assertEqual(
+                got.outside,
+                [
+                    Out(points[0], ("市区町村",)),
+                    Out(points[1], ("市区町村",)),
+                    Out(points[2], ("地域", "市区町村")),
+                    Out(points[3], ("市区町村",)),
+                ],
+            )
+        with self.subTest("b"):
+            L = match_summits.LocatePoint
+            boundaries = match_summits.Boundaries([r1], [m1], [])
+            # 経度 5〜10、緯度 0〜4 の正方形でない四角（緯度と経度を入れ替えると中と外が逆になる）
+            box = shapely.box(5, 0, 10, 4)
+            indexes = match_summits.SpatialIndexes(None, None, sindex((0, box)), sindex((0, box)))
+            points = [L("peak", K1, "3", "7"), L("peak", K2, "7", "3")]
+            got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
+            self.assertEqual(
+                list(got.locations.items()),
+                [(("peak", K1), Loc(r1, "廿日市市")), (("peak", K2), Loc(None, ""))],
+            )
+            self.assertEqual(got.outside, [Out(points[1], ("地域", "市区町村"))])
 
     def test_ut_match_summits_033(self):  # trace: UT-match_summits-033
         r1, r2, m1, regions, municipalities, points = self.ut032_input()
@@ -1970,6 +2029,11 @@ class AssignProvisionalCodesTest(SameProcessTest):
             status, peaks, located = self.ut034_input(two)
             got = self.assert_returns(match_summits.assign_provisional_codes, status, peaks, located, "A", False)
             self.assertEqual(list(got.items()), [(K1, "JA/HS-A01"), (K2, "JA/HS-A00")])
+        with self.subTest("e"):
+            status, peaks, located = self.ut034_input(two)
+            status = {K2: "new", K1: "new"}
+            got = self.assert_returns(match_summits.assign_provisional_codes, status, peaks, located, "A", False)
+            self.assertEqual(list(got.items()), [(K2, "JA/HS-A00"), (K1, "JA/HS-A01")])
 
     def many(self, locations):
         """ピーク (i, i)。locations は i 番目の Location の並び。(peak_status, ピークの表, locations) を返す。"""
@@ -2177,6 +2241,44 @@ def attribute_input():
 GROUP_ID_K5 = "az:JA/AB-003|JA/AB-020"
 
 
+def attribute_input_b():
+    """UT 041 (b) の 7 つの引数 (peaks, summits, activation, deletion, codes, regions, names)。"""
+    peaks = {
+        K1: arow(2, "35.10", "138.10", "800.90", "50", "true", "35.00", "138.00", "700"),
+        K2: arow(3, "35.20", "138.20", "1000", "60", "true", "35.10", "138.10", "900"),
+    }
+    summits = [
+        match_summits.Summit(code, "n", alt, lat, lon, line_no)
+        for code, alt, lat, lon, line_no in (
+            ("JA/AB-001", "900", "35.11", "138.11", 3),
+            ("JA/AB-002", "1000", "35.21", "138.21", 4),
+            ("JA/AB-003", "1000", "35.22", "138.22", 5),
+            ("JA/CD-009", "500", "35.30", "138.30", 6),
+            ("JA/CD-003", "500", "35.31", "138.31", 7),
+        )
+    ]
+    s = {x.code: x for x in summits}
+    activation = match_summits.ActivationMatch(
+        {"JA/AB-001": K1, "JA/AB-002": K2, "JA/AB-003": K2},
+        {K1: [s["JA/AB-001"]], K2: [s["JA/AB-002"], s["JA/AB-003"]]},
+        {K1: "matched", K2: "ambiguous"},
+        [],
+    )
+    deletion = match_summits.DeleteMatch(
+        {"JA/CD-009": "delete", "JA/CD-003": "delete"},
+        {"JA/CD-009": match_summits.DominantPeak(K2, 20.0), "JA/CD-003": match_summits.DominantPeak(K2, 30.0)},
+        {},
+        [],
+    )
+    here = match_summits.Location(RH, "市")
+    regions = match_summits.RegionMatch({("peak", K1): here, ("peak", K2): here}, [])
+    return peaks, summits, activation, deletion, {}, regions, {}
+
+
+GROUP_ID_K2 = "az:JA/AB-002|JA/AB-003"
+RATIONALE_041_B = "国土地理院 DEM 解析による標高再測定: 900m (6pt) → 800m (4pt)\n座標: 35.10,138.10（広島県 市）"
+
+
 class BandPointsTest(SameProcessTest):
     def test_ut_match_summits_037(self):  # trace: UT-match_summits-037
         heights = (149, 150, 499, 500, 649, 650, 849, 850, 1099, 1100, 1499, 1500)
@@ -2184,8 +2286,10 @@ class BandPointsTest(SameProcessTest):
             got = [match_summits._band_points(h) for h in heights]
             self.assertEqual(got, [None, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 10])
         with self.subTest("b"):
-            got = [match_summits._floor_m(text) for text in ("149.99", "150.00", "1000.60", "0150")]
-            self.assertEqual(got, [149, 150, 1000, 150])
+            # 末尾の 2 つは、浮動小数にすると 150・1500 になる
+            texts = ("149.99", "150.00", "1000.60", "0150", "149.99999999999999999", "1499.99999999999999999")
+            got = [match_summits._floor_m(text) for text in texts]
+            self.assertEqual(got, [149, 150, 1000, 150, 149, 1499])
             for value in got:
                 self.assertIsInstance(value, int)
         with self.subTest("c"):
@@ -2223,6 +2327,18 @@ class ReadSotaNamesTest(SameProcessTest):
             directory = f"{tmp}/link/../geojson_v3"
             self.assertEqual(got.warnings, [sn2(directory, n, "ファイルが無い") for n in range(1, 10)])
             self.assertNotIn("SN1", [symbol for symbol, _ in got.warnings])
+        with self.subTest("d"):
+            tmp = make_tmp(self)
+            write_file(os.path.join(tmp, "geojson_v3"), "x")
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(got.names, {})
+            self.assertEqual(got.warnings, [("SN1", f"{SN2_HEAD}: {tmp}/geojson_v3 が無い。{SN1_TAIL}")])
+        with self.subTest("e"):
+            tmp = make_tmp(self)
+            write_file(os.path.join(tmp, "ref"), "x")
+            got = self.assert_returns(match_summits.read_sota_names, f"{tmp}/ref", 3)
+            self.assertEqual(got.names, {})
+            self.assertEqual(got.warnings, [("SN1", f"{SN2_HEAD}: {tmp}/ref/geojson_v3 が無い。{SN1_TAIL}")])
 
     def test_ut_match_summits_039(self):  # trace: UT-match_summits-039
         with self.subTest("a"):
@@ -2298,6 +2414,14 @@ class ReadSotaNamesTest(SameProcessTest):
             self.assertEqual(got.warnings, want)
             for _, text in got.warnings:
                 text.encode("utf-8")
+        with self.subTest("d"):
+            tmp, directory = sota_files(self, {0: ["a", None, {"properties": []}]})
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(got.names, {})
+            sn3_head = "SOTA 既存サミット GeoJSON の name を読めない Feature を飛ばした"
+            want = [("SN3", f"{sn3_head}: {directory}/ja0_v3.geojson: 3 件")]
+            want += [sn2(directory, n, "ファイルが無い") for n in range(1, 10)]
+            self.assertEqual(got.warnings, want)
 
     def test_ut_match_summits_040(self):  # trace: UT-match_summits-040
         deep = '{"type":"FeatureCollection","features":' + "[" * 100000 + "]" * 100000 + "}"
@@ -2337,58 +2461,94 @@ class DeriveAttributesTest(SameProcessTest):
         return self.assert_returns(match_summits.derive_attributes, *args)
 
     def test_ut_match_summits_041(self):  # trace: UT-match_summits-041
-        got = self.derive(*attribute_input()).peaks
-        self.assertEqual(list(got), [K1, K2, K3, K4, K5, K6])
-        want = {
-            K1: match_summits.PeakAttrs(6, None, "add", "", "", "", RATIONALE_044_A),
-            K2: match_summits.PeakAttrs(8, None, "add", "", "", "", RATIONALE_044_B),
-            K3: match_summits.PeakAttrs(None, False, "no_change", "", "", "山J", ""),
-            K4: match_summits.PeakAttrs(8, True, "band_change", "", "", "山B", RATIONALE_045_A),
-            K5: match_summits.PeakAttrs(6, None, "review", "multiple_summits_in_az", GROUP_ID_K5, "", ""),
-            K6: match_summits.PeakAttrs(4, False, "no_change", "", "", "", ""),
-        }
-        for key, attrs in want.items():
-            with self.subTest(key=key):
-                self.assertEqual(got[key], attrs)
-                self.assertIs(got[key].is_band_change_candidate, attrs.is_band_change_candidate)
+        with self.subTest("a"):
+            got = self.derive(*attribute_input()).peaks
+            self.assertEqual(list(got), [K1, K2, K3, K4, K5, K6])
+            want = {
+                K1: match_summits.PeakAttrs(6, None, "add", "", "", "", RATIONALE_044_A),
+                K2: match_summits.PeakAttrs(8, None, "add", "", "", "", RATIONALE_044_B),
+                K3: match_summits.PeakAttrs(None, False, "no_change", "", "", "山J", ""),
+                K4: match_summits.PeakAttrs(8, True, "band_change", "", "", "山B", RATIONALE_045_A),
+                K5: match_summits.PeakAttrs(6, None, "review", "multiple_summits_in_az", GROUP_ID_K5, "", ""),
+                K6: match_summits.PeakAttrs(4, False, "no_change", "", "", "", ""),
+            }
+            for key, attrs in want.items():
+                with self.subTest(key=key):
+                    self.assertEqual(got[key], attrs)
+                    self.assertIs(got[key].is_band_change_candidate, attrs.is_band_change_candidate)
+        with self.subTest("b"):
+            got = self.derive(*attribute_input_b()).peaks
+            self.assertEqual(list(got), [K1, K2])
+            want = {
+                K1: match_summits.PeakAttrs(4, True, "band_change", "", "", "", RATIONALE_041_B),
+                K2: match_summits.PeakAttrs(6, None, "review", "multiple_summits_in_az", GROUP_ID_K2, "", ""),
+            }
+            for key, attrs in want.items():
+                with self.subTest(key=key):
+                    self.assertEqual(got[key], attrs)
+                    self.assertIs(got[key].is_band_change_candidate, attrs.is_band_change_candidate)
 
     def test_ut_match_summits_042(self):  # trace: UT-match_summits-042
-        args = attribute_input()
-        got = self.derive(*args)
-        s = {x.code: x for x in args[1]}
-        self.assertEqual(
-            list(got.summits),
-            [
-                "JA/AB-010",
-                "JA/AB-002",
-                "JA/AB-020",
-                "JA/AB-003",
-                "JA/AB-030",
-                "JA/CD-001",
-                "JA/CD-002",
-                "JA/CD-003",
-                "JA/CD-004",
-            ],
-        )
-        review5 = "multiple_summits_in_az"
-        want = {
-            "JA/AB-010": ("matched", None, "no_change", "", "", "山J", "", None, ""),
-            "JA/AB-002": ("matched", 6, "band_change", "", "", "山B", "", None, ""),
-            "JA/AB-020": ("ambiguous", 6, "review", review5, GROUP_ID_K5, "", "", None, ""),
-            "JA/AB-003": ("ambiguous", 6, "review", review5, GROUP_ID_K5, "山三", "", None, ""),
-            "JA/AB-030": ("matched", 4, "no_change", "", "", "", "", None, ""),
-            "JA/CD-001": ("delete", 2, "delete", "", "", "", "JA/HS-A00", 1234.6, RATIONALE_045_C),
-            "JA/CD-002": ("delete", None, "delete", "", "", "", "JA/AB-002", 0.0, RATIONALE_045_B),
-            "JA/CD-003": ("delete", 2, "review", "ambiguous_parent", GROUP_ID_K5, "", "", 10.2, ""),
-            "JA/CD-004": ("unmatched", 1, "review", "unmatched", "", "", "", None, ""),
-        }
-        for code, values in want.items():
-            with self.subTest(code=code):
-                self.assertEqual(got.summits[code], match_summits.SummitAttrs(*values))
-                self.assertEqual(got.summits[code].dominant_peak_dist_m, values[7])
-        group = match_summits.ReviewGroup(GROUP_ID_K5, K5, ("JA/AB-003", "JA/AB-020"), ("JA/CD-003",))
-        self.assertEqual(got.groups, [group])
-        self.assertEqual(got.null_points, match_summits.NullPoints((K3,), (s["JA/AB-010"], s["JA/CD-002"]), (K3,)))
+        with self.subTest("a"):
+            args = attribute_input()
+            got = self.derive(*args)
+            s = {x.code: x for x in args[1]}
+            self.assertEqual(
+                list(got.summits),
+                [
+                    "JA/AB-010",
+                    "JA/AB-002",
+                    "JA/AB-020",
+                    "JA/AB-003",
+                    "JA/AB-030",
+                    "JA/CD-001",
+                    "JA/CD-002",
+                    "JA/CD-003",
+                    "JA/CD-004",
+                ],
+            )
+            review5 = "multiple_summits_in_az"
+            want = {
+                "JA/AB-010": ("matched", None, "no_change", "", "", "山J", "", None, ""),
+                "JA/AB-002": ("matched", 6, "band_change", "", "", "山B", "", None, ""),
+                "JA/AB-020": ("ambiguous", 6, "review", review5, GROUP_ID_K5, "", "", None, ""),
+                "JA/AB-003": ("ambiguous", 6, "review", review5, GROUP_ID_K5, "山三", "", None, ""),
+                "JA/AB-030": ("matched", 4, "no_change", "", "", "", "", None, ""),
+                "JA/CD-001": ("delete", 2, "delete", "", "", "", "JA/HS-A00", 1234.6, RATIONALE_045_C),
+                "JA/CD-002": ("delete", None, "delete", "", "", "", "JA/AB-002", 0.0, RATIONALE_045_B),
+                "JA/CD-003": ("delete", 2, "review", "ambiguous_parent", GROUP_ID_K5, "", "", 10.2, ""),
+                "JA/CD-004": ("unmatched", 1, "review", "unmatched", "", "", "", None, ""),
+            }
+            for code, values in want.items():
+                with self.subTest(code=code):
+                    self.assertEqual(got.summits[code], match_summits.SummitAttrs(*values))
+                    self.assertEqual(got.summits[code].dominant_peak_dist_m, values[7])
+            group = match_summits.ReviewGroup(GROUP_ID_K5, K5, ("JA/AB-003", "JA/AB-020"), ("JA/CD-003",))
+            self.assertEqual(got.groups, [group])
+            self.assertEqual(got.null_points, match_summits.NullPoints((K3,), (s["JA/AB-010"], s["JA/CD-002"]), (K3,)))
+        with self.subTest("b"):
+            got = self.derive(*attribute_input_b())
+            self.assertEqual(
+                list(got.summits), ["JA/AB-001", "JA/AB-002", "JA/AB-003", "JA/CD-009", "JA/CD-003"]
+            )
+            review = "multiple_summits_in_az"
+            parent = "ambiguous_parent"
+            want = {
+                "JA/AB-001": ("matched", 6, "band_change", "", "", "", "", None, ""),
+                "JA/AB-002": ("ambiguous", 6, "review", review, GROUP_ID_K2, "", "", None, ""),
+                "JA/AB-003": ("ambiguous", 6, "review", review, GROUP_ID_K2, "", "", None, ""),
+                "JA/CD-009": ("delete", 2, "review", parent, GROUP_ID_K2, "", "", 20.0, ""),
+                "JA/CD-003": ("delete", 2, "review", parent, GROUP_ID_K2, "", "", 30.0, ""),
+            }
+            for code, values in want.items():
+                with self.subTest(code=code):
+                    self.assertEqual(got.summits[code], match_summits.SummitAttrs(*values))
+            # 保留した削除の候補は、サミットの順（009、003）でなく文字列の順
+            group = match_summits.ReviewGroup(
+                GROUP_ID_K2, K2, ("JA/AB-002", "JA/AB-003"), ("JA/CD-003", "JA/CD-009")
+            )
+            self.assertEqual(got.groups, [group])
+            self.assertEqual(got.null_points, match_summits.NullPoints((), (), ()))
 
     def test_ut_match_summits_043(self):  # trace: UT-match_summits-043
         with self.subTest("a"):
@@ -2635,56 +2795,74 @@ class MatchPendingApplicationsTest(SameProcessTest):
         return self.assert_returns(match_summits.match_pending_applications, *pending_args(applications, **kwargs))
 
     def test_ut_match_summits_046(self):  # trace: UT-match_summits-046
-        apps = [
-            ap("delete", "JA/AB-002", row=1),
-            ap("delete", "JA/ZZ-777", row=2),
-            ap("delete", "JA5/KC-027", row=3),
-            ap("delete", "JA5/MM-001", row=4),
-            ap("delete", "JA6/KC-050", row=5),
-            ap("delete", "JA/XX-999", row=6),
-            ap("delete", "JA/MM-900", row=7),
-            ap("delete", "JA5/MM-200", row=8),
-        ]
-        got = self.pend(apps)
-        self.assertEqual(list(got.rows), [("peak", K4), ("summit", "JA/KC-027")])
-        self.assertEqual([a["summit_code"] for a in got.rows[("peak", K4)].applications], ["JA/AB-002"])
-        kc = got.rows[("summit", "JA/KC-027")]
-        self.assertEqual([a["summit_code"] for a in kc.applications], ["JA/KC-027"])
-        self.assertEqual([a["match"] for a in kc.applications], ["held"])
-        self.assertEqual(kc.match, "")
-        for row in got.rows.values():
-            for a in row.applications:
-                self.assertNotEqual(a["summit_code"], "JA5/KC-027")
-        self.assertEqual(
-            got.notices,
-            [
-                match_summits.Notice(
-                    "ambiguous_region",
-                    REASON_AMBIGUOUS_REGION,
-                    2026,
-                    4,
-                    "削除",
-                    "JA5/MM-001",
-                    "X",
-                    "2026-10-01",
-                    "JA5/MM-001",
-                ),
-                match_summits.Notice(
-                    "unknown_id", REASON_UNKNOWN_ID, 2026, 6, "削除", "JA/XX-999", "X", "2026-10-01", "JA/XX-999"
-                ),
-                match_summits.Notice(
-                    "ambiguous_region",
-                    REASON_AMBIGUOUS_REGION,
-                    2026,
-                    8,
-                    "削除",
-                    "JA5/MM-200",
-                    "X",
-                    "2026-10-01",
-                    "JA5/MM-200",
-                ),
-            ],
-        )
+        with self.subTest("a"):
+            apps = [
+                ap("delete", "JA/AB-002", row=1),
+                ap("delete", "JA/ZZ-777", row=2),
+                ap("delete", "JA5/KC-027", row=3),
+                ap("delete", "JA5/MM-001", row=4),
+                ap("delete", "JA6/KC-050", row=5),
+                ap("delete", "JA/XX-999", row=6),
+                ap("delete", "JA/MM-900", row=7),
+                ap("delete", "JA5/MM-200", row=8),
+            ]
+            got = self.pend(apps)
+            self.assertEqual(list(got.rows), [("peak", K4), ("summit", "JA/KC-027")])
+            self.assertEqual([a["summit_code"] for a in got.rows[("peak", K4)].applications], ["JA/AB-002"])
+            kc = got.rows[("summit", "JA/KC-027")]
+            self.assertEqual([a["summit_code"] for a in kc.applications], ["JA/KC-027"])
+            self.assertEqual([a["match"] for a in kc.applications], ["held"])
+            self.assertEqual(kc.match, "")
+            for row in got.rows.values():
+                for a in row.applications:
+                    self.assertNotEqual(a["summit_code"], "JA5/KC-027")
+            self.assertEqual(
+                got.notices,
+                [
+                    match_summits.Notice(
+                        "ambiguous_region",
+                        REASON_AMBIGUOUS_REGION,
+                        2026,
+                        4,
+                        "削除",
+                        "JA5/MM-001",
+                        "X",
+                        "2026-10-01",
+                        "JA5/MM-001",
+                    ),
+                    match_summits.Notice(
+                        "unknown_id", REASON_UNKNOWN_ID, 2026, 6, "削除", "JA/XX-999", "X", "2026-10-01", "JA/XX-999"
+                    ),
+                    match_summits.Notice(
+                        "ambiguous_region",
+                        REASON_AMBIGUOUS_REGION,
+                        2026,
+                        8,
+                        "削除",
+                        "JA5/MM-200",
+                        "X",
+                        "2026-10-01",
+                        "JA5/MM-200",
+                    ),
+                ],
+            )
+        with self.subTest("b"):
+            args = list(
+                pending_args(
+                    [
+                        ap("delete", "JA/KC-027", row=1),
+                        ap("delete", "JA/MM-200", row=2),
+                        ap("delete", "JA/AB-002", row=3),
+                    ]
+                )
+            )
+            summits = args[1].summits
+            swapped = summits[:-2] + [summits[-1], summits[-2]]
+            self.assertEqual([s.code for s in swapped[-2:]], ["JA/MM-200", "JA/KC-027"])
+            args[1] = dataclasses.replace(args[1], summits=swapped)
+            got = self.assert_returns(match_summits.match_pending_applications, *args)
+            self.assertEqual(list(got.rows), [("peak", K4), ("summit", "JA/MM-200"), ("summit", "JA/KC-027")])
+            self.assertEqual(got.notices, [])
 
     def test_ut_match_summits_047(self):  # trace: UT-match_summits-047
         for name, new_elev in (("a", "0150"), ("b", "1300.99"), ("e", "1500")):
@@ -2787,6 +2965,10 @@ class MatchPendingApplicationsTest(SameProcessTest):
         with self.subTest("g"):
             got = self.pend([ap("add", lat="35.15", lon="138.15")], peak_values=k2_low_lon)
             self.assertEqual(list(got.rows), [("peak", K2)])
+        with self.subTest("h"):
+            # AZ_2 を matched の K4 の AZ にする。K4 の方が高いが、add でないので候補にしない
+            got = self.pend([ap("add", lat="35.15", lon="138.15")], index_keys=(K1, K4, K2))
+            self.assertEqual(list(got.rows), [("peak", K1)])
 
     def test_ut_match_summits_050(self):  # trace: UT-match_summits-050
         def ordered(got, key):
@@ -2856,6 +3038,56 @@ class MatchPendingApplicationsTest(SameProcessTest):
                 )
                 got_pairs = [(a["lat"], a["lon"]) for a in ordered(got, ("peak", K1))]
                 self.assertEqual(got_pairs, [(JN(la), JN(lo)) for la, lo in want])
+        with self.subTest("g"):
+            got = self.pend(
+                [
+                    ap(
+                        "change",
+                        "JA/AB-002",
+                        new_elev="1300",
+                        applicant="W",
+                        applied_on="2026-09-01",
+                        years=(2025, 2026),
+                    ),
+                    ap("delete", "JA/AB-002", applicant="V", applied_on="2026-09-02"),
+                ]
+            )
+            row = got.rows[("peak", K4)]
+            self.assertIsInstance(row.applications, tuple)
+            self.assertEqual(
+                row.applications,
+                (
+                    {
+                        "action": "change",
+                        "summit_code": "JA/AB-002",
+                        "lat": None,
+                        "lon": None,
+                        "new_alt_m": JN("1300"),
+                        "new_points": 8,
+                        "applicant": "W",
+                        "applied_on": "2026-09-01",
+                        "years": [2026, 2025],
+                        "match": "same",
+                    },
+                    {
+                        "action": "delete",
+                        "summit_code": "JA/AB-002",
+                        "lat": None,
+                        "lon": None,
+                        "new_alt_m": None,
+                        "new_points": None,
+                        "applicant": "V",
+                        "applied_on": "2026-09-02",
+                        "years": [2026],
+                        "match": "different",
+                    },
+                ),
+            )
+            self.assertEqual(row.match, "same")
+            self.assertEqual(row.note, "変更 2026-09-01（2026・2025年の表）／削除 2026-09-02（2026年の表）")
+        with self.subTest("h"):
+            got = [match_summits._json_number_text(text) for text in ("0.5", "-035.1")]
+            self.assertEqual(got, ["0.5", "-35.1"])
 
     def test_ut_match_summits_051(self):  # trace: UT-match_summits-051
         def read_notice(kind, year, row):
@@ -2868,7 +3100,8 @@ class MatchPendingApplicationsTest(SameProcessTest):
         ]
         got = self.pend(
             [
-                ap("delete", "JA/XX-999", row=20),
+                # 2 つの年の表に出る申請。最初に出た表は 2026 年
+                ap("delete", "JA/XX-999", row=20, years=(2026, 2025)),
                 ap("delete", "JA5/MM-001", row=17),
                 ap("add", lat="40.0", lon="140.0", row=4),
             ],
