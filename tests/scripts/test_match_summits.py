@@ -1941,14 +1941,29 @@ class RegionPointsTest(SameProcessTest):
             boundaries = match_summits.Boundaries(None, None, [])
             indexes = match_summits.SpatialIndexes(None, None, None, None)
             got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
-            self.assertEqual(len(got.locations), 5)
-            self.assertEqual(list(got.locations.values()), [Loc(None, "")] * 5)
+            self.assertEqual(
+                got.locations,
+                {
+                    ("peak", K1): Loc(None, ""),
+                    ("peak", K2): Loc(None, ""),
+                    ("summit", "JA/HS-001"): Loc(None, ""),
+                    ("col", K1): Loc(None, ""),
+                    ("peak", K3): Loc(None, ""),
+                },
+            )
             self.assertEqual(got.outside, [])
         with self.subTest("b"):
             boundaries = match_summits.Boundaries([r1], None, [])
             indexes = match_summits.SpatialIndexes(None, None, sindex((0, shapely.box(0, 0, 10, 10))), None)
             got = self.assert_returns(match_summits.locate_regions, points[:3], boundaries, indexes)
-            self.assertEqual(list(got.locations.values()), [Loc(r1, ""), Loc(None, ""), Loc(None, "")])
+            self.assertEqual(
+                got.locations,
+                {
+                    ("peak", K1): Loc(r1, ""),
+                    ("peak", K2): Loc(None, ""),
+                    ("summit", "JA/HS-001"): Loc(None, ""),
+                },
+            )
             self.assertEqual(got.outside, [Out(points[1], ("地域",)), Out(points[2], ("地域",))])
         with self.subTest("c"):
             boundaries = match_summits.Boundaries([r1, r2], [m1], [])
@@ -1960,7 +1975,7 @@ class RegionPointsTest(SameProcessTest):
             empty = match_summits.SpatialIndex(shapely.STRtree([]), [])
             indexes = match_summits.SpatialIndexes(None, None, empty, empty)
             got = self.assert_returns(match_summits.locate_regions, points[:1], boundaries, indexes)
-            self.assertEqual(list(got.locations.values()), [Loc(None, "")])
+            self.assertEqual(got.locations, {("peak", K1): Loc(None, "")})
             self.assertEqual(got.outside, [Out(points[0], ("地域", "市区町村"))])
 
 
