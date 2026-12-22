@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-09-28 |
-| 最終更新日 | 2026-12-18 |
+| 最終更新日 | 2026-12-22 |
 | ステータス | 確定 |
 | 参照 SRS | [`20_SRS.md`](20_SRS.md) |
 
@@ -2977,7 +2977,7 @@ CMP3（パイプライン制御）から、フェーズ4 で呼ばれる（通�
    - rationale の所在地：所在地の `{都道府県または振興局名}`・`{市区町村名}` は、※2・※5 ともピークの点の 4.9.2 の 7 の `region_name`・`municipality` で、空文字なら空のまま入れる。
 3. **metadata を作る**。
    - 日時：`summitslist_date` は 4.9.2 の 3 で読んだ基準日を `YYYY-MM-DD` で、`generated_at` は出力を組み立てた時刻を UTC の `YYYY-MM-DDTHH:MM:SSZ` で書く。
-   - タイルの日付：`gsi_tile_latest_date` は、`$DATA_DIR/tiles/` の下のすべての `.png` のファイルの mtime の最大を、同じ UTC の形で書く（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)、[DEC33](#414-設計判断)「`Last-Modified` が無い応答では止める」）。PNG が 1 枚も無いか、ディレクトリをたどれなければ、空文字にして警告する。
+   - タイルの日付：`gsi_tile_latest_date` は、`$DATA_DIR/tiles/` の下のすべての `.png` のファイルの mtime の最大を、同じ UTC の形で書く（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)、[DEC33](#414-設計判断)「`Last-Modified` が無い応答では止める」）。PNG が 1 枚も無いか、ディレクトリをたどれないか、更新時刻を日付にできなければ、空文字にして警告する。
    - 版：`software_version` は、CMP5（統合・突合）のスクリプトがあるリポジトリで `git describe --tags --dirty --always` を実行した結果とし、失敗したら `unknown` にして警告する（[DEC98](#494-設計判断)「版の文字列は出力を組み立てるときに git から取る」）。
    - 固定の文字列：`attribution`・`source_url`・`license_url` は [FR-009](20_SRS.md#fr-009-sotaリスト突合match_status-判定) の固定の文字列とする。
    - 登録変更リスト：`updatelist_file` は採ったファイル名（パスを含まない文字列）。`updatelist_update` は、年の表の Update の日付のうち空文字でないもの（読めたもの）の最大の `YYYY-MM-DD`。年の表の並びの順ではなく日付の値で最も新しいものを採り、1 つも無ければ空文字（[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）。`updatelist_notices` は、知らせる行を `{"kind", "reason", "year", "row", "action", "target", "applicant", "applied_on", "value"}` の配列にしたもの（並びは下の「申請済みの判定」の 7「知らせる行をまとめる」。[DEC189](#494-設計判断)「申請の情報は申請ごとの配列で持つ」）。

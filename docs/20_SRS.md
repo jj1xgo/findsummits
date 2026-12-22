@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 作成日 | 2026-04-30 |
-| 最終更新日 | 2026-12-17 |
+| 最終更新日 | 2026-12-22 |
 | ステータス | 確定 |
 | 参照 URD | [`10_URD.md`](10_URD.md) |
 
@@ -1077,7 +1077,7 @@ per-mesh 出力（通常モード・広域モード）を全国スケールで�
     - `updatelist_file`: 採った山岳データ登録変更リストのファイル名（[7.2.9 参照](#729-山岳データ登録変更リスト)）
     - `updatelist_update`: 年の表の Update の日付（`YYYY-MM-DD`）のうち、読めたものの最も新しい日付。年の表の並びの順ではなく、日付の値で最も新しいものを採る。どの年の表の日付も読めなければ空文字にする（読めない年の表は `updatelist_notices` に残す。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）
     - `updatelist_notices`: 知らせる行。要素は、種類、理由、年の表、その表の中の申請の行の通し番号（見出しの後の 1 から）、アクションの欄の値、山岳 ID か県名、申請者、申請日、問題の値。並びはファイルの中の順
-    - `gsi_tile_latest_date`: `$DATA_DIR/tiles/` 配下の全 PNG ファイルの mtime 最大値（ISO 8601 UTC 形式）。タイルの提供元更新日を表す（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)。部分解析時は過大評価の可能性あり）。PNG が 1 枚も無いか、ディレクトリをたどれないときは空文字とし、警告して続行する（[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)）
+    - `gsi_tile_latest_date`: `$DATA_DIR/tiles/` 配下の全 PNG ファイルの mtime 最大値（ISO 8601 UTC 形式）。タイルの提供元更新日を表す（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)。部分解析時は過大評価の可能性あり）。PNG が 1 枚も無いか、ディレクトリをたどれないか、更新時刻を日付にできないときは空文字とし、警告して続行する（[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)）
     - `attribution`: `"地理院タイル（標高タイル）を加工して作成。出典: 国土地理院"`（固定文字列。[UR-011](10_URD.md#ur-011)・[ADR-URD-014](decisions/ADR-URD-014-gsi-tile-attribution-policy.md) 準拠）
     - `source_url`: `"https://maps.gsi.go.jp/development/ichiran.html"`（固定文字列）
     - `license_url`: `"https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html"`（固定文字列）
