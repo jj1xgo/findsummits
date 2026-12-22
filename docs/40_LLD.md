@@ -4632,7 +4632,7 @@ ML3 の `{items}` と `{state}`（[3.1.4](#314-メッセージ文面)の BL5 と
       `'az_summit'` は `match_status` が `matched` のピークの行にだけあり、ほかのピークの行は空にする。結んだ `key_col` の点が 0 個のとき（`key_col_resolved=false` のピークと海面で確定したピーク）は、`'col'` の列を空にする。
   - 起動と書き出し:
     - `_CONFIG_KEYS_USED = ('data_dir', 'log_dir', 'provisional_code_max_prefix', 'unmatched_summit_threshold', 'sota_geojson_version')`（[HLD 3.5.2](30_HLD.md#352-入力処理出力)の設定の 3 つと、どのバッチも使う置き場の 2 つ。`load_config` に渡す。必須は `('data_dir',)`）。
-    - `_DEFECT_COLUMNS = {'unmatched_over_threshold': 'match_status', 'is_area_incomplete': 'area_complete', 'is_key_col_unresolved': 'key_col_resolved'}`（警告 GT1 の「確かめる列」。[HLD 2.5.3](30_HLD.md#253-利用者向けのメッセージ)の不備ゲートの行の「`merged_summit.xlsx` の確認すべき列」。どれも `_SHEET_COLUMNS` にある列）。
+    - `_DEFECT_COLUMNS = {'unmatched_over_threshold': 'match_status', 'is_area_incomplete': 'area_complete', 'is_key_col_unresolved': 'key_col_resolved'}`（誤り GT1 の「確かめる列」。[HLD 2.5.3](30_HLD.md#253-利用者向けのメッセージ)の不備ゲートの行の「`merged_summit.xlsx` の確認すべき列」。どれも `_SHEET_COLUMNS` にある列）。
 - 内部の状態（モジュールの最上位）:
   - `_config_opt: str = ''`（[main](#mainmatch_summits)の 5 が入れる、[7.5.4](#754-メッセージ文面)の `{config_opt}` の値。`main` を通らない同じプロセスの UT は空のまま使う。[7.2.2](#722-型とデータ)・[7.3.2](#732-型とデータ)・[7.4.2](#742-型とデータ)と同じ）。
   - `_outputs_placed: bool = False`（`write_summit_outputs` が、2 つ目の置き換えまで済んだら真にする。関数の最初〈本体の `try` より前〉に偽にする。`main` の `finally` が SM4 の `{state}` を分ける。局所の変数でなくモジュールの状態にして、`main` の局所の `written` をやめた。書き出しの関数が戻ってから `main` が印を立てるまでの窓を無くすため）。
@@ -5238,7 +5238,7 @@ dominant_peak = min(candidates, key=key)
 **失敗**: どの段の `OSError` も（`workbook.save` が上げる `OSError` を含む）、次の順に片づけて止まる。
 
 1. 2 つの一時ファイルを `os.remove` で消す（無いものと、消せない誤りは無視する。[2.3](#23-ファイルの名前と書き方)の決まり）。
-2. `placed_xlsx` が真なら、置いた `merged_summit.xlsx` を `os.remove` で消す。消せたら 3 の SW1。消せなければ（`OSError`）3 の SW2 にする。
+2. `placed_xlsx` が真なら、置いた `merged_summit.xlsx` を `os.remove` で消す。消せたか、`FileNotFoundError`（もう無い）なら 3 の SW1、ほかの `OSError` なら 3 の SW2 にする。残っているかを `os.path.lexists` で確かめて分けることはしない（保存先の障害や親のディレクトリの権限の喪失で `os.lstat` も失敗すると偽を返し、残っている XLSX を「置いていない」と案内するため。「中断」の 3 と同じ分け方）。
 3. SW1 か SW2 を `common.log_error` で出して `sys.exit(common.EXIT_ERROR)`。`{path}` は失敗した段の出力の本来の名前のパス（`os.path.join(results_dir, <名前>)` のまま。正規化しない。一時ファイルの段の失敗でも `merged_summit.geojson` か `merged_summit.xlsx`。[7.2.3](#723-関数の細部)の `write_merged_peak` の MF1 と同じ）、`{reason}` は [2.1.4](#214-メッセージ文面)のとおり。SW2 の `{xlsx_path}`・`{xlsx_reason}` は、消せなかった `merged_summit.xlsx` のパス（同じ形）とその理由。
 
 **中断**: `OSError` 以外の例外で抜けるとき（`SignalStop`〈[2.1.3](#213-関数の細部)の `_on_signal` が `SIGINT`・`SIGTERM` で上げる〉、`workbook.save` が上げる `OSError` 以外の例外）と、`OSError` の片づけの途中で `SignalStop` が上がったときも、止める前に片づける。作りは、本体を `try` で囲み、`OSError` を捕まえる `except` の後に `finally` を置く。`OSError` の `except` は、入ったら最初に（一時ファイルを消す前に）、下の 1 の `None` のときの見方で置いた出力を決めて `placed` に並び（置いた出力が無ければ空の並び）として控え（`placed` は本体の `try` より前に `None` にしておく）、続けて `_replacing = False` に戻し（`OSError` で抜けるのは 2 つ目の置き換えが済む前だけで、2 つがそろって置かれていることは無い）、SW1 か SW2 を出し終えて `sys.exit` を呼ぶ直前に `handled = True` にする。`finally` は、`_outputs_placed` も `handled` も偽のときだけ、次の順に片づける。
@@ -5312,7 +5312,7 @@ dominant_peak = min(candidates, key=key)
 - 7: SN1〜SN4（`SotaNames.warnings` の順）→ PT1（`NullPoints` の三つの件数がすべて 0 なら出さない）→ MR1（`Attributes.groups` が空なら出さない）。
 - 8: UN1（`Pending.notices` の順。知らせる行 1 件ごとに 1 組）。
 - 9: MT1 → MT2（`Metadata.warnings` の順）。
-- 12: GT1（`defects` が空でないとき）。
+- 12: GT1（`defects` が空でないとき）。GT1 だけは警告でなく誤りで、`common.log_error` で出す（[7.5.4](#754-メッセージ文面)の `ERROR:`）。
 
 2 行目は、`warnings` の組（記号、1 行目）を持つもの（BN・SN・MT）は組の記号で [7.5.4](#754-メッセージ文面)の 2 行目を選ぶ。ほかは 7.5.4 の表の 2 行目の文。
 
@@ -5394,7 +5394,7 @@ dominant_peak = min(candidates, key=key)
 | SA3 | 同じ名前を 2 回 | `{option} を 2 回渡した` | `{option} は 1 回だけ渡す` | 2 |
 | SA4 | `--config` が無い | `--config が無い` | `--config と設定ファイルの絶対パスを渡す` | 2 |
 | SA5 | `--config` が絶対パスでない | `--config のパスが絶対パスでない: {value}` | `--config に設定ファイルの絶対パスを渡す` | 2 |
-| SW1 | `merged_summit.geojson` か `merged_summit.xlsx` を書けない（一時ファイルと置いたファイルは消した） | `merged_summit.geojson か merged_summit.xlsx を書けない: {path}: {reason}。2 つの出力はどちらも置いていない` | `{dir} の空きと権限を確かめてから、{rerun4}`（`{dir}` は `results_dir`） | 1 |
+| SW1 | `merged_summit.geojson` か `merged_summit.xlsx` を書けない（一時ファイルは消し、置いたファイルは消したか、もう無い） | `merged_summit.geojson か merged_summit.xlsx を書けない: {path}: {reason}。2 つの出力はどちらも置いていない` | `{dir} の空きと権限を確かめてから、{rerun4}`（`{dir}` は `results_dir`） | 1 |
 | SW2 | 出力を書けず、置いた `merged_summit.xlsx` も消せない | `merged_summit.geojson か merged_summit.xlsx を書けない: {path}: {reason}。置いた merged_summit.xlsx も消せなかった: {xlsx_path}: {xlsx_reason}` | `{xlsx_path} を手で消し、{dir} の空きと権限を確かめてから、{rerun4}`（`{dir}` は SW1 と同じ） | 1 |
 | SW3 | 中断（`SIGINT`・`SIGTERM` など）で、置いた出力を消せなかった（`WARNING:`。消せなかった出力 1 つごとに 1 組。`write_summit_outputs` の `finally` が出す） | `中断のため、置いた {name} を消せなかった: {path}: {reason}`（`{name}` は `merged_summit.xlsx` か `merged_summit.geojson`、`{path}` はそのパス。`results_dir` から組み立てたまま） | `{path} を手で消してから、{rerun4}`（次のフェーズ4 の始まりにも消える） | 0（このメッセージは終了コードを決めない。止まる終了コードは共通部品が 128＋シグナルの番号にする） |
 | GT1 | 不備ゲートの条件に当たった（`ERROR:`。`main` が出す。2 つの出力は書いてある） | `不備ゲートに当たった: {list}`（`{list}` は、`check_defect_gate` が返した条件をその順に `；` でつなぐ。1 つの条件は `{kind} {count} 件（確かめる列 {column}）`。`{kind}` は `unmatched_over_threshold`・`is_area_incomplete`・`is_key_col_unresolved`、`{count}` は返された件数、`{column}` は `_DEFECT_COLUMNS` の値。`unmatched_over_threshold` だけ、`（` の後に `unmatched_summit_threshold={threshold}、` を足す） | `merged_summit.geojson と merged_summit.xlsx は調査用に書いた。merged_summit.xlsx の確かめる列を見て原因を調べ、直してから、{rerun4}`。`defects` に `is_area_incomplete` があるときだけ、`確かめる列を見て` の後ろの `原因を調べ` の前に `、merged_summit.geojson の activation_zone と delete_zone の area_complete=false も見て` を足す（XLSX の `area_complete` 列は AZ の値だけで、delete判定ゾーンだけが不完結のときは全部 `true` になるため。[ADR-SRS-080](decisions/ADR-SRS-080-srs-section-4-5-second-review-read-errors-and-delete-zone-completeness.md) の 3） | 4 |
@@ -5439,7 +5439,7 @@ dominant_peak = min(candidates, key=key)
 
 #### 7.5.5 UT 候補
 
-ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-090`）にある。
+ケースは単体テスト仕様書の [7.5](50_UT.md#75-match_summits)（`UT-match_summits-001`〜`UT-match_summits-092`）にある。
 
 ## 8. CMP6 可視化生成
 
