@@ -2510,6 +2510,8 @@ def write_summit_outputs(text: str, workbook: openpyxl.Workbook, results_dir: st
             if placed_xlsx:
                 try:
                     os.remove(xlsx_path)
+                except FileNotFoundError:  # もう無いなら、置いていないのと同じ
+                    what += '。2 つの出力はどちらも置いていない'
                 except OSError as e2:
                     what += f'。置いた merged_summit.xlsx も消せなかった: {xlsx_path}: {_read_reason(e2)}'
                     action = f'{xlsx_path} を手で消し、{results_dir} の空きと権限を確かめてから、{_rerun4()}'
