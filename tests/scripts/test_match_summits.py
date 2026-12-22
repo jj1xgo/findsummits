@@ -211,20 +211,24 @@ def place_link(tmp):
     os.symlink(os.path.join(tmp, "real", "child"), os.path.join(tmp, "link"))
 
 
-# UT 7.5 の共通の準備「地域と市区町村の GeoJSON」と LLD 7.5.4 の {cmp1_check}・{cmp1_rebuild}（{config_opt} は空）
-def cmp1_rebuild():
+# UT 7.5 の共通の準備「地域と市区町村の GeoJSON」と LLD 7.5.4 の {cmp1_check}・{cmp1_rebuild}
+# config_opt は {config_opt} の値
+def cmp1_rebuild(config_opt: str = "") -> str:
     """LLD 7.5.4 の {cmp1_rebuild}。"""
     return (
-        "venv/bin/python3 scripts/preprocess_boundaries.py --rebuild で地域と市区町村の GeoJSON を作り直し、"
-        f"venv/bin/python3 scripts/fetch_tiles.py を起動して取得完了の記録を作り直してから、{REDO}"
+        f"venv/bin/python3 scripts/preprocess_boundaries.py{config_opt} --rebuild"
+        " で地域と市区町村の GeoJSON を作り直し、"
+        f"venv/bin/python3 scripts/fetch_tiles.py{config_opt} を起動して取得完了の記録を作り直してから、"
+        f"scripts/run_pipeline.sh{config_opt} を --phase なしで起動して、フェーズ2 から通しでやり直す"
     )
 
 
-def cmp1_check(path):
+def cmp1_check(path, config_opt: str = "") -> str:
     """LLD 7.5.4 の {cmp1_check}。"""
     return (
-        f"{path} の読み取りの権限と、通常のファイルかを確かめて直してから、{RERUN4}"
-        f"（直せないときは {cmp1_rebuild()}）"
+        f"{path} の読み取りの権限と、通常のファイルかを確かめて直してから、"
+        f"scripts/run_pipeline.sh --phase 4{config_opt} を起動し直す"
+        f"（直せないときは {cmp1_rebuild(config_opt)}）"
     )
 
 
@@ -823,15 +827,19 @@ class ReadUpdatelistTest(SameProcessTest):
             app("削除", "JA/YG-263", "", "A 2026/1/11", ""),
             app("追加", "県", "", "2026/13/1", "abc"),
             app("変更", "JA/HS", "1.2.3", "2026/13/2", ""),
+            # セルが足りない行
+            tr("追加"),
+            tr("削除", "JA/YG-263"),
+            tr("変更", "JA/HS-185"),
         )
         got = self.read(updatelist_file(self, xhtml(*BASE_2026, *rows)))
         n = match_summits.Notice
         pos = "追加の位置が 緯度,経度 の形で読めない"
         sid = "山岳 ID が アソシエーション/地域コード-番号 の形で読めない"
         notices = got.notices
-        self.assertEqual(len(notices), 8)
-        # 通し番号 1〜6・12・13 の 8 件（(7)(8)(9) は知らせない）
-        self.assertEqual([x.row for x in notices], [1, 2, 3, 4, 5, 6, 12, 13])
+        self.assertEqual(len(notices), 10)
+        # 通し番号 1〜6・12〜15 の 10 件（(7)(8)(9)(16) は知らせない）
+        self.assertEqual([x.row for x in notices], [1, 2, 3, 4, 5, 6, 12, 13, 14, 15])
         self.assertEqual(notices[0], n("unreadable_row", pos, 2026, 1, "追加", "県", "A", "2026-01-01", "abc"))
         self.assertEqual((notices[1].reason, notices[1].value), (pos, "35.1,138.2,5"))
         self.assertEqual(notices[1].applied_on, "2026-01-02")
@@ -844,9 +852,11 @@ class ReadUpdatelistTest(SameProcessTest):
         )
         self.assertEqual(notices[6], n("unreadable_row", pos, 2026, 12, "追加", "県", "2026/13/1", "", "abc"))
         self.assertEqual(notices[7], n("unreadable_row", sid, 2026, 13, "変更", "JA/HS", "2026/13/2", "", "JA/HS"))
+        self.assertEqual(notices[8], n("unreadable_row", pos, 2026, 14, "追加", "", "", "", ""))
+        self.assertEqual(notices[9], n("unreadable_row", "申請日が読めない", 2026, 15, "削除", "JA/YG-263", "", "", ""))
         # applications は (10)(11) の 2 件
         self.assertEqual([x.first_seen for x in got.applications], [(2026, 10), (2026, 11)])
-        self.assertEqual(got.row_count, 11)
+        self.assertEqual(got.row_count, 14)
 
     def test_ut_match_summits_012(self):  # trace: UT-match_summits-012
         a = match_summits.Application
@@ -860,6 +870,7 @@ class ReadUpdatelistTest(SameProcessTest):
             "<tr><td>追加</td>",
             '<tr><td rowspan="4">追加</td>',
         )
+        who_g = "JA1<br/>2026/1/7"
         inputs = {
             "a": xhtml(*BASE_2026, app_a),
             "b": xhtml("<tr><td>2026年 山岳データ登録変更リスト</td></tr>", upd("2026-10-14"), head(), app_a),
@@ -874,11 +885,14 @@ class ReadUpdatelistTest(SameProcessTest):
                 head(),
                 app("追加", "県", "", "E 2025/1/6", "35.5,138.6"),
             ),
-            "g": xhtml(*BASE_2026, app("追加", "県", "", "F<br/>2026/1/7", "35.6,138.7")),
+            "g": xhtml(*BASE_2026, app("追加", "県", "", who_g, "35.6,138.7")),
+            "h": xhtml(*BASE_2026, app("追加", "県", "", "<span>" * 5000 + who_g + "</span>" * 5000, "35.6,138.7")),
+            "i": xhtml(*BASE_2026, app_a, app_a),
         }
+        results = {}
         for label, data in inputs.items():
             with self.subTest(label):
-                got = self.read(updatelist_file(self, data))
+                got = results[label] = self.read(updatelist_file(self, data))
                 if label in ("a", "b"):
                     self.assertEqual(got.applications, [app_a_expected()])
                     self.assertEqual(got.updates, [match_summits.YearUpdate(2026, "2026-10-14")])
@@ -914,16 +928,27 @@ class ReadUpdatelistTest(SameProcessTest):
                         [a("add", None, "35.5", "138.6", None, "E", "2025-01-06", (2025,), (2025, 1), "追加", "県")],
                     )
                     self.assertEqual(len(got.updates), 2)
-                else:
+                elif label == "g":
                     self.assertEqual(
-                        (got.applications[0].applicant, got.applications[0].applied_on), ("F", "2026-01-07")
+                        (got.applications[0].applicant, got.applications[0].applied_on), ("JA1", "2026-01-07")
                     )
+                elif label == "h":
+                    want = results["g"]
+                    self.assertEqual(got.applications, want.applications)
+                    self.assertEqual(got.notices, want.notices)
+                    self.assertEqual(got.row_count, want.row_count)
+                else:
+                    self.assertEqual(got.applications, [app_a_expected()])
+                    self.assertEqual(got.notices, [])
+                    self.assertEqual(got.row_count, 2)
 
     def test_ut_match_summits_013(self):  # trace: UT-match_summits-013
         app_a = app(*APP_A)
         action_cell = '<td rowspan="2">アクション</td>'
         name_cell = "<td>山岳名(日本語)</td>"
         base = "".join(BASE_2026)
+        no_who_column = replaced(self, base, "申請者・申請日", "申請者")  # (e)(n)
+        overlapped = replaced(self, base, name_cell, '<td colspan="8">山岳名(日本語)</td>')  # (i)(m)
         stops = {
             "b": ('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p></body></html>', "表が無い"),
             "c": (xhtml(head(), app_a), "年の表の題の行が無い"),
@@ -932,17 +957,14 @@ class ReadUpdatelistTest(SameProcessTest):
                 "2026 年の表に見出しの行（アクション のセルを持つ行）が無い",
             ),
             "e": (
-                xhtml(title(2026), upd("2026-10-14"), replaced(self, head(), "申請者・申請日", "申請者")),
+                xhtml(no_who_column),
                 "2026 年の表の見出しで 申請者・申請日 の列を特定できない",
             ),
             "h": (
                 xhtml(replaced(self, base, action_cell, '<td rowspan="101">アクション</td>')),
                 "rowspan か colspan の値が 100 を超える: 101",
             ),
-            "i": (
-                xhtml(replaced(self, base, name_cell, '<td colspan="8">山岳名(日本語)</td>')),
-                "セルが重なる",
-            ),
+            "i": (xhtml(overlapped), "セルが重なる"),
             "j": (xhtml(*BASE_2026, app_a, *BASE_2026), "2026 年の表が 2 つある"),
             "k": (
                 xhtml(replaced(self, base, name_cell, '<td colspan="101">山岳名(日本語)</td>')),
@@ -959,6 +981,23 @@ class ReadUpdatelistTest(SameProcessTest):
                     *BASE_2026,
                 ),
                 "2026 年の表が 2 つある",
+            ),
+            "m": (
+                xhtml(
+                    overlapped,
+                    title(2025),
+                    upd("2025-10-14"),
+                    replaced(self, head(), action_cell, '<td rowspan="101">アクション</td>'),
+                ),
+                "rowspan か colspan の値が 100 を超える: 101",
+            ),
+            "n": (
+                xhtml(no_who_column, *BASE_2026),
+                "2026 年の表の見出しで 申請者・申請日 の列を特定できない",
+            ),
+            "o": (
+                xhtml(replaced(self, base, name_cell, '<td colspan="300" rowspan="200">山岳名(日本語)</td>')),
+                "rowspan か colspan の値が 100 を超える: 200",
             ),
         }
         with self.subTest("a"):
@@ -1047,6 +1086,9 @@ class ReadUpdatelistTest(SameProcessTest):
         with self.subTest("j"):
             path = updatelist_file(self, doc("x-unknown", "").encode("utf-8"))
             self.assert_ux(UX3_HEAD, path, "unknown encoding: x-unknown")
+        with self.subTest("k"):
+            path = updatelist_file(self, doc("Shift_JIS", "").encode("shift_jis"))
+            self.assert_ux(UX3_HEAD, path, "multi-byte encodings are not supported")
 
     def test_ut_match_summits_015(self):  # trace: UT-match_summits-015
         tmp_b = make_tmp(self)
@@ -1175,6 +1217,27 @@ class ReadBoundariesTest(SameProcessTest):
             )
             check_layers(got, regions_a, municipalities_a)
             self.assertEqual(got.warnings, [])
+        with self.subTest("f"):
+            holed = {
+                "type": "Polygon",
+                "coordinates": [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]], [[1, 1], [2, 1], [2, 2], [1, 1]]],
+            }
+            with_height = {"type": "Polygon", "coordinates": [[[0, 0, 5], [1, 0, 5], [1, 1, 5], [0, 0, 5]]]}
+            regions_f = collection(
+                feature(region_props("JA", "HS", "広島県"), holed),
+                feature(region_props("JA", "YN", "山梨県"), with_height),
+            )
+            rp, mp = boundary_paths(self, regions_f, MUNICIPALITIES_A)
+            got = self.assert_returns(match_summits.read_boundaries, rp, mp)
+            check_layers(
+                got,
+                [
+                    match_summits.RegionFeature("JA", "HS", "広島県", holed),
+                    match_summits.RegionFeature("JA", "YN", "山梨県", with_height),
+                ],
+                municipalities_a,
+            )
+            self.assertEqual(got.warnings, [])
 
     def test_ut_match_summits_017(self):  # trace: UT-match_summits-017
         sq = polygon(0, 0, 1, 1)
@@ -1190,26 +1253,35 @@ class ReadBoundariesTest(SameProcessTest):
         nan_text = '{"type":"FeatureCollection","features":[{"a":NaN}]}'
         inf_text = nan_text.replace("NaN", "Infinity")
         neg_inf_text = nan_text.replace("NaN", "-Infinity")
-        huge = '{"type":"Polygon","coordinates":[[[0,0],[1e999,0],[1,1],[0,0]]]}'
-        huge_text = (
-            '{"type":"FeatureCollection","features":[{"type":"Feature","properties":'
-            + json.dumps(region_props(), ensure_ascii=False)
-            + ',"geometry":'
-            + huge
-            + "}]}"
-        )
-        # (ラベル, 地域のファイル, 市区町村のファイル, {target}, 記号, 1 行目の末尾, 前方一致か, 2 行目)
+
+        def shape_text(coordinates, kind="Polygon"):
+            """1 つ目の Feature の coordinates を JSON の字句で書いた地域のファイル。"""
+            return (
+                '{"type":"FeatureCollection","features":[{"type":"Feature","properties":'
+                + json.dumps(region_props(), ensure_ascii=False)
+                + f',"geometry":{{"type":"{kind}","coordinates":{coordinates}}}}}]}}'
+            )
+
+        not_finite = "1 番目の Feature の geometry を作れない: 座標が有限の数でない"
+
+        def not_shape(kind="Polygon"):
+            return (
+                f"1 番目の Feature の geometry を作れない: coordinates が {kind} の形でない"
+                "（作り直しても同じ所で止まるときは、元の N03 の形を確かめる）"
+            )
+
+        # (ラベル, 地域のファイル, 市区町村のファイル, {target}, 記号, 1 行目の末尾, 2 行目)
         # 2 行目は "check"（{cmp1_check}）か "rebuild"（{cmp1_rebuild}）
         r, m = "地域", "市区町村"
         bd1, bd2 = "BD1", "BD2"
         not_fc = "FeatureCollection でない"
         cases = [
-            ("a", "x", ok_municipalities, r, bd1, "Expecting value: line 1 column 1 (char 0)", False, "rebuild"),
-            ("b", nan_text, ok_municipalities, r, bd1, "NaN は JSON の数でない", False, "rebuild"),
-            ("c", DIRECTORY, ok_municipalities, r, bd1, "Is a directory", False, "check"),
-            ("d", b"\xff\xfe\x00", ok_municipalities, r, bd1, "UTF-8 として読めない", False, "rebuild"),
-            ("e", '{"type":"Feature"}', ok_municipalities, r, bd2, not_fc, False, "rebuild"),
-            ("f", '{"type":"FeatureCollection"}', ok_municipalities, r, bd2, not_fc, False, "rebuild"),
+            ("a", "x", ok_municipalities, r, bd1, "Expecting value: line 1 column 1 (char 0)", "rebuild"),
+            ("b", nan_text, ok_municipalities, r, bd1, "NaN は JSON の数でない", "rebuild"),
+            ("c", DIRECTORY, ok_municipalities, r, bd1, "Is a directory", "check"),
+            ("d", b"\xff\xfe\x00", ok_municipalities, r, bd1, "UTF-8 として読めない", "rebuild"),
+            ("e", '{"type":"Feature"}', ok_municipalities, r, bd2, not_fc, "rebuild"),
+            ("f", '{"type":"FeatureCollection"}', ok_municipalities, r, bd2, not_fc, "rebuild"),
             (
                 "g",
                 collection(feature(region_props(), sq), feature(without(region_props(), "region_name"), sq)),
@@ -1217,7 +1289,6 @@ class ReadBoundariesTest(SameProcessTest):
                 r,
                 bd2,
                 "2 番目の Feature の properties に region_name が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1227,7 +1298,6 @@ class ReadBoundariesTest(SameProcessTest):
                 r,
                 bd2,
                 "1 番目の Feature の properties に region_name が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1237,7 +1307,6 @@ class ReadBoundariesTest(SameProcessTest):
                 r,
                 bd2,
                 "1 番目の Feature の geometry が Polygon でも MultiPolygon でもない",
-                False,
                 "rebuild",
             ),
             (
@@ -1246,25 +1315,23 @@ class ReadBoundariesTest(SameProcessTest):
                 ok_municipalities,
                 r,
                 bd2,
-                "1 番目の Feature の geometry を作れない:",
-                True,
+                not_shape(),
                 "rebuild",
             ),
-            ("k1", ok_regions, "x", m, bd1, "Expecting value: line 1 column 1 (char 0)", False, "rebuild"),
-            ("k2", ok_regions, '{"type":"Feature"}', m, bd2, not_fc, False, "rebuild"),
+            ("k1", ok_regions, "x", m, bd1, "Expecting value: line 1 column 1 (char 0)", "rebuild"),
+            ("k2", ok_regions, '{"type":"Feature"}', m, bd2, not_fc, "rebuild"),
             (
                 "l",
-                huge_text,
+                shape_text("[[[0,0],[1e999,0],[1,1],[0,0]]]"),
                 ok_municipalities,
                 r,
                 bd2,
-                "1 番目の Feature の geometry を作れない: 座標が有限の数でない",
-                False,
+                not_finite,
                 "rebuild",
             ),
-            ("m", deep_text(), ok_municipalities, r, bd1, "入れ子が深すぎる", False, "rebuild"),
-            ("n", inf_text, ok_municipalities, r, bd1, "Infinity は JSON の数でない", False, "rebuild"),
-            ("o", neg_inf_text, ok_municipalities, r, bd1, "-Infinity は JSON の数でない", False, "rebuild"),
+            ("m", deep_text(), ok_municipalities, r, bd1, "入れ子が深すぎる", "rebuild"),
+            ("n", inf_text, ok_municipalities, r, bd1, "Infinity は JSON の数でない", "rebuild"),
+            ("o", neg_inf_text, ok_municipalities, r, bd1, "-Infinity は JSON の数でない", "rebuild"),
             (
                 "p",
                 ok_regions,
@@ -1272,7 +1339,6 @@ class ReadBoundariesTest(SameProcessTest):
                 m,
                 bd2,
                 "1 番目の Feature の properties に code が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1282,7 +1348,6 @@ class ReadBoundariesTest(SameProcessTest):
                 r,
                 bd2,
                 "1 番目の Feature の properties に assoc が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1292,7 +1357,6 @@ class ReadBoundariesTest(SameProcessTest):
                 r,
                 bd2,
                 "1 番目の Feature の properties に assoc が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1302,7 +1366,6 @@ class ReadBoundariesTest(SameProcessTest):
                 r,
                 bd2,
                 "1 番目の Feature の geometry が Polygon でも MultiPolygon でもない",
-                False,
                 "rebuild",
             ),
             (
@@ -1311,8 +1374,7 @@ class ReadBoundariesTest(SameProcessTest):
                 ok_municipalities,
                 r,
                 bd2,
-                "1 番目の Feature の geometry を作れない:",
-                True,
+                not_shape(),
                 "rebuild",
             ),
             (
@@ -1322,7 +1384,6 @@ class ReadBoundariesTest(SameProcessTest):
                 m,
                 bd2,
                 "1 番目の Feature の properties に municipality が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1332,7 +1393,6 @@ class ReadBoundariesTest(SameProcessTest):
                 m,
                 bd2,
                 "1 番目の Feature の properties に municipality が無いか文字列でない",
-                False,
                 "rebuild",
             ),
             (
@@ -1342,11 +1402,25 @@ class ReadBoundariesTest(SameProcessTest):
                 m,
                 bd2,
                 "1 番目の Feature の properties に code が無いか文字列でない",
-                False,
                 "rebuild",
             ),
         ]
-        for label, regions, municipalities, target, symbol, text, prefix, action_kind in cases:
+        malformed = (
+            ("x", "[[[0,0],[1" + "0" * 400 + ",0],[1,1],[0,0]]]", "Polygon", not_finite),
+            ("y", "[" * 3000 + "]" * 3000, "Polygon", not_shape()),
+            ("z", "[[[[0,0],[1,0],[1,1],[0,0]]],[]]", "MultiPolygon", not_shape("MultiPolygon")),
+            ("aa", "null", "Polygon", not_shape()),
+            ("ab", "[]", "Polygon", not_shape()),
+            ("ac", "[[[0,0],[true,0],[1,1],[0,0]]]", "Polygon", not_shape()),
+            ("ad", '[[[0,0],["1",0],[1,1],[0,0]]]', "Polygon", not_shape()),
+            ("ae", "[[[0,0],[1,0],[1,1],[0,1]]]", "Polygon", not_shape()),  # 閉じていない環
+            ("af", "[[[0,0],[1,0],[0,0]]]", "Polygon", not_shape()),  # 位置が 3 つの環
+            ("ag", "[[[0],[1,0],[1,1],[0]]]", "Polygon", not_shape()),  # 数が 1 つの位置
+            ("ah", "[[[0,0],[1,0],[1,1],[0,0]],[]]", "Polygon", not_shape()),  # 空の穴
+        )
+        for label, coordinates, kind, text in malformed:
+            cases.append((label, shape_text(coordinates, kind), ok_municipalities, r, bd2, text, "rebuild"))
+        for label, regions, municipalities, target, symbol, text, action_kind in cases:
             with self.subTest(label):
                 rp, mp = boundary_paths(self, regions, municipalities)
                 path = rp if target == r else mp
@@ -1355,10 +1429,39 @@ class ReadBoundariesTest(SameProcessTest):
                 else:
                     what = f"{target}の GeoJSON の書式が違う: {path}: {text}"
                 action = cmp1_check(path) if action_kind == "check" else cmp1_rebuild()
-                if prefix:
-                    self.assert_stops_with_prefix(match_summits.read_boundaries, (rp, mp), 1, what, action)
-                else:
-                    self.assert_stops(match_summits.read_boundaries, (rp, mp), 1, what, action)
+                self.assert_stops(match_summits.read_boundaries, (rp, mp), 1, what, action)
+        with self.subTest("ai"):
+            rp, mp = boundary_paths(self, ok_regions, ok_municipalities)
+            open_input = match_summits._open_input
+
+            def read_fails(path, *args, **kwargs):
+                """本物で開き、地域のファイルだけ read を失敗させる（with で本物が閉じる）。"""
+                f = open_input(path, *args, **kwargs)
+                if path == rp:
+                    f.read = mock.Mock(side_effect=OSError(errno.EIO, "Input/output error"))
+                return f
+
+            with mock.patch("match_summits._open_input", side_effect=read_fails):
+                self.assert_stops(
+                    match_summits.read_boundaries,
+                    (rp, mp),
+                    1,
+                    f"地域の GeoJSON を読めない: {rp}: Input/output error",
+                    cmp1_check(rp),
+                )
+        with self.subTest("aj"):
+            rp, mp = boundary_paths(self, '{"type":"Feature"}', ok_municipalities)
+            with mock.patch.object(match_summits, "_config_opt", " --config /a.ini"):
+                self.assert_stops(
+                    match_summits.read_boundaries,
+                    (rp, mp),
+                    1,
+                    f"地域の GeoJSON の書式が違う: {rp}: {not_fc}",
+                    "venv/bin/python3 scripts/preprocess_boundaries.py --config /a.ini --rebuild"
+                    " で地域と市区町村の GeoJSON を作り直し、"
+                    "venv/bin/python3 scripts/fetch_tiles.py --config /a.ini を起動して取得完了の記録を作り直してから、"
+                    "scripts/run_pipeline.sh --config /a.ini を --phase なしで起動して、フェーズ2 から通しでやり直す",
+                )
 
     def test_ut_match_summits_018(self):  # trace: UT-match_summits-018
         peak_zones = {

@@ -582,7 +582,7 @@ def _cmp1() -> str:
 def _cmp1_rebuild() -> str:
     """メッセージの {cmp1_rebuild}（地域と市区町村の GeoJSON の中身が壊れているときの案内）。"""
     return (
-        f'venv/bin/python3 scripts/preprocess_boundaries.py --rebuild{_config_opt}'
+        f'venv/bin/python3 scripts/preprocess_boundaries.py{_config_opt} --rebuild'
         ' で地域と市区町村の GeoJSON を作り直し、'
         f'venv/bin/python3 scripts/fetch_tiles.py{_config_opt} を起動して取得完了の記録を作り直してから、{_redo()}'
     )
@@ -1025,7 +1025,8 @@ def read_updatelist(path: str) -> UpdateList:
     parser.EntityDeclHandler = _reject_entity
     try:
         parser.Parse(data, True)
-    except (_UnsafeXml, xml.parsers.expat.ExpatError, LookupError) as e:
+    except (_UnsafeXml, xml.parsers.expat.ExpatError, LookupError, ValueError) as e:
+        # LookupError は知らない符号化、ValueError は expat が読めない多バイトの符号化（Shift_JIS など）の宣言
         _updatelist_not_xhtml(path, str(e))
     try:
         root = ET.fromstring(data)
@@ -1169,7 +1170,7 @@ def read_updatelist(path: str) -> UpdateList:
 # 地域と市区町村の GeoJSON（LLD 7.5.3 の read_boundaries・build_spatial_indexes）
 _REGION_NAMES = ('assoc', 'area_code', 'region_name')
 _MUNICIPALITY_NAMES = ('municipality', 'code')
-_GEOMETRY_ERRORS = (ValueError, TypeError, KeyError, shapely.errors.ShapelyError)
+_GEOMETRY_ERRORS = (ValueError, shapely.errors.ShapelyError)
 
 
 def _reject_constant(token: str) -> None:
@@ -1177,15 +1178,45 @@ def _reject_constant(token: str) -> None:
     raise ValueError(f'{token} は JSON の数でない')
 
 
+def _is_position(value: object) -> bool:
+    """位置: 要素がすべて数（bool でない int か float）で、2 つ以上あるリスト。"""
+    return isinstance(value, list) and len(value) >= 2 and all(type(v) in (int, float) for v in value)
+
+
+def _is_ring(value: object) -> bool:
+    """環: 位置が 4 つ以上で、最初と最後の位置が同じ値のリスト。"""
+    return (
+        isinstance(value, list) and len(value) >= 4 and all(_is_position(p) for p in value) and value[0] == value[-1]
+    )
+
+
+def _is_polygon(value: object) -> bool:
+    """Polygon の coordinates: 環が 1 つ以上のリスト。"""
+    return isinstance(value, list) and len(value) >= 1 and all(_is_ring(r) for r in value)
+
+
+def _has_polygon_shape(kind: str, coordinates: object) -> bool:
+    """json.load で読んだ coordinates が kind（Polygon か MultiPolygon）の形か。
+
+    shapely は空の座標・true・数の文字列・閉じていない環を補って読むので、形を作る前に見る。
+    見る深さは種類ごとに決まっていて、再帰しない（深い入れ子もここで偽になる）。
+    """
+    if kind == 'Polygon':
+        return _is_polygon(coordinates)
+    return isinstance(coordinates, list) and len(coordinates) >= 1 and all(_is_polygon(p) for p in coordinates)
+
+
 def _plain(value):
-    """座標の list を再帰して、JsonNumber を float にする。有限でない数は ValueError。"""
+    """座標の list を再帰して、数（JsonNumber・int・float）を float にする。有限の数にならなければ ValueError。"""
     if isinstance(value, list):
         return [_plain(v) for v in value]
-    if isinstance(value, cmp5_common.JsonNumber):
-        value = float(value.text)
-    if isinstance(value, float) and not math.isfinite(value):
+    try:
+        number = float(value.text if isinstance(value, cmp5_common.JsonNumber) else value)
+    except OverflowError:  # float の範囲を超える整数
+        number = math.inf
+    if not math.isfinite(number):
         raise ValueError('座標が有限の数でない')
-    return value
+    return number
 
 
 def _to_shape(geometry: dict) -> shapely.Geometry:
@@ -1235,6 +1266,11 @@ def _read_layer(path: str, target: str, names: tuple[str, ...]) -> list[dict] | 
         geometry = item.get('geometry')
         if not (isinstance(geometry, dict) and geometry.get('type') in ('Polygon', 'MultiPolygon')):
             bad_format(f'{n} 番目の Feature の geometry が Polygon でも MultiPolygon でもない')
+        if not _has_polygon_shape(geometry['type'], geometry.get('coordinates')):
+            bad_format(
+                f'{n} 番目の Feature の geometry を作れない: coordinates が {geometry["type"]} の形でない'
+                '（作り直しても同じ所で止まるときは、元の N03 の形を確かめる）'
+            )
         try:
             _to_shape(geometry)  # 作った形は捨てる（索引は build_spatial_indexes が作る）
         except _GEOMETRY_ERRORS as e:
