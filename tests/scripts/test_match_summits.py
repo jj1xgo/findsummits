@@ -3226,6 +3226,22 @@ def place_tiles(tmp, names=None):
         os.utime(path, (mtime, mtime))
 
 
+@contextlib.contextmanager
+def fake_mtimes(table):
+    """os.stat を本物を呼び、名前が table にあるファイルだけ st_mtime を替えた結果を返す関数にする（UT 056）。"""
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        name = os.path.basename(path) if isinstance(path, str) else None
+        if name in table:
+            return types.SimpleNamespace(st_mtime=table[name])
+        return result
+
+    with mock.patch("match_summits.os.stat", stat):
+        yield
+
+
 def run_git(test, cwd, *args, env=None):
     """UT 7.5 の git の呼び出し（identity の -c を付け、UT 1.2「待ちの上限」の形で起動して終了コード 0 を確かめる）。"""
     argv = ["git", "-c", "user.name=u", "-c", "user.email=u@example.com", *args]
@@ -3381,7 +3397,7 @@ class MetadataTest(SameProcessTest):
             self.setUp()
             none = os.path.join(self.tmp, "none")
             self.assertEqual(
-                latest(none), ("", f"ディレクトリをたどれない: {none}: No such file or directory")
+                latest(none), ("", f"ディレクトリをたどれない: {none}: {os.strerror(errno.ENOENT)}")
             )
         with self.subTest("f"):
             self.setUp()
@@ -3402,7 +3418,7 @@ class MetadataTest(SameProcessTest):
                     (
                         "MT2",
                         "gsi_tile_latest_date を求められない: "
-                        f"ディレクトリをたどれない: {none}: No such file or directory。空文字を書く",
+                        f"ディレクトリをたどれない: {none}: {os.strerror(errno.ENOENT)}。空文字を書く",
                     )
                 ],
             )
@@ -3416,7 +3432,7 @@ class MetadataTest(SameProcessTest):
             self.addCleanup(os.chmod, locked, 0o755)
             self.assertEqual(
                 latest(os.path.join(self.tmp, "tiles")),
-                ("", f"ディレクトリをたどれない: {locked}: Permission denied"),
+                ("", f"ディレクトリをたどれない: {locked}: {os.strerror(errno.EACCES)}"),
             )
         with self.subTest("h"):
             if os.geteuid() == 0:
@@ -3451,6 +3467,75 @@ class MetadataTest(SameProcessTest):
                     )
                 ],
             )
+        with self.subTest("i"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限の拒否を受けない")
+            self.fresh(repo=False)
+            for name in ("3", "4"):
+                locked = os.path.join(self.tmp, "tiles", "15", name)
+                os.mkdir(locked)
+                os.chmod(locked, 0)
+                self.addCleanup(os.chmod, locked, 0o755)
+            first = os.path.join(self.tmp, "tiles", "15", "3")
+            self.assertEqual(
+                latest(os.path.join(self.tmp, "tiles")),
+                ("", f"ディレクトリをたどれない: {first}: {os.strerror(errno.EACCES)}"),
+            )
+        with self.subTest("j"):
+            self.fresh(repo=False)
+            tiles = os.path.join(self.tmp, "tiles")
+
+            def walk_errors(top, onerror=None):
+                names = ["4", "3"]
+                yield tiles, names, []
+                for name in names:
+                    onerror(OSError(errno.EACCES, "Permission denied", f"{tiles}/{name}"))
+
+            with mock.patch("match_summits.os.walk", walk_errors):
+                got = latest(tiles)
+            self.assertEqual(got, ("", f"ディレクトリをたどれない: {tiles}/3: Permission denied"))
+        for label, table, name in (
+            ("k", {"b.png": 253402300800.0}, ("2", "b.png")),
+            ("l", {"b.png": 1e17}, ("2", "b.png")),
+            ("m", {"b.png": 1e19}, ("2", "b.png")),
+            ("o", {"a.png": 1e17, "b.png": 1e17}, ("1", "a.png")),
+        ):
+            with self.subTest(label):
+                self.fresh(repo=False)
+                path = os.path.join(self.tmp, "tiles", "15", *name)
+                with fake_mtimes(table):
+                    got = latest(os.path.join(self.tmp, "tiles"))
+                self.assertEqual(got, ("", f"更新時刻を日付にできない: {path}"))
+        with self.subTest("n"):
+            self.fresh(repo=False)
+            with fake_mtimes({"b.png": 253402300799.0}):
+                got = latest(os.path.join(self.tmp, "tiles"))
+            self.assertEqual(got, ("9999-12-31T23:59:59Z", None))
+        with self.subTest("p"):
+            self.fresh()
+            path = os.path.join(self.tmp, "tiles", "15", "2", "b.png")
+            with fake_mtimes({"b.png": 1e17}):
+                got = self.build()
+            self.assertEqual(got.items["gsi_tile_latest_date"], "")
+            self.assertEqual(
+                got.warnings,
+                [("MT2", f"gsi_tile_latest_date を求められない: 更新時刻を日付にできない: {path}。空文字を書く")],
+            )
+        with self.subTest("q"):
+            self.fresh(repo=False)
+            tiles = os.path.join(self.tmp, "tiles")
+
+            def walk_files(top, onerror=None):
+                yield tiles, [], ["b.png", "a.png"]
+
+            with mock.patch("match_summits.os.walk", walk_files):
+                got = latest(tiles)
+            self.assertEqual(got, ("", f"ディレクトリをたどれない: {tiles}/a.png: {os.strerror(errno.ENOENT)}"))
+        with self.subTest("r"):
+            self.fresh(repo=False)
+            with fake_mtimes({"a.png": -62135596801.0}):
+                got = latest(os.path.join(self.tmp, "tiles"))
+            self.assertEqual(got, ("2025-10-09T08:53:20Z", None))
 
     def test_ut_match_summits_057(self):  # trace: UT-match_summits-057
         place_tiles(self.tmp)
@@ -3486,6 +3571,7 @@ class MetadataTest(SameProcessTest):
                 {"side_effect": subprocess.TimeoutExpired("git", 60)},
                 {"return_value": subprocess.CompletedProcess(["git"], 0, stdout="\n", stderr="")},
                 {"return_value": subprocess.CompletedProcess(["git"], 128, stdout="", stderr="")},
+                {"return_value": subprocess.CompletedProcess(["git"], 128, stdout="", stderr="a\nb\n")},
             ):
                 with mock.patch("match_summits.subprocess.run", **kwargs):
                     results.append(version(repo))
@@ -3496,6 +3582,7 @@ class MetadataTest(SameProcessTest):
                     ("unknown", "60 秒で終わらない"),
                     ("unknown", "git describe の出力が空"),
                     ("unknown", "git describe の終了コード 128: "),
+                    ("unknown", "git describe の終了コード 128: a"),
                 ],
             )
         with self.subTest("g"):
@@ -3552,6 +3639,12 @@ class EncodeJsonTest(SameProcessTest):
                 encode(float("nan"))
             with self.assertRaises(ValueError):
                 encode(float("inf"))
+        with self.subTest("g"):
+            deep = []
+            for _ in range(2999):
+                deep = [deep]
+            got = encode(deep)
+            self.assertTrue(got == "[" * 3000 + "]" * 3000, (len(got), got[:20], got[-20:]))
 
 
 # UT 7.5「組み立ての入力（フィーチャと XLSX）」。キーの順の正本は UT 060 と LLD 7.5.3
@@ -3831,6 +3924,16 @@ def build_features(scene):
     )
 
 
+def feature_scene_059d():
+    """UT 059 (d): (a) の Pending の rows の末尾に、保留組のサミットとピークの行を足したもの。"""
+    scene = feature_scene()
+    apps = scene.applications
+    row = match_summits.PendingRow
+    scene.pending.rows[("summit", "JA/HS-020")] = row((apps["held"],), "", "N1")
+    scene.pending.rows[("peak", K5)] = row((apps["add"],), "same", "N2")
+    return scene
+
+
 def feature_order(features):
     """UT 7.5 の「並び」。(feature_type, summit_code, 終点のサミットの code) の組。ほかは空文字。"""
     by_point = {
@@ -3897,6 +4000,32 @@ EXPECTED_ORDER = [
 ]
 
 
+# UT 062 (d) の text の 2 行目（K1 のピークの点）と 3 行目（K1 のコルの点）の全文
+TEXT_LINE_062_PEAK = (
+    r'{"type":"Feature","properties":{"feature_type":"peak","category":"add","match_status":"new",'
+    r'"summit_code":"JA/HS-A00","summit_name":"","summit_name_jp":"","peak_elev":1000.60,'
+    r'"prominence":50.00,"stability":"confirmed","key_col_resolved":true,"points":6,'
+    r'"is_band_change_candidate":null,"rationale":"R-add","analysis_count":12,"expected_count":4,'
+    r'"municipality":"\u5eff\u65e5\u5e02\u5e02","region_name":"\u5e83\u5cf6\u770c","review_reason":"",'
+    r'"review_group_id":"","review_decision":"","review_note":"","application_exclusion":"",'
+    r'"exclusion_note":"","pending_applications":[{"action":"add","summit_code":"","lat":35.1,"lon":138.1,'
+    r'"new_alt_m":null,"new_points":null,"applicant":"W","applied_on":"2026-10-04","years":[2026],'
+    r'"match":"same"}],"pending_match":"same",'
+    r'"pending_note":"\u8ffd\u52a0 2026-10-04\uff082026\u5e74\u306e\u8868\uff09","pending_return":false},'
+    r'"geometry":{"type":"Point","coordinates":[138.10000000,35.10000000]}},'
+)
+TEXT_LINE_062_COL = (
+    r'{"type":"Feature","properties":{"feature_type":"key_col","category":"add","summit_code":"JA/HS-A00",'
+    r'"col_elev":950.40,"points":6,"col_margin_px":120,"municipality":"\u5927\u7af9\u5e02",'
+    r'"region_name":"\u5e83\u5cf6\u770c","review_reason":"","review_group_id":"","review_decision":"",'
+    r'"review_note":"","application_exclusion":"","exclusion_note":"",'
+    r'"pending_applications":[{"action":"add","summit_code":"","lat":35.1,"lon":138.1,"new_alt_m":null,'
+    r'"new_points":null,"applicant":"W","applied_on":"2026-10-04","years":[2026],"match":"same"}],'
+    r'"pending_match":"same","pending_note":"\u8ffd\u52a0 2026-10-04\uff082026\u5e74\u306e\u8868\uff09",'
+    r'"pending_return":false},"geometry":{"type":"Point","coordinates":[138.00000000,35.00000000]}},'
+)
+
+
 class BuildSummitFeaturesTest(SameProcessTest):
     def assert_value(self, got, want, msg):
         """None と真偽は同一性で、ほかは == で照らす（1 と True、0 と False を取り違えない）。"""
@@ -3911,20 +4040,27 @@ class BuildSummitFeaturesTest(SameProcessTest):
         return got
 
     def test_ut_match_summits_059(self):  # trace: UT-match_summits-059
-        for label, reverse in (("a", False), ("b", True)):
+        sea_col = prow(
+            2, "35.10000000", "138.10000000", "1000.60", "50.00", "true", "0.00000000", "138.00000000", "950.40",
+            "120", "confirmed", "4", "",
+        )
+        without_col = [
+            x for x in EXPECTED_ORDER if x not in (("key_col", "JA/HS-A00", ""), ("peak_col_link", "JA/HS-A00", ""))
+        ]
+        for label, scene, expected, count in (
+            ("a", feature_scene(), EXPECTED_ORDER, 39),
+            ("b", feature_scene(reverse=True), EXPECTED_ORDER, 39),
+            ("c", feature_scene(k1=sea_col), without_col, 37),
+            ("d", feature_scene_059d(), EXPECTED_ORDER, 39),
+        ):
             with self.subTest(label):
-                scene = feature_scene(reverse=reverse)
                 features = self.build(scene).features
-                self.assertEqual(len(features), 39)
-                self.assertEqual(feature_order(features), EXPECTED_ORDER)
-                for i in INDEXES_OF["peak"][4:]:
-                    self.assertEqual(features[i]["properties"]["summit_code"], "")
-                for kind in ("key_col", "activation_zone", "delete_zone", "peak_col_link"):
-                    self.assertEqual(features[INDEXES_OF[kind][-1]]["properties"]["summit_code"], "")
-                for i, pixel in zip(INDEXES_OF["activation_zone"], (K1, K2, K3, K4, K5), strict=True):
-                    self.assertIs(features[i]["geometry"], scene.zones[pixel].activation.geometry)
-                for i, pixel in zip(INDEXES_OF["delete_zone"], (K1, K2, K3, K4, K5), strict=True):
-                    self.assertIs(features[i]["geometry"], scene.zones[pixel].delete.geometry)
+                self.assertEqual(len(features), count)
+                self.assertEqual(feature_order(features), expected)
+                for kind, zone in (("activation_zone", "activation"), ("delete_zone", "delete")):
+                    found = [f for f in features if f["properties"]["feature_type"] == kind]
+                    for f, pixel in zip(found, (K1, K2, K3, K4, K5), strict=True):
+                        self.assertIs(f["geometry"], getattr(scene.zones[pixel], zone).geometry)
 
     def test_ut_match_summits_060(self):  # trace: UT-match_summits-060
         features = self.build(feature_scene()).features
@@ -4042,9 +4178,12 @@ class BuildSummitFeaturesTest(SameProcessTest):
                 self.assertIs(features[i]["properties"]["area_complete"], i != 23, i)
 
     def test_ut_match_summits_061(self):  # trace: UT-match_summits-061
-        scene = feature_scene()
-        features = self.build(scene).features
-        apps = scene.applications
+        for label, scene in (("a", feature_scene()), ("b", feature_scene_059d())):
+            features = self.build(scene).features
+            self.assert_pending_of_061(label, features, scene.applications)
+
+    def assert_pending_of_061(self, label, features, apps):
+        """UT 061 の期待結果（添字 0〜38 の 3 つのプロパティ）。"""
         expected = {}
         for i in range(39):
             expected[i] = ([], "", "")
@@ -4057,7 +4196,7 @@ class BuildSummitFeaturesTest(SameProcessTest):
         expected[26] = ([apps["held"]], "", "削除 2026-10-02（2026・2025年の表）")
         for i, (applications, match, note) in expected.items():
             props = features[i]["properties"]
-            with self.subTest(i=i):
+            with self.subTest(label, i=i):
                 self.assertIsInstance(props["pending_applications"], list)
                 self.assertEqual(props["pending_applications"], applications)
                 for got, want in zip(props["pending_applications"], applications, strict=True):
@@ -4070,6 +4209,7 @@ class BuildSummitFeaturesTest(SameProcessTest):
             scene = feature_scene()
             got = self.build(scene)
             self.assertEqual(got.features[8]["geometry"]["coordinates"], [JN("138.2200"), JN("35.2200")])
+            self.assertEqual(list(got.features[8]["geometry"]), ["type", "coordinates"])
             self.assertEqual(got.features[8]["properties"]["sota_alt_m"], JN("200"))
             self.assertEqual(got.features[0]["geometry"]["coordinates"], [JN("138.10000000"), JN("35.10000000")])
             self.assertEqual(got.features[0]["properties"]["peak_elev"], JN("1000.60"))
@@ -4101,6 +4241,7 @@ class BuildSummitFeaturesTest(SameProcessTest):
                 '"expected_count":null',
                 '"key_col_resolved":true',
                 r'"municipality":"\u5eff\u65e5\u5e02\u5e02"',
+                '"geometry":{"type":"Point","coordinates":[138.2200,35.2200]}',
             ):
                 self.assertIn(snippet, text)
         with self.subTest("b"):
@@ -4128,6 +4269,14 @@ class BuildSummitFeaturesTest(SameProcessTest):
             )
             self.assertEqual(got.features, [])
             self.assertEqual(got.text, '{"type":"FeatureCollection","metadata":{"a":1},"features":[\n]}\n')
+        with self.subTest("d"):
+            k1 = prow(
+                2, "+35.10000000", "0138.10000000", "+1000.60", "050.00", "true", "+35.00000000", "0138.00000000",
+                "0950.40", "+0120", "confirmed", "+12", "+04",
+            )
+            lines = self.build(feature_scene(k1=k1)).text.split("\n")
+            self.assertEqual(lines[1], TEXT_LINE_062_PEAK)
+            self.assertEqual(lines[2], TEXT_LINE_062_COL)
 
 
 # UT 7.5 の XLSX（063〜067・085・086）。見出しの 37 列の順の正本は LLD 7.5.2 の _SHEET_COLUMNS
@@ -4446,7 +4595,7 @@ class BuildSummitSheetsTest(SameProcessTest):
         self.assertEqual(code, 1, err)
         self.assertEqual(err.split("\n")[0], line)
 
-    def assert_rows_of_063(self, ws):
+    def assert_rows_of_063(self, ws, rows=EXPECTED_ROWS):
         """UT 063 の期待結果（見出し、行の数と並び、行ごとのセルの列と値と型）。"""
         # ws.cell・ws[...] は読むだけでセルを作るので、置かれたセルの位置を先に控える
         placed = {}
@@ -4471,7 +4620,7 @@ class BuildSummitSheetsTest(SameProcessTest):
                 "JA/HS-020",
             ],
         )
-        for n, want in enumerate(EXPECTED_ROWS, start=2):
+        for n, want in enumerate(rows, start=2):
             self.assertEqual(placed[n], set(want), n)
             for name, value in want.items():
                 got = sheet_cell(ws, n, name).value
@@ -4479,7 +4628,20 @@ class BuildSummitSheetsTest(SameProcessTest):
                 self.assertIs(type(got), type(value), (n, name))
 
     def test_ut_match_summits_063(self):  # trace: UT-match_summits-063
-        self.assert_rows_of_063(self.sheets(self.scene_features)["サミット一覧"])
+        with self.subTest("a"):
+            self.assert_rows_of_063(self.sheets(self.scene_features)["サミット一覧"])
+        with self.subTest("b"):
+            features = self.fresh()
+            for props in ({"summit_code": "JA/HS-A00"}, {"review_group_id": GID}):
+                props_of(features, "activation_zone", **props)["area_complete"] = False
+            props_of(features, "summit", summit_code="JA/HS-010").update(summit_name_jp="別名1", region_name="別県1")
+            props_of(features, "summit", summit_code="JA/HS-005").update(summit_name_jp="別名2", region_name="別県2")
+            rows = copy.deepcopy(EXPECTED_ROWS)  # rows[i] は i + 2 行目
+            for n in (2, 11, 12):
+                rows[n - 2]["area_complete"] = "false"
+            rows[4 - 2].update(summit_name_jp="別名1", region_name="別県1")
+            rows[11 - 2].update(summit_name_jp="別名2", region_name="別県2")
+            self.assert_rows_of_063(self.sheets(features)["サミット一覧"], rows)
 
     def test_ut_match_summits_064(self):  # trace: UT-match_summits-064
         def save(wb):
@@ -4498,25 +4660,29 @@ class BuildSummitSheetsTest(SameProcessTest):
             values = [c.value for cells in ws2.iter_rows(min_row=2, max_row=13) for c in cells]
             self.assertEqual(sum(v is not None for v in values), 221)
         with self.subTest("b"):
+            coords = ("peak_lat", "peak_lon", "col_lat", "col_lon")
+            elevs = ("peak_elev", "col_elev", "prominence")
+            sota = ("sota_lat", "sota_lon", "sota_alt_m", "sota_points")
             formats = {
-                "peak_lat": "0.00000000",
-                "peak_lon": "0.00000000",
-                "col_lat": "0.00000000",
-                "col_lon": "0.00000000",
-                "peak_elev": "0.00",
-                "col_elev": "0.00",
-                "prominence": "0.00",
-                "points": "General",
-                "col_margin_px": "General",
-                "analysis_count": "General",
+                2: {
+                    **dict.fromkeys(coords, "0.00000000"),
+                    **dict.fromkeys(elevs, "0.00"),
+                    **dict.fromkeys(("points", "col_margin_px", "analysis_count"), "General"),
+                },
+                5: {"dominant_peak_dist_m": "0.0", **dict.fromkeys(sota, "General")},
+                6: dict.fromkeys(("expected_count", "sota_lon", "sota_alt_m", "sota_points"), "General"),
+                11: {
+                    **dict.fromkeys(coords, "0.00000000"),
+                    **dict.fromkeys(elevs, "0.00"),
+                    **dict.fromkeys(("expected_count", *sota), "General"),
+                },
             }
-            for name, number_format in formats.items():
-                cell = sheet_cell(ws2, 2, name)
-                self.assertEqual(cell.number_format, number_format, name)
-                self.assertEqual(cell.data_type, "n", name)
-            self.assertEqual(sheet_cell(ws2, 5, "dominant_peak_dist_m").number_format, "0.0")
+            for n, by_name in formats.items():
+                for name, number_format in by_name.items():
+                    cell = sheet_cell(ws2, n, name)
+                    self.assertEqual(cell.number_format, number_format, (n, name))
+                    self.assertEqual(cell.data_type, "n", (n, name))
             self.assertEqual(sheet_cell(ws2, 5, "dominant_peak_dist_m").value, 1234.6)
-            self.assertEqual(sheet_cell(ws2, 5, "sota_lat").number_format, "General")
         with self.subTest("c"):
             booleans = [
                 (2, "key_col_resolved", "true"),
@@ -4587,6 +4753,24 @@ class BuildSummitSheetsTest(SameProcessTest):
         def group_peak_doubled(features):
             duplicate(features, "peak", review_group_id=GID)
 
+        def group_col_doubled(features):
+            duplicate(features, "key_col", review_group_id=GID)
+
+        def group_az_doubled(features):
+            duplicate(features, "activation_zone", review_group_id=GID)
+
+        def group_prominence_removed(features):
+            del props_of(features, "peak", review_group_id=GID)["prominence"]
+
+        def group_peak_az_removed_col_doubled(features):
+            group_peak_removed(features)
+            drop(features, "activation_zone", review_group_id=GID)
+            group_col_doubled(features)
+
+        def two_keys_removed(features):
+            props = props_of(features, "peak", summit_code="JA/HS-A01")
+            del props["peak_elev"], props["stability"]
+
         cases = [
             ("a", az_removed, "peak 35.10000000,138.10000000: activation_zone が 0 個"),
             ("b", col_doubled, "peak 35.10000000,138.10000000: key_col が 2 個"),
@@ -4605,6 +4789,29 @@ class BuildSummitSheetsTest(SameProcessTest):
             ("h", matched_summit_doubled, "peak 35.30000000,138.30000000: summit が 2 個"),
             ("i", group_peak_removed, "summit JA/HS-005: peak が 0 個；summit JA/HS-006: peak が 0 個"),
             ("j", group_peak_doubled, "summit JA/HS-005: peak が 2 個；summit JA/HS-006: peak が 2 個"),
+            ("k", group_col_doubled, "summit JA/HS-005: key_col が 2 個；summit JA/HS-006: key_col が 2 個"),
+            (
+                "l",
+                group_az_doubled,
+                "summit JA/HS-005: activation_zone が 2 個；summit JA/HS-006: activation_zone が 2 個",
+            ),
+            (
+                "m",
+                group_prominence_removed,
+                "summit JA/HS-005: peak のプロパティ prominence が無い；"
+                "summit JA/HS-006: peak のプロパティ prominence が無い",
+            ),
+            (
+                "n",
+                group_peak_az_removed_col_doubled,
+                "summit JA/HS-005: peak が 0 個、key_col が 2 個、activation_zone が 0 個；"
+                "summit JA/HS-006: peak が 0 個、key_col が 2 個、activation_zone が 0 個",
+            ),
+            (
+                "o",
+                two_keys_removed,
+                "peak 35.20000000,138.20000000: peak のプロパティ stability が無い、peak のプロパティ peak_elev が無い",
+            ),
         ]
         for label, change, listing in cases:
             with self.subTest(label):
@@ -4673,7 +4880,7 @@ class BuildSummitSheetsTest(SameProcessTest):
             )
         with self.subTest("f"):
             features = self.fresh()
-            swaps = {"JA/HS-A01": "JA/HS-A\ud800", "JA/HS-003": "JA/HS-\ud801"}
+            swaps = {"JA/HS-A01": "JA/HS-A\ud800", "JA/HS-003": "JA/HS-\ud801", "JA/HS-A00": "JA/HS-A\ud802"}
             for f in features:
                 for name, value in f["properties"].items():
                     if isinstance(value, str) and value in swaps:
@@ -4681,7 +4888,8 @@ class BuildSummitSheetsTest(SameProcessTest):
             self.assert_first_line(
                 features,
                 XS2_HEAD
-                + "peak 35.20000000,138.20000000: summit_code（仮サミットコード、書けない文字 U+D800 を含む）；"
+                + "peak 35.10000000,138.10000000: summit_code（仮サミットコード、書けない文字 U+D802 を含む）；"
+                "peak 35.20000000,138.20000000: summit_code（仮サミットコード、書けない文字 U+D800 を含む）；"
                 "summit JA/HS-010: dominant_peak_code（仮サミットコード、書けない文字 U+D800 を含む）；"
                 "summit JA/HS-011: dominant_peak_code（仮サミットコード、書けない文字 U+D800 を含む）；"
                 "peak 35.30000000,138.30000000: summit_code（書けない文字 U+D801 を含む）；"
@@ -4718,7 +4926,14 @@ class BuildSummitSheetsTest(SameProcessTest):
             features.append(
                 {"type": "Feature", "properties": {"summit_code": "JA/HS-A00"}, "geometry": dict(geometry)}
             )
+            for kind in ("peak", "summit"):
+                props = {"feature_type": kind, "summit_code": "JA/HS-099"}
+                features.append({"type": "Feature", "properties": props, "geometry": dict(geometry)})
             self.assert_rows_of_063(self.sheets(features)["サミット一覧"])
+        with self.subTest("e"):
+            features = self.fresh()
+            del props_of(features, "summit", summit_code="JA/HS-010")["summit_code"]
+            self.assert_first_line(features, XS1_HEAD + "summit ?: summit のプロパティ summit_code が無い")
 
     def test_ut_match_summits_085(self):  # trace: UT-match_summits-085
         cases = [
@@ -4741,6 +4956,20 @@ class BuildSummitSheetsTest(SameProcessTest):
             ("q", "x&#1A;y", "別の文字と読まれる字句 &#1A; を含む"),
             ("r", "<![CDATA[A]]>", "別の文字と読まれる字句 <![CDATA[ を含む"),
             ("s", "a&lt;b_x0041_", "別の文字と読まれる字句 &lt; を含む"),
+            ("t", "a\x00b", "書けない文字 U+0000 を含む"),
+            ("u", "a\x1fb", "書けない文字 U+001F を含む"),
+            ("v", "a\udfffb", "書けない文字 U+DFFF を含む"),
+            ("w", "x&quot;y", "別の文字と読まれる字句 &quot; を含む"),
+            ("x", "x&apos;y", "別の文字と読まれる字句 &apos; を含む"),
+            ("y", "x&gt;y", "別の文字と読まれる字句 &gt; を含む"),
+            ("z", "x&LT;y", "別の文字と読まれる字句 &LT; を含む"),
+            ("aa", "x&#x41;y", "別の文字と読まれる字句 &#x41; を含む"),
+            ("ab", "x&#x4A;y", "別の文字と読まれる字句 &#x4A; を含む"),
+            ("ac", "x&#x4a;y", "別の文字と読まれる字句 &#x4a; を含む"),
+            ("ad", "a_x004a_b", "別の文字と読まれる字句 _x004a_ を含む"),
+            ("ae", "x&QUOT;y", "別の文字と読まれる字句 &QUOT; を含む"),
+            ("af", "x&APOS;y", "別の文字と読まれる字句 &APOS; を含む"),
+            ("ag", "x&GT;y", "別の文字と読まれる字句 &GT; を含む"),
         ]
         for label, value, why in cases:
             with self.subTest(label):

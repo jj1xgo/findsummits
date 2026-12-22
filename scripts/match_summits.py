@@ -1939,19 +1939,22 @@ def _tile_latest_date(tiles_dir: str) -> tuple[str, str | None]:
     """標高タイルの最新の日付（最大の mtime）と、求められなかったときの理由を返す（LLD 7.5.3 の build_metadata）。"""
     errors: list[OSError] = []
     latest: float | None = None
+    latest_path = ''
     for dirpath, dirnames, filenames in os.walk(tiles_dir, onerror=errors.append):
         dirnames.sort()
         filenames.sort()
         for name in filenames:
             if not name.endswith('.png'):
                 continue
+            path = os.path.join(dirpath, name)
             try:
-                mtime = os.stat(os.path.join(dirpath, name)).st_mtime
+                mtime = os.stat(path).st_mtime
             except OSError as e:
                 errors.append(e)
                 continue
             if latest is None or mtime > latest:
                 latest = mtime
+                latest_path = path
     if errors:
         e = errors[0]
         path = e.filename if e.filename is not None else tiles_dir
@@ -1959,7 +1962,11 @@ def _tile_latest_date(tiles_dir: str) -> tuple[str, str | None]:
         return '', f'ディレクトリをたどれない: {path}: {reason}'
     if latest is None:
         return '', 'PNG が 1 枚も無い'
-    return datetime.datetime.fromtimestamp(latest, datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ'), None
+    try:
+        date = datetime.datetime.fromtimestamp(latest, datetime.UTC)
+    except (ValueError, OverflowError, OSError):  # 年 1〜9999 の外
+        return '', f'更新時刻を日付にできない: {latest_path}'
+    return date.strftime('%Y-%m-%dT%H:%M:%SZ'), None
 
 
 def _software_version(repo_dir: str) -> tuple[str, str | None]:
@@ -2728,7 +2735,7 @@ def _warn_metadata(metadata: Metadata) -> None:
         'MT1': '止まらずに続ける。リポジトリの中の git が使えるか'
         f'（git が入っているか、スクリプトのあるディレクトリがリポジトリの中か）を確かめてから、{_rerun4()}',
         'MT2': '止まらずに続ける。標高タイルのディレクトリ（$DATA_DIR/tiles/）の読み取りの権限と、'
-        f'タイルを取得済みかを確かめてから、{_rerun4()}',
+        f'タイルを取得済みかと、タイルの更新時刻を確かめてから、{_rerun4()}',
     }
     for symbol, text in metadata.warnings:
         common.log_warning(text, actions[symbol])

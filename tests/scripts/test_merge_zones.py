@@ -573,6 +573,18 @@ class WriteTest(SameProcessTest):
                 merge_zones.write_merged_peak_geojson([bad], out_path)
             self.assertEqual(Path(out_path).read_bytes(), b"old")
             self.assertEqual(Path(tmp_path).read_bytes(), b"x")
+        with self.subTest("d"):
+            tmp = make_tmp(self)
+            out_path, tmp_path = self.prepare(os.path.join(tmp, "results"))
+            deep = []
+            for _ in range(2999):
+                deep = [deep]
+            f1 = dict(self.F1, properties=dict(self.F1["properties"], a=deep))
+            self.assert_returns(merge_zones.write_merged_peak_geojson, [f1], out_path)
+            line = f1_line.replace("[1E5,-0]", "[" * 3000 + "]" * 3000)
+            got = Path(out_path).read_bytes()
+            self.assertTrue(got == (head + line + "\n]}\n").encode("ascii"), (len(got), got[:200]))
+            self.assertFalse(os.path.exists(tmp_path))
 
     def test_ut_merge_zones_010(self):  # trace: UT-merge_zones-010
         features = [self.F1, self.f2()]
