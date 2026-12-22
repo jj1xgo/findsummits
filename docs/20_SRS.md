@@ -964,7 +964,7 @@ per-mesh 出力（通常モード・広域モード）を全国スケールで�
 | N03 前処理済み地域 GeoJSON | 内部データ | 任意 | 未生成時はエリアコード付与をスキップ（`ZZ/ZZ-A00` 形式。警告ログ出力） | [FR-017](#fr-017-n03-行政区域前処理データ準備) 出力。仮サミットコード（SOTA エリアコード）付与に使用 |
 | N03 前処理済み市区町村 GeoJSON | 内部データ | 任意 | 未生成時は市区町村名を空文字付与 | [FR-017](#fr-017-n03-行政区域前処理データ準備) 出力。市区町村名付与に使用 |
 | SOTA 既存サミット GeoJSON | ユーザー入力 | 任意 | バージョン未設定時または未存在時は `summit_name_jp` を空文字付与 | 日本語山岳名取得用（[7.2.5 参照](#725-sota-既存サミット-geojsongeojson_vn)）。10 個のファイルのうち無いものや読めないものがあるときなどの扱いは、説明の geojson_v{N} の項 |
-| 標高タイル（ローカルキャッシュ） | 内部データ | 任意 | — | [8.1 参照](#81-内部データ一覧)。ファイルの mtime だけを `gsi_tile_latest_date` の算出に使う（標高値は読まない）。無いか、ディレクトリをたどれないときの扱いは、説明の metadata の `gsi_tile_latest_date` の項（[ADR-SRS-079](decisions/ADR-SRS-079-srs-section-4-5-zone-mismatch-and-wording-review.md)） |
+| 標高タイル（ローカルキャッシュ） | 内部データ | 任意 | — | [8.1 参照](#81-内部データ一覧)。ファイルの mtime だけを `gsi_tile_latest_date` の算出に使う（標高値は読まない）。求められないときの扱いは、説明の metadata の `gsi_tile_latest_date` の項（[ADR-SRS-079](decisions/ADR-SRS-079-srs-section-4-5-zone-mismatch-and-wording-review.md)） |
 
 **出力**:
 
@@ -1077,7 +1077,7 @@ per-mesh 出力（通常モード・広域モード）を全国スケールで�
     - `updatelist_file`: 採った山岳データ登録変更リストのファイル名（[7.2.9 参照](#729-山岳データ登録変更リスト)）
     - `updatelist_update`: 年の表の Update の日付（`YYYY-MM-DD`）のうち、読めたものの最も新しい日付。年の表の並びの順ではなく、日付の値で最も新しいものを採る。どの年の表の日付も読めなければ空文字にする（読めない年の表は `updatelist_notices` に残す。[ADR-SRS-091](decisions/ADR-SRS-091-updatelist-latest-update-date.md)）
     - `updatelist_notices`: 知らせる行。要素は、種類、理由、年の表、その表の中の申請の行の通し番号（見出しの後の 1 から）、アクションの欄の値、山岳 ID か県名、申請者、申請日、問題の値。並びはファイルの中の順
-    - `gsi_tile_latest_date`: `$DATA_DIR/tiles/` 配下の全 PNG ファイルの mtime 最大値（ISO 8601 UTC 形式）。タイルの提供元更新日を表す（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)。部分解析時は過大評価の可能性あり）。PNG が 1 枚も無いか、ディレクトリをたどれないか、更新時刻を日付にできないときは空文字とし、警告して続行する（[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)）
+    - `gsi_tile_latest_date`: `$DATA_DIR/tiles/` 配下の全 PNG ファイルの mtime 最大値（ISO 8601 UTC 形式）。タイルの提供元更新日を表す（[ADR-SRS-032](decisions/ADR-SRS-032-gsi-tile-latest-date-provenance.md)。部分解析時は過大評価の可能性あり）。PNG が 1 枚も無いか、ディレクトリをたどれないか、mtime の最大値を日時にできないときは空文字とし、警告して続行する（[ADR-SRS-073](decisions/ADR-SRS-073-align-srs-wording-with-hld-decisions.md)）
     - `attribution`: `"地理院タイル（標高タイル）を加工して作成。出典: 国土地理院"`（固定文字列。[UR-011](10_URD.md#ur-011)・[ADR-URD-014](decisions/ADR-URD-014-gsi-tile-attribution-policy.md) 準拠）
     - `source_url`: `"https://maps.gsi.go.jp/development/ichiran.html"`（固定文字列）
     - `license_url`: `"https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html"`（固定文字列）
