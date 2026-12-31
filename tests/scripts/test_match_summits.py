@@ -297,8 +297,8 @@ def geojson_text(obj):
 REGION_GEOMETRIES = (polygon(132.25, 34.0, 133, 35.5), polygon(138, 35, 139.5, 36))
 MUNICIPALITY_GEOMETRIES = (multipolygon((132, 34, 132.5, 34.5), (133, 35, 133.25, 35.5)), polygon(138, 35, 138.5, 35.5))
 REGIONS_A = collection(
-    feature(region_props("JA", "HS", "広島県"), REGION_GEOMETRIES[0]),
     feature(region_props("JA", "YN", "山梨県"), REGION_GEOMETRIES[1]),
+    feature(region_props("JA", "HS", "広島県"), REGION_GEOMETRIES[0]),
 )
 MUNICIPALITIES_A = collection(
     feature(municipality_props("廿日市市", "34210"), MUNICIPALITY_GEOMETRIES[0]),
@@ -573,6 +573,9 @@ class ReadSummitsListTest(SameProcessTest):
                 (line(lat="abc"), line(code="JA/HS-002", alt="1.5")),
                 "3 行目の Latitude が 座標として読めない: abc",
             ),
+            ("i", (line(alt="1" * 19),), f"3 行目の AltM が 整数として読めない: {'1' * 19}"),
+            ("k", (line(alt="0" * 18 + "1"),), f"3 行目の AltM が 整数として読めない: {'0' * 18}1"),
+            ("l", (line(alt="1" * 4301),), f"3 行目の AltM が 整数として読めない: {'1' * 4301}"),
         )
         for label, lines, detail in cases:
             with self.subTest(label):
@@ -584,6 +587,10 @@ class ReadSummitsListTest(SameProcessTest):
             path = summits_file(self, summits_text("JA/HS-001,A,R,山A,100,0,0,0,132.5,34.5,1,0,01/01/2020,31/12/2099"))
             got = self.assert_returns(match_summits.read_summits_list, path)
             self.assertEqual(len(got.summits), 1)
+        with self.subTest("j"):
+            path = summits_file(self, summits_text(line(alt="1" * 18), line(code="JA/HS-002", alt="+" + "1" * 18)))
+            got = self.assert_returns(match_summits.read_summits_list, path)
+            self.assertEqual([s.alt_m for s in got.summits], ["1" * 18, "+" + "1" * 18])
 
     def test_ut_match_summits_007(self):  # trace: UT-match_summits-007
         def r(code, valid_to="31/12/2099", alt="100"):
@@ -718,12 +725,15 @@ class ReadUpdatelistTest(SameProcessTest):
             app("追加", "東京都", "", "7M3XYZ 2026/10/19", "35.1,138.2"),
             app("変更", "JA/HS-185", "468m", "JK1VUZ 2026/02/14", ""),
             app("削除", "JA/YG-263", "", "JA1ABC 2026/3/5", ""),
+            app("削除", "JA/YG-263", "", "JA1ABD 2026/3/5", ""),
+            app("削除", "JA/YG-263", "", "JA1ABC 2026/3/6", ""),
             marker(),
             title(2025),
             upd("2026-02-04"),
             head(),
             app("追加", "東京都", "", "7M3XYZ 2026/10/19", "35.10,138.20"),
-            app("変更", "JA/HS-185", "468", "JK1VUZ 2026/02/14", ""),
+            app("変更", "JA/HS-185", "468.0", "JK1VUZ 2026/02/14", ""),
+            app("変更", "JA/HS-185", "469m", "JK1VUZ 2026/02/14", ""),
         )
         tmp_b = make_tmp(self)
         place_link(tmp_b)
@@ -770,10 +780,49 @@ class ReadUpdatelistTest(SameProcessTest):
                     "削除",
                     "JA/YG-263",
                 ),
+                a(
+                    "delete",
+                    "JA/YG-263",
+                    None,
+                    None,
+                    None,
+                    "JA1ABD",
+                    "2026-03-05",
+                    (2026,),
+                    (2026, 4),
+                    "削除",
+                    "JA/YG-263",
+                ),
+                a(
+                    "delete",
+                    "JA/YG-263",
+                    None,
+                    None,
+                    None,
+                    "JA1ABC",
+                    "2026-03-06",
+                    (2026,),
+                    (2026, 5),
+                    "削除",
+                    "JA/YG-263",
+                ),
+                a(
+                    "change",
+                    "JA/HS-185",
+                    None,
+                    None,
+                    "469",
+                    "JK1VUZ",
+                    "2026-02-14",
+                    (2025,),
+                    (2025, 3),
+                    "変更",
+                    "JA/HS-185",
+                ),
             ],
             [match_summits.YearUpdate(2026, "2026-10-14"), match_summits.YearUpdate(2025, "2026-02-04")],
             [],
-            5,
+            8,
         )
         inputs = (
             ("a", updatelist_file(self, data)),
@@ -843,15 +892,19 @@ class ReadUpdatelistTest(SameProcessTest):
             tr("追加"),
             tr("削除", "JA/YG-263"),
             tr("変更", "JA/HS-185"),
+            app("変更", "JA/HS-185", "1" * 19 + "m", "A 2026/1/17", ""),
+            app("変更", "JA/HS-185", "1" * 18 + ".5m", "A 2026/1/18", ""),
+            app("変更", "JA/HS-185", "0" * 18 + "1m", "A 2026/1/19", ""),
+            app("変更", "JA/HS-185", "1" * 4301 + "m", "A 2026/1/20", ""),
         )
         got = self.read(updatelist_file(self, xhtml(*BASE_2026, *rows)))
         n = match_summits.Notice
         pos = "追加の位置が 緯度,経度 の形で読めない"
         sid = "山岳 ID が アソシエーション/地域コード-番号 の形で読めない"
         notices = got.notices
-        self.assertEqual(len(notices), 10)
-        # 通し番号 1〜6・12〜15 の 10 件（(7)(8)(9)(16) は知らせない）
-        self.assertEqual([x.row for x in notices], [1, 2, 3, 4, 5, 6, 12, 13, 14, 15])
+        self.assertEqual(len(notices), 13)
+        # 通し番号 1〜6・12〜15・17・19・20 の 13 件（(7)(8)(9)(16) は知らせない）
+        self.assertEqual([x.row for x in notices], [1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 17, 19, 20])
         self.assertEqual(notices[0], n("unreadable_row", pos, 2026, 1, "追加", "県", "A", "2026-01-01", "abc"))
         self.assertEqual((notices[1].reason, notices[1].value), (pos, "35.1,138.2,5"))
         self.assertEqual(notices[1].applied_on, "2026-01-02")
@@ -866,9 +919,14 @@ class ReadUpdatelistTest(SameProcessTest):
         self.assertEqual(notices[7], n("unreadable_row", sid, 2026, 13, "変更", "JA/HS", "2026/13/2", "", "JA/HS"))
         self.assertEqual(notices[8], n("unreadable_row", pos, 2026, 14, "追加", "", "", "", ""))
         self.assertEqual(notices[9], n("unreadable_row", "申請日が読めない", 2026, 15, "削除", "JA/YG-263", "", "", ""))
-        # applications は (10)(11) の 2 件
-        self.assertEqual([x.first_seen for x in got.applications], [(2026, 10), (2026, 11)])
-        self.assertEqual(got.row_count, 14)
+        elev = "変更後の標高が数として読めない"
+        self.assertEqual((notices[10].reason, notices[10].value), (elev, "1" * 19 + "m"))
+        self.assertEqual((notices[11].reason, notices[11].value), (elev, "0" * 18 + "1m"))
+        self.assertEqual((notices[12].reason, notices[12].value), (elev, "1" * 4301 + "m"))
+        # applications は (10)(11)(18) の 3 件
+        self.assertEqual([x.first_seen for x in got.applications], [(2026, 10), (2026, 11), (2026, 18)])
+        self.assertEqual(got.applications[2].new_elev, "1" * 18 + ".5")
+        self.assertEqual(got.row_count, 18)
 
     def test_ut_match_summits_012(self):  # trace: UT-match_summits-012
         a = match_summits.Application
@@ -1169,8 +1227,8 @@ def square_zones(index, pixel, az_lo, az_hi, delete_lo, delete_hi):
 class ReadBoundariesTest(SameProcessTest):
     def test_ut_match_summits_016(self):  # trace: UT-match_summits-016
         regions_a = [
-            match_summits.RegionFeature("JA", "HS", "広島県", REGION_GEOMETRIES[0]),
             match_summits.RegionFeature("JA", "YN", "山梨県", REGION_GEOMETRIES[1]),
+            match_summits.RegionFeature("JA", "HS", "広島県", REGION_GEOMETRIES[0]),
         ]
         municipalities_a = [
             match_summits.MunicipalityFeature("廿日市市", "34210", MUNICIPALITY_GEOMETRIES[0]),
@@ -1900,6 +1958,7 @@ class RegionPointsTest(SameProcessTest):
         indexes = match_summits.SpatialIndexes(None, None, regions, municipalities)
         Loc = match_summits.Location
         Out = match_summits.OutsidePoint
+        L = match_summits.LocatePoint
         with self.subTest("a"):
             got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
             self.assertEqual(
@@ -1920,7 +1979,6 @@ class RegionPointsTest(SameProcessTest):
                 ],
             )
         with self.subTest("b"):
-            L = match_summits.LocatePoint
             boundaries = match_summits.Boundaries([r1], [m1], [])
             # 経度 5〜10、緯度 0〜4 の正方形でない四角（緯度と経度を入れ替えると中と外が逆になる）
             box = shapely.box(5, 0, 10, 4)
@@ -1932,6 +1990,26 @@ class RegionPointsTest(SameProcessTest):
                 [(("peak", K1), Loc(r1, "廿日市市")), (("peak", K2), Loc(None, ""))],
             )
             self.assertEqual(got.outside, [Out(points[1], ("地域", "市区町村"))])
+        with self.subTest("c"):
+            r3 = match_summits.RegionFeature("JA", "KN", "神奈川県", {})
+            # 索引の返す順は版で変わりうるので、最初の地域が最後に来る順に固定する
+            boxes = numpy.array([shapely.box(10 - i, 0, 20 - i, 10) for i in range(3)], dtype=object)
+            tree = types.SimpleNamespace(geometries=boxes, query=lambda *args, **kwargs: numpy.array([2, 1, 0]))
+            index = match_summits.SpatialIndex(tree, [0, 1, 2])
+            boundaries = match_summits.Boundaries([r1, r2, r3], None, [])
+            indexes = match_summits.SpatialIndexes(None, None, index, None)
+            got = self.assert_returns(match_summits.locate_regions, [L("peak", K1, "5", "10.5")], boundaries, indexes)
+            self.assertIs(got.locations[("peak", K1)].region, r1)
+        with self.subTest("d"):
+            pixel = (7427646, 3312731)
+            self.assertEqual(cmp5_common.latlon_to_z15_pixel(35.35, 138.76), pixel)
+            self.assertGreater(match_summits.z15_pixel_center_latlon(pixel)[0], 35.350005)
+            index = sindex((0, shapely.box(138, 35, 139, 35.350005)), (1, shapely.box(138, 35.350005, 139, 36)))
+            boundaries = match_summits.Boundaries([r1, r2], None, [])
+            indexes = match_summits.SpatialIndexes(None, None, index, None)
+            points = [L("peak", pixel, "35.35", "138.76")]
+            got = self.assert_returns(match_summits.locate_regions, points, boundaries, indexes)
+            self.assertEqual(got.locations, {("peak", pixel): Loc(r1, "")})
 
     def test_ut_match_summits_033(self):  # trace: UT-match_summits-033
         r1, r2, m1, regions, municipalities, points = self.ut032_input()
@@ -2448,6 +2526,16 @@ class ReadSotaNamesTest(SameProcessTest):
             want = [("SN3", f"{sn3_head}: {directory}/ja0_v3.geojson: 3 件")]
             want += [sn2(directory, n, "ファイルが無い") for n in range(1, 10)]
             self.assertEqual(got.warnings, want)
+        with self.subTest("e"):
+            bom = b"\xef\xbb\xbf"
+            data = {"type": "FeatureCollection", "features": [nf("JA/XX-001(山岳名)")]}
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            tmp, directory = sota_files(self, {0: bom + raw, 1: bom + bom + raw})
+            got = self.assert_returns(match_summits.read_sota_names, tmp, 3)
+            self.assertEqual(got.names, {"JA/XX-001": "山岳名"})
+            want = [sn2(directory, 1, "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)")]
+            want += [sn2(directory, n, "ファイルが無い") for n in range(2, 10)]
+            self.assertEqual(got.warnings, want)
 
     def test_ut_match_summits_040(self):  # trace: UT-match_summits-040
         deep = '{"type":"FeatureCollection","features":' + "[" * 100000 + "]" * 100000 + "}"
@@ -2926,12 +3014,14 @@ class MatchPendingApplicationsTest(SameProcessTest):
             row = got.rows[("summit", "JA/CD-001")]
             self.assertEqual([a["action"] for a in row.applications], ["change", "delete"])
             self.assertEqual(matches(row), {"delete": "same", "change": "different"})
+            self.assertEqual(row.match, "same")
         with self.subTest("b"):
             got = self.pend([ap("delete", "JA/AB-002", row=1), ap("change", "JA/AB-002", new_elev="1300", row=2)])
             self.assertEqual(list(got.rows), [("peak", K4)])
             row = got.rows[("peak", K4)]
             self.assertEqual([a["action"] for a in row.applications], ["change", "delete"])
             self.assertEqual(matches(row), {"delete": "different", "change": "same"})
+            self.assertEqual(row.match, "same")
         for name, code in (("c", "JA/AB-030"), ("d", "JA/AB-020")):
             with self.subTest(name):
                 got = self.pend(pair(code))
@@ -3393,6 +3483,7 @@ class MetadataTest(SameProcessTest):
                 match_summits.YearUpdate(2026, ""),
                 match_summits.YearUpdate(2025, "2025-12-01"),
                 match_summits.YearUpdate(2024, "2026-01-10"),
+                match_summits.YearUpdate(2023, "2025-06-01"),
             ]
             got = self.build(updatelist=meta_updatelist(updates=updates))
             self.assertEqual(got.items["updatelist_update"], "2026-01-10")
@@ -4743,6 +4834,19 @@ class BuildSummitSheetsTest(SameProcessTest):
             self.assertEqual(wb["サミット一覧"].max_row, 1)
             self.assertEqual([c.value for c in wb["サミット一覧"][1]], SHEET_COLUMNS)
             self.assertEqual(wb["出典"]["A1"].value, SOURCE_TEXT)
+        with self.subTest("g"):
+            features = self.fresh()
+            peak = next(f for f in features if f["properties"].get("match_status") == "new")
+            number = cmp5_common.JsonNumber
+            peak["properties"] |= {"peak_elev": number("0.69"), "prominence": number("512.06")}
+            peak["geometry"]["coordinates"] = [number("138.1234567890123"), number("35.12345678901234")]
+            ws = self.reload_file(self.sheets(features))["サミット一覧"]
+            written = json.loads(match_summits._encode_json(peak))
+            lon, lat = written["geometry"]["coordinates"]
+            want = {name: written["properties"][name] for name in ("peak_elev", "prominence")}
+            want |= {"peak_lat": lat, "peak_lon": lon}
+            self.assertEqual(list(want.values()), [0.69, 512.06, 35.12345678901234, 138.1234567890123])
+            self.assertEqual({name: sheet_cell(ws, 2, name).value for name in want}, want)
 
     def test_ut_match_summits_065(self):  # trace: UT-match_summits-065
         def az_removed(features):
@@ -4996,6 +5100,7 @@ class BuildSummitSheetsTest(SameProcessTest):
             ("ae", "x&QUOT;y", "別の文字と読まれる字句 &QUOT; を含む"),
             ("af", "x&APOS;y", "別の文字と読まれる字句 &APOS; を含む"),
             ("ag", "x&GT;y", "別の文字と読まれる字句 &GT; を含む"),
+            ("ah", "a\x08b", "書けない文字 U+0008 を含む"),
         ]
         for label, value, why in cases:
             with self.subTest(label):
@@ -5012,6 +5117,7 @@ class BuildSummitSheetsTest(SameProcessTest):
             ("e", "\U0001f600"),
             ("f", "\x7f\x85\U00002028\U0000feff\U0000fdd0\U0001fffe"),
             ("g", "x&y &nbsp; &#; &#65 &amp <![cdata[ ]]> &#xG1;"),
+            ("h", "\ud7ff\ue000\ufffd\U00010000"),
         ]
         for label, value in cases:
             with self.subTest(label):
@@ -5338,6 +5444,19 @@ class WriteSummitOutputsTest(SameProcessTest):
             with mock.patch("match_summits.os.fsync", side_effect=common.SignalStop(15)):
                 self.write_raises(common.SignalStop)
             self.assert_old_outputs()
+        # (u) (i) に、置いた XLSX を消せず、その知らせでログにも書けない差し替えを足す
+        with self.subTest("u"):
+            self.setUp()
+            stop = common.LogWriteError("<log>")
+            with (
+                self.patch_replace(replace_second_then_signal),
+                self.patch_remove(self.remove_xlsx_denied),
+                mock.patch("match_summits.common.log_warning", side_effect=stop) as warned,
+            ):
+                self.write_raises(common.LogWriteError)
+            self.assertEqual(warned.call_count, 1)
+            self.assertEqual(self.names(), ["merged_summit.xlsx"])
+            self.assert_flags(replacing=True, outputs_placed=False)
         # (r) 前の 2 つの出力があり、最初の一時ファイルを開く所で SignalStop
         with self.subTest("r"):
             self.setUp()

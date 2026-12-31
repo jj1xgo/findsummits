@@ -32,9 +32,10 @@ import shapely.geometry
 _SUMMITS_COLUMNS = ('SummitCode', 'SummitName', 'AltM', 'Latitude', 'Longitude', 'ValidTo')
 _SUMMITS_DATE_RE = re.compile(r'SOTA Summits List \(Date=([0-9]{2})/([0-9]{2})/([0-9]{4})\)')
 _DMY_RE = re.compile(r'([0-9]{2})/([0-9]{2})/([0-9]{4})')
-# 整数の字句（AltM。LLD 7.1.3 の「整数」と同じ字句。fullmatch で使う）。
+# 整数の字句（AltM。LLD 7.1.3 の「整数」に、先頭の 0 も数えて 18 桁までの上限を足したもの。
+# int が長い数字の列で ValueError を上げるので、変換の前に桁で断る。fullmatch で使う）。
 # 座標が読めるかは cmp5_common.is_valid_coord で確かめる（LLD 7.5.3 の「10 進の数と整数」）。
-_INTEGER_RE = re.compile(r'[+-]?[0-9]+')
+_INTEGER_RE = re.compile(r'[+-]?[0-9]{1,18}')
 _SUMMIT_CODE_RE = re.compile(r'([^/]+)/([^-]+)-.+')
 # 登録変更リスト（LLD 7.5.2）。ファイル名の全体。
 _UPDATELIST_RE = re.compile(r'sota_updatelist_([0-9]{4})\.xhtml')
@@ -47,7 +48,7 @@ _APPLIED_RE = re.compile(r'(?<![0-9/])([0-9]{4})/([0-9]{1,2})/([0-9]{1,2})(?![0-
 _SPAN_RE = re.compile(r'[1-9][0-9]*')
 _SPAN_MAX = 100  # rowspan・colspan の上限（read_updatelist の 4）
 _SUMMIT_ID_RE = re.compile(r'[A-Z0-9]+/[A-Z0-9]+-[0-9]+')
-_ELEV_RE = re.compile(r'[0-9]+(\.[0-9]+)?')
+_ELEV_RE = re.compile(r'[0-9]{1,18}(\.[0-9]+)?')
 _ACTIONS = {'追加': 'add', '変更': 'change', '削除': 'delete'}
 # 見出しで列を引く条件（LLD 7.5.2 の見出しの文字。空白をすべて除いた形）。
 # (UX4 の {name}, 上の行の文字, 下の行の文字〈None は見ない〉)。この順で引き、引けない最初のものを UX4 にする
@@ -1585,7 +1586,7 @@ def read_sota_names(ref_dir: str, version: int | None) -> SotaNames:
     for n in range(10):
         path = os.path.join(directory, f'ja{n}_v{version}.geojson')
         try:
-            with _open_input(path, 'r', encoding='utf-8') as f:
+            with _open_input(path, 'r', encoding='utf-8-sig') as f:
                 data = json.load(f, parse_constant=_reject_constant)
         except (FileNotFoundError, NotADirectoryError):
             warnings.append(('SN2', f'{head}: {path}: ファイルが無い'))
@@ -2530,16 +2531,19 @@ def write_summit_outputs(text: str, workbook: openpyxl.Workbook, results_dir: st
                 _replacing = False
             _remove_quietly(geo_tmp)
             _remove_quietly(xlsx_tmp)
+            remaining: list[tuple[str, str, str]] = []
             for name, path in placed:
                 try:
                     os.remove(path)
                 except FileNotFoundError:
                     pass
                 except OSError as e:
-                    common.log_warning(
-                        f'中断のため、置いた {name} を消せなかった: {path}: {_read_reason(e)}',
-                        f'{path} を手で消してから、{_rerun4()}',
-                    )
+                    remaining.append((name, path, _read_reason(e)))
+            for name, path, reason in remaining:  # 消し終えてから知らせる（ログに書けないと、ここで抜けるため）
+                common.log_warning(
+                    f'中断のため、置いた {name} を消せなかった: {path}: {reason}',
+                    f'{path} を手で消してから、{_rerun4()}',
+                )
 
 
 def check_defect_gate(
