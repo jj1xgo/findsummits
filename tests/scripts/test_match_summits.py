@@ -337,7 +337,7 @@ class SameProcessTest(unittest.TestCase):
             try:
                 result = func(*args)
             except SystemExit as e:
-                code = e.code
+                code = 0 if e.code is None else e.code  # 引数なしの sys.exit() は終了コード 0
         return code, result, out.getvalue(), err.getvalue()
 
     def assert_returns(self, func, *args):
