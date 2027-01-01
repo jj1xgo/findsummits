@@ -6,6 +6,8 @@
 | 決定日 | 2026-10-19 |
 
 > ※ 本 ADR の Decision 9（示し方）の日付の部分と、Decision 10（記録と出典）の `updatelist_updates` の部分は、[ADR-SRS-091](ADR-SRS-091-updatelist-latest-update-date.md) で、最新の Update の日付 1 つ（`updatelist_update`。日本時間として示す）に改めた（2026-12-01）。年の表ごとに Update の日付を読み、読めない年の表を知らせる行に足す決定は変えない。
+>
+> ※ 本 ADR の Decision 1（入力）のファイル名の `\d{4}` は、[HLD 4.9.4](../30_HLD.md#494-設計判断) の DEC188「登録変更リストのファイル名は ASCII の年だけ」に合わせて `[0-9]{4}`（半角の数字だけ）と読む。[SRS §7.2.9](../20_SRS.md#729-山岳データ登録変更リスト) の字句を直した（2027-01-01）。
 
 ---
 
