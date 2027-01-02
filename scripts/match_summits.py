@@ -237,6 +237,7 @@ _DEFECT_COLUMNS = {
 _config_opt: str = ''  # メッセージの {config_opt}
 _outputs_placed: bool = False  # write_summit_outputs が 2 つ目の置き換えまで済ませた
 _replacing: bool = False  # write_summit_outputs が 1 つ目の置き換えに入った
+_check_refs: bool = False  # 起動前提条件の検査で呼ばれた（--check-refs）
 
 
 # --- 型（LLD 7.5.2。slots=True は付けない） ---
@@ -247,6 +248,7 @@ class _Args:
     """起動の引数。"""
 
     config: str
+    check_refs: bool
 
 
 @dataclass(frozen=True)
@@ -566,6 +568,11 @@ def _rerun4() -> str:
     return f'scripts/run_pipeline.sh --phase 4{_config_opt} を起動し直す'
 
 
+def _rerun_refs() -> str:
+    """メッセージの {rerun_refs}（SS と UX の案内の終わり）。点検は何も消していないので、同じ引数で起動し直す。"""
+    return '止まったコマンドを同じ引数で起動し直す' if _check_refs else _rerun4()
+
+
 def _loggable(text: str) -> str:
     """ログに書けない字を逃がす（LLD 7.5.3 の前置き）。対になっていないサロゲートを \\uXXXX の 6 字の ASCII にする。"""
     return text.encode('utf-8', 'backslashreplace').decode('utf-8')
@@ -673,7 +680,7 @@ def _input_error_advice(symbol: str) -> str:
 
 def _summits_advice(path: str) -> str:
     """メッセージの {summits_advice}。"""
-    return f'SOTA サミットリスト CSV を提供元から落とし直して {path} に置いてから、{_rerun4()}'
+    return f'SOTA サミットリスト CSV を提供元から落とし直して {path} に置いてから、{_rerun_refs()}'
 
 
 def _summits_unreadable(path: str, e: OSError | UnicodeDecodeError) -> None:
@@ -681,7 +688,7 @@ def _summits_unreadable(path: str, e: OSError | UnicodeDecodeError) -> None:
     _stop(
         f'SOTA サミットリスト CSV を読めない: {path}: {_read_reason(e)}',
         f'{path} の読み取りの権限と、UTF-8 で保存されていることを確かめるか、'
-        f'提供元から落とし直して {path} に置いてから、{_rerun4()}',
+        f'提供元から落とし直して {path} に置いてから、{_rerun_refs()}',
     )
 
 
@@ -810,13 +817,14 @@ def _update_advice(directory: str) -> str:
     return (
         f'登録変更リストのページを元のまま保存し直して {directory} に置く'
         '（ブラウザの保存の種類によっては、HTML に作り直されて XHTML として読めなくなる）。'
-        f'直してから、{_rerun4()}'
+        f'直してから、{_rerun_refs()}'
     )
 
 
 def _updatelist_unreadable(path: str, e: OSError) -> None:
     """UX2 で止まる（戻らない）。"""
-    _stop(f'登録変更リストを読めない: {path}: {_read_reason(e)}', f'{path} の読み取りの権限を確かめてから、{_rerun4()}')
+    what = f'登録変更リストを読めない: {path}: {_read_reason(e)}'
+    _stop(what, f'{path} の読み取りの権限を確かめてから、{_rerun_refs()}')
 
 
 def find_updatelist(ref_dir: str) -> str:
@@ -2573,18 +2581,24 @@ def check_defect_gate(
 def _parse_args(argv: Sequence[str]) -> _Args:
     """起動の引数を読む。最初に見つけた誤り 1 つで EXIT_USAGE で止まる。"""
     value: str | None = None
+    check_refs = False
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg != '--config':
+        if arg not in ('--config', '--check-refs'):
             _stop(
                 f'match_summits の知らない引数: {shlex.quote(arg)}',
-                'match_summits は run_pipeline が起動する内部の起動口。使える名前は --config（値は次の引数で渡す）',
+                'match_summits は run_pipeline が起動する内部の起動口。'
+                '使える名前は --config（値は次の引数で渡す）と --check-refs（値をとらない）',
                 common.EXIT_USAGE,
             )
         # 2 回目は、値の有無を見る前に誤りにする
-        if value is not None:
-            _stop('--config を 2 回渡した', '--config は 1 回だけ渡す', common.EXIT_USAGE)
+        if (arg == '--config' and value is not None) or (arg == '--check-refs' and check_refs):
+            _stop(f'{arg} を 2 回渡した', f'{arg} は 1 回だけ渡す', common.EXIT_USAGE)
+        if arg == '--check-refs':
+            check_refs = True
+            i += 1
+            continue
         if i + 1 == len(argv):
             _stop('--config の値が無い', '--config の後に値を渡す', common.EXIT_USAGE)
         value = argv[i + 1]
@@ -2597,7 +2611,7 @@ def _parse_args(argv: Sequence[str]) -> _Args:
             '--config に設定ファイルの絶対パスを渡す',
             common.EXIT_USAGE,
         )
-    return _Args(value)
+    return _Args(value, check_refs)
 
 
 def _peak_text(peaks: dict[tuple[int, int], cmp5_common.MergedPeakRow], pixel: tuple[int, int]) -> str:
@@ -2769,6 +2783,8 @@ def _status_counts(statuses: Sequence[str], names: Sequence[str]) -> list[int]:
 
 def _state_text() -> str:
     """SM4 の {state}。出力の状態の文。"""
+    if _check_refs:
+        return '点検だけの起動なので、merged_summit.geojson と merged_summit.xlsx には触れていない'
     if _outputs_placed:
         return 'merged_summit.geojson と merged_summit.xlsx は書いた'
     if _replacing:
@@ -2780,9 +2796,10 @@ def _state_text() -> str:
 
 def main() -> None:
     """起動の部分（LLD 7.5.3 の main）。"""
-    global _config_opt
+    global _config_opt, _check_refs
     start = common.StartTime.now()
     args = _parse_args(sys.argv[1:])
+    _check_refs = args.check_refs
     config = common.load_config(args.config, _CONFIG_KEYS_USED, ('data_dir',))
     data_dir = config.values['data_dir'].value
     log_dir = config.values['log_dir'].value
@@ -2796,6 +2813,7 @@ def main() -> None:
     code = common.EXIT_OK
     # 結果の要約の材料（入った時機の順。まだ入っていないものは None）
     peak_count: int | None = None
+    ref_date: datetime.date | None = None  # 点検の SM5 だけが使う
     summit_counts: tuple[int, int] | None = None
     update_counts: tuple[str, int] | None = None
     areas: str | None = None
@@ -2803,26 +2821,31 @@ def main() -> None:
     pending_counts: tuple[int, int, int, int] | None = None
     try:
         results_dir = os.path.join(data_dir, 'results')
-        merged_path = os.path.join(results_dir, 'merged_peak.csv')
-        try:
-            peaks = cmp5_common.index_peaks_by_pixel(
-                cmp5_common.read_merged_peak(merged_path, cmp5_common.MERGED_PEAK_ALL_COLUMNS)
-            )
-        except cmp5_common.InputError as e:
-            _stop(e.what, _input_error_advice(e.symbol))
-        peak_count = len(peaks)
-        geojson_path = os.path.join(results_dir, 'merged_peak.geojson')
-        try:
-            zones = cmp5_common.read_zone_features(geojson_path)
-        except cmp5_common.InputError as e:
-            _stop(e.what, _input_error_advice(e.symbol))
-        peak_zones = match_zones_to_peaks(peaks, zones, geojson_path)
-        del zones  # ゾーンの並びを持ち続けない
+        if not _check_refs:
+            merged_path = os.path.join(results_dir, 'merged_peak.csv')
+            try:
+                peaks = cmp5_common.index_peaks_by_pixel(
+                    cmp5_common.read_merged_peak(merged_path, cmp5_common.MERGED_PEAK_ALL_COLUMNS)
+                )
+            except cmp5_common.InputError as e:
+                _stop(e.what, _input_error_advice(e.symbol))
+            peak_count = len(peaks)
+            geojson_path = os.path.join(results_dir, 'merged_peak.geojson')
+            try:
+                zones = cmp5_common.read_zone_features(geojson_path)
+            except cmp5_common.InputError as e:
+                _stop(e.what, _input_error_advice(e.symbol))
+            peak_zones = match_zones_to_peaks(peaks, zones, geojson_path)
+            del zones  # ゾーンの並びを持ち続けない
         ref_dir = os.path.join(data_dir, 'ref')
         summits_list = read_summits_list(os.path.join(ref_dir, 'summitslist.csv'))
+        ref_date = summits_list.ref_date
         summit_counts = (len(summits_list.summits), summits_list.retired_count)
         updatelist = read_updatelist(find_updatelist(ref_dir))
         update_counts = (updatelist.file_name, updatelist.row_count)
+        if _check_refs:  # 点検はここまで（警告を出さず、出力を書かない）。要約は finally が出す
+            completed = True
+            sys.exit(code)
         boundaries = read_boundaries(
             os.path.join(data_dir, 'boundaries', 'regions.geojson'),
             os.path.join(data_dir, 'boundaries', 'municipalities.geojson'),
@@ -2899,7 +2922,15 @@ def main() -> None:
             code = common.EXIT_DEFECT
         completed = True
     finally:
-        if completed:
+        if completed and _check_refs:
+            assert ref_date and summit_counts and update_counts
+            common.log_info(
+                '結果の要約: 突合用の 2 つのファイルを確かめた。'
+                f'SOTA サミットリスト CSV の基準日 {ref_date.isoformat()}、'
+                f'現役のサミット {summit_counts[0]} 件（廃止済みとして除いた {summit_counts[1]} 件）、'
+                f'登録変更リスト {update_counts[0]}、申請の行 {update_counts[1]} 件'
+            )
+        elif completed:
             assert summit_counts and update_counts and status_counts and pending_counts
             pm, pa, pd, pn = status_counts[0]
             sm, sa, sd, su = status_counts[1]

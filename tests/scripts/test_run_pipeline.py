@@ -413,6 +413,11 @@ def cfg_of(tmp, config=None):
     return config if config else f"{tmp}/src/params/config.ini"
 
 
+def refs_of(tmp):
+    """突合用の 2 ファイルの点検の引数（UT 5.1 の REFS）。"""
+    return ["--config", cfg_of(tmp), "--check-refs"]
+
+
 def pg1(path, action):
     return f"WARNING: 未確定のピークが残った: {path}\n対処: {action}\n"
 
@@ -629,6 +634,7 @@ class PipelineCase(unittest.TestCase):
             calls = self.launcher_calls(tmp)
             self.assertGreaterEqual(len(calls), 1, f"起動口が起動されていない: {r.stderr!r}")
             self.assertEqual(calls[0].name, "match_summits")  # merge_peaks の検査は起動しない
+            self.assertEqual(calls[0].args, refs_of(tmp))
         else:
             calls = self.launcher_calls(tmp)
             self.assertGreaterEqual(len(calls), 1, f"起動口が起動されていない: {r.stderr!r}")
@@ -1552,7 +1558,7 @@ class RunPipelineTest(PipelineCase):
                 r = self.launch(tmp, ["--mesh", mesh] if mesh else [])
                 self.assertEqual(r.returncode, 0, r.stderr)
                 cfg = cfg_of(tmp)
-                expected = [("merge_peaks", ["--config", cfg, "--check-land-peaks"])]
+                expected = [("merge_peaks", ["--config", cfg, "--check-land-peaks"]), ("match_summits", refs_of(tmp))]
                 expected += self.stage_expected(tmp, cfg, 3, mesh)
                 for n in ns:
                     expected += self.stage_expected(tmp, cfg, n)
@@ -1582,19 +1588,19 @@ class RunPipelineTest(PipelineCase):
                         mp = by["merge_peaks"][j + 2]  # N の統合: csv はあり geojson は統合の直前に消える
                         self.assertIn("results/merged_peak.csv", mp.files)
                         self.assertNotIn("results/merged_peak.geojson", mp.files)
-                    ms = by["match_summits"][0]
+                    ms = by["match_summits"][1]
                     self.assert_files(ms, wide(4, 5, 6) + unresolved(3, 4, 5, 6) + MERGED_PEAK2, SUMMIT4, tmp)
                 else:
-                    ms = by["match_summits"][0]
+                    ms = by["match_summits"][1]
                     self.assert_files(ms, [r for r in LATER_OUTPUTS if r not in SUMMIT4], SUMMIT4, tmp)
 
     def test_ut_run_pipeline_027(self):  # trace: UT-run_pipeline-027
-        for label, rcs, vrc, drop6, rc in (
-            ("a", "0", None, False, 0),
-            ("b", "4", None, True, 4),
-            ("c", "4", None, False, 4),
-            ("d", "1", None, False, 1),
-            ("e", "0", "2", False, 2),
+        for label, rcs, vrc, drop6, rc in (  # match_summits の 1 回目は点検、2 回目が突合
+            ("a", "0\n0", None, False, 0),
+            ("b", "0\n4", None, True, 4),
+            ("c", "0\n4", None, False, 4),
+            ("d", "0\n1", None, False, 1),
+            ("e", "0\n0", "2", False, 2),
         ):
             with self.subTest(label):
                 tmp = self.make_tree(previous=True)
@@ -1606,8 +1612,9 @@ class RunPipelineTest(PipelineCase):
                 r = self.launch(tmp, ["--phase", "4"])
                 self.assertEqual(r.returncode, rc, r.stderr)
                 calls = self.launcher_calls(tmp)
-                self.assertEqual(calls[0].name, "match_summits")
-                self.assert_files(calls[0], MERGED_PEAK2, SUMMIT4, tmp)
+                self.assertEqual((calls[0].name, calls[0].args), ("match_summits", refs_of(tmp)))
+                self.assertEqual((calls[1].name, calls[1].args), ("match_summits", ["--config", cfg_of(tmp)]))
+                self.assert_files(calls[1], MERGED_PEAK2, SUMMIT4, tmp)
                 viewer = [c for c in calls if c.name == "generate_viewer"]
                 self.assertEqual(len(viewer), 1 if label in ("a", "e") else 0)
                 path = f"{tmp}/data/results/key_col_unresolved_peaks-6.csv"
@@ -1641,15 +1648,16 @@ class RunPipelineTest(PipelineCase):
                 self.assertEqual(r.returncode, rc)
                 names = [c.name for c in self.launcher_calls(tmp)]
                 self.assertEqual(names[-1], last)
-                stage2 = ["merge_peaks", "analyze_terrain", "merge_peaks", "merge_zones", "check_cols"]
+                self.assertEqual(self.launcher_calls(tmp)[1].args, refs_of(tmp))
+                stage2 = ["merge_peaks", "match_summits", "analyze_terrain", "merge_peaks", "merge_zones", "check_cols"]
                 upto = {
-                    "a": 2,
-                    "b": 3,
-                    "c": 5,
-                    "d": 5,
-                    "e": 2,
-                    "f": 4,
-                    "g": 5,
+                    "a": 3,
+                    "b": 4,
+                    "c": 6,
+                    "d": 6,
+                    "e": 3,
+                    "f": 5,
+                    "g": 6,
                 }[label]
                 expected = stage2[:upto]
                 if label == "g":
@@ -1683,6 +1691,7 @@ class RunPipelineTest(PipelineCase):
             return [a, b.format(rc=rc)]
 
         expected = run("merge_peaks", 0, "--check-land-peaks")
+        expected += run("match_summits", 0, "--check-refs")
         expected += ["段の始まり: フェーズ2", "前回の出力を 19 件消した"]
         expected += run("analyze_terrain", 0, "--mode", "normal", "--japan-mesh-list", listing)
         expected += run("merge_peaks", 0) + run("merge_zones", 0) + run("check_cols", 3, "--n", "3")
@@ -1786,11 +1795,77 @@ class RunPipelineTest(PipelineCase):
         r = self.launch(tmp, ["--phase", "4"])
         self.assertEqual(r.returncode, 1)
         self.assertEqual(r.stderr, co1(str(xlsx), "Is a directory"))
-        self.assertEqual(self.launcher_calls(tmp), [])
+        self.assert_records(tmp, [("match_summits", refs_of(tmp))])  # --check-refs の無い match_summits は起動しない
         lines = self.log_text(tmp)
         self.assertEqual(lines[-2], "結果の要約: フェーズ4 の途中で止まった。最後に終えた段: なし")
         self.assertRegex(lines[-1], f"^終了: 終了コード 1、終了時刻 {TS_RE}、所要時間 \\d+\\.\\d{{3}} 秒$")
         self.assertTrue((xlsx / "x").exists())
+
+    def test_ut_run_pipeline_038(self):  # trace: UT-run_pipeline-038
+        def mark(tmp):
+            """前回の出力の 1 つずつに中身を書き、(相対パス → バイト列) を返す。"""
+            for rel in PREVIOUS_FILES:
+                self.put(tmp, rel, f"old-{rel}")
+            return contents(tmp)
+
+        def contents(tmp):
+            return {rel: (self.data(tmp) / rel).read_bytes() for rel in self.previous_files(tmp)}
+
+        land = ("merge_peaks", ["--check-land-peaks"])
+        with self.subTest("a"):
+            tmp = self.make_tree(previous=True)
+            before = self.previous_files(tmp)
+            r = self.launch(tmp, [])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = self.launcher_calls(tmp)
+            self.assertEqual((calls[0].name, calls[0].args), (land[0], ["--config", cfg_of(tmp), *land[1]]))
+            self.assertEqual((calls[1].name, calls[1].args), ("match_summits", refs_of(tmp)))
+            self.assert_files(calls[1], sorted(before), [], tmp)
+        with self.subTest("b"):
+            tmp = self.make_tree(phase34=True, previous=True)
+            r = self.launch(tmp, ["--phase", "4"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = self.launcher_calls(tmp)
+            self.assertEqual((calls[0].name, calls[0].args), ("match_summits", refs_of(tmp)))
+            self.assert_files(calls[0], SUMMIT4, [], tmp)
+            self.assertEqual((calls[1].name, calls[1].args), ("match_summits", ["--config", cfg_of(tmp)]))
+            self.assert_files(calls[1], [], SUMMIT4, tmp)
+        for args in (["--phase", "2"], ["--phase", "3", "--n", "4"]):
+            with self.subTest(f"c {args}"):
+                tmp = self.make_tree(phase34=True, previous=True)
+                r = self.launch(tmp, args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                calls = self.launcher_calls(tmp)
+                self.assertGreaterEqual(len(calls), 1)
+                self.assertEqual([c.name for c in calls if "--check-refs" in c.args], [])
+        for label, args in (("d", []), ("e", ["--phase", "4"])):
+            for rc in (1, 2):
+                with self.subTest(f"{label} rc={rc}"):
+                    tmp = self.make_tree(phase34=label == "e", previous=True)
+                    before = mark(tmp)
+                    self.set_stub(tmp, "match_summits.rcs", f"{rc}\n")
+                    r = self.launch(tmp, args)
+                    self.assertEqual(r.returncode, rc, r.stderr)
+                    expected = [("match_summits", refs_of(tmp))]
+                    if label == "d":
+                        expected.insert(0, (land[0], ["--config", cfg_of(tmp), *land[1]]))
+                    self.assert_records(tmp, expected)
+                    self.assertEqual(contents(tmp), before)
+                    self.assertEqual(self.log_text(tmp)[-2], "結果の要約: 段を始める前に止まった")
+        with self.subTest("f"):
+            tmp = self.make_tree(previous=True)
+            self.set_stub(tmp, "merge_peaks.rcs", "1\n")
+            r = self.launch(tmp, [])
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assert_records(tmp, [(land[0], ["--config", cfg_of(tmp), *land[1]])])
+        with self.subTest("g"):
+            tmp = self.make_tree(previous=True)
+            cfg = f"{tmp}/work/a b.ini"
+            r = self.launch(tmp, ["--config", "a b.ini"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = self.launcher_calls(tmp)
+            self.assertEqual((calls[0].name, calls[0].args), (land[0], ["--config", cfg, *land[1]]))
+            self.assertEqual((calls[1].name, calls[1].args), ("match_summits", ["--config", cfg, "--check-refs"]))
 
 
 if __name__ == "__main__":
