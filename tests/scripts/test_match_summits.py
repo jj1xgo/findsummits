@@ -7190,10 +7190,15 @@ class CheckRefsTest(unittest.TestCase):
         self.assertEqual(err, "")
         lines = out.split("\n")[:-1]
         self.assertEqual(lines[0], f"開始: match_summits --config {t.config} --check-refs")
-        self.assertTrue(all(x.startswith(("設定ファイル: ", "設定: ")) for x in lines[1:-2]), lines)
+        self.assertEqual(lines[1], f"設定ファイル: {t.config}")
+        keys = [x.split(" = ")[0] for x in lines[2:-2]]
+        paths = ["設定: [paths] data_dir", "設定: [paths] log_dir"]
+        match = ("sota_geojson_version", "provisional_code_max_prefix", "unmatched_summit_threshold")
+        self.assertEqual(keys, paths + [f"設定: [match] {key}" for key in match], lines)
         self.assertEqual(lines[-2], sm5)
         assert_last_log(self, lines[-1], 0)
         self.assertEqual(summary_lines(t, ""), [sm5])
+        self.assertEqual([x for x in t.log_lines() if x.startswith("WARNING: ")], [])
         self.assertEqual(snapshot(t.results), before)
 
     def assert_stopped(self, t, before, code, err, what, action, items):
@@ -7284,6 +7289,29 @@ class CheckRefsTest(unittest.TestCase):
                 counted,
             ),
         }
+        bad_altm = row("JA/HS-003", "S3", "x", "138.7718", "35.3610", "31/12/2099")
+        same_code = row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "01/01/2001")
+        stops["l"] = (
+            {"ref/summitslist.csv": None},
+            lambda t: f"SOTA サミットリスト CSV が無い: {paths(t)[0]}",
+            summits_advice_of,
+            NO_ITEMS,
+        )
+        stops["m"] = (
+            {"ref/summitslist.csv": summits_base + bad_altm + "\n"},
+            lambda t: f"SOTA サミットリスト CSV の値が読めない: {paths(t)[0]}: 5 行目の AltM が 整数として読めない: x",
+            summits_advice_of,
+            NO_ITEMS,
+        )
+        stops["n"] = (
+            {"ref/summitslist.csv": summits_base + same_code + "\n"},
+            lambda t: (
+                "SOTA サミットリスト CSV に同じ SummitCode の行が 2 つ以上ある: "
+                f"{paths(t)[0]}: JA/HS-001（3、5 行目）"
+            ),
+            summits_advice_of,
+            NO_ITEMS,
+        )
         for label, (changes, what, action, items) in stops.items():
             with self.subTest(label):
                 t, before = self.prepare(changes)
@@ -7302,9 +7330,18 @@ class CheckRefsTest(unittest.TestCase):
             action = f"{path} の読み取りの権限を確かめてから、{RERUN}"
             self.assert_stopped(t, before, code, err, what, action, counted)
         with self.subTest("h"):
-            t, before = self.prepare({"ref/sota_updatelist_2025.xhtml": broken})
+            three_rows = xhtml(
+                title(2026),
+                upd("2026-10-14"),
+                head(),
+                app("追加", "県", "", "A 2026/1/1", "abc"),
+                app("変更", "JA/HS-001", "1400", "B 2026/10/1", ""),
+                app("追加", "県", "", "C 2026/10/2", ""),
+            )
+            changes = {"ref/sota_updatelist_2026.xhtml": three_rows, "ref/sota_updatelist_2025.xhtml": broken}
+            t, before = self.prepare(changes)
             code, out, err = self.run_check(t)
-            self.assert_ok(t, before, code, out, err, sm5(2, 0, "sota_updatelist_2026.xhtml", 2))
+            self.assert_ok(t, before, code, out, err, sm5(2, 0, "sota_updatelist_2026.xhtml", 3))
         with self.subTest("j"):
             summits = summits_text(
                 row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "01/01/2001"),
@@ -7314,16 +7351,28 @@ class CheckRefsTest(unittest.TestCase):
             t, before = self.prepare({"ref/summitslist.csv": summits, "ref/sota_updatelist_2026.xhtml": empty})
             code, out, err = self.run_check(t)
             self.assert_ok(t, before, code, out, err, sm5(0, 2, "sota_updatelist_2026.xhtml", 0))
-        with self.subTest("k"):  # 日本語山名の GeoJSON を読まない
+        with self.subTest("k"):  # 日本語山名と境界の GeoJSON、ピーク候補の CSV と GeoJSON を読まない
             t, before = self.prepare(ignored_broken, ("sota_geojson_version = 1",))
+            calls = f"{t.tmp}/calls"  # 呼ばれたら名前を足す（呼んで例外を捨てても残る）
             body = (
-                "import match_summits\n"
-                "def fake(*args, **kwargs):\n"
-                "    raise AssertionError('read_sota_names を呼んだ')\n"
-                "match_summits.read_sota_names = fake"
+                "import cmp5_common, match_summits\n"
+                "def fake(name):\n"
+                "    def called(*args, **kwargs):\n"
+                f"        with open({calls!r}, 'a') as f:\n"
+                "            f.write(name + '\\n')\n"
+                "        raise AssertionError(name)\n"
+                "    return called\n"
+                "for module, name in (\n"
+                "    (match_summits, 'read_sota_names'),\n"
+                "    (match_summits, 'read_boundaries'),\n"
+                "    (cmp5_common, 'read_merged_peak'),\n"
+                "    (cmp5_common, 'read_zone_features'),\n"
+                "):\n"
+                "    setattr(module, name, fake(name))"
             )
             code, out, err = t.run_driver(body, args=("--check-refs",))
             self.assert_ok(t, before, code, out, err, sm5(2, 1, "sota_updatelist_2026.xhtml", 2))
+            self.assertFalse(os.path.exists(calls))
 
     def test_ut_match_summits_094(self):  # trace: UT-match_summits-094
         inside = (

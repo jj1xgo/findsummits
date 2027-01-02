@@ -1858,6 +1858,14 @@ class RunPipelineTest(PipelineCase):
             r = self.launch(tmp, [])
             self.assertEqual(r.returncode, 1, r.stderr)
             self.assert_records(tmp, [(land[0], ["--config", cfg_of(tmp), *land[1]])])
+        with self.subTest("g"):
+            tmp = self.make_tree(previous=True)
+            cfg = f"{tmp}/work/a b.ini"
+            r = self.launch(tmp, ["--config", "a b.ini"])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = self.launcher_calls(tmp)
+            self.assertEqual((calls[0].name, calls[0].args), (land[0], ["--config", cfg, *land[1]]))
+            self.assertEqual((calls[1].name, calls[1].args), ("match_summits", ["--config", cfg, "--check-refs"]))
 
 
 if __name__ == "__main__":
