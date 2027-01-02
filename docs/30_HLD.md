@@ -1736,6 +1736,7 @@ CMP5（統合・突合）は 4 本のプログラムからなる（[DEC4](#225-�
   - `$DATA_DIR/results/merged_summit.xlsx`（利用者が読む）
   - 終了コード（不備ゲートは 4）
   - 警告と通常のログ（[4.9.2](#492-処理の流れ)。山岳データ登録変更リストの知らせる行〈読めない行、SOTA サミットリストに無い ID の行、当たらなかった追加の申請、Update の日付が読めない年の表〉の警告を含む）
+  - `--check-refs` のときの出力は、終了コードと通常のログだけ（`merged_summit.geojson`・`merged_summit.xlsx` は書かない）
 
 #### 3.5.3 関数
 
@@ -2932,7 +2933,7 @@ CMP3（パイプライン制御）は、終了コード 1 を呼んだ FR の異
 
 #### 4.9.2 処理の流れ
 
-CMP3（パイプライン制御）から、フェーズ4 で呼ばれる（通しの最後と `--phase 4`。[2.2.3](#223-コンポーネント間のデータの流れとインターフェース)）。入力は、`$DATA_DIR/results/merged_peak.csv`、`$DATA_DIR/results/merged_peak.geojson`、SOTA サミットリスト CSV（`$DATA_DIR/ref/summitslist.csv`）、山岳データ登録変更リスト（`$DATA_DIR/ref/sota_updatelist_YYYY.xhtml`。下の「登録変更リストの読み方」）、N03 前処理済み地域 GeoJSON（`$DATA_DIR/boundaries/regions.geojson`）と市区町村 GeoJSON（`$DATA_DIR/boundaries/municipalities.geojson`。[4.17.2](#4172-処理の流れ)）、設定の `provisional_code_max_prefix`・`unmatched_summit_threshold`（[2.3.2](#232-設定ファイル)）である。SOTA 既存サミット GeoJSON（`sota_geojson_version`）と標高タイルの mtime は、出力の組み立てで使う（下の「出力の組み立て」）。
+CMP3（パイプライン制御）から、フェーズ4 で呼ばれる（通しの最後と `--phase 4`。[2.2.3](#223-コンポーネント間のデータの流れとインターフェース)）。CMP3 の起動前提条件の検査では `--check-refs` を付けて呼ばれ、下の 3 の 2 つのファイルの読み取りだけを行う。入力は、`$DATA_DIR/results/merged_peak.csv`、`$DATA_DIR/results/merged_peak.geojson`、SOTA サミットリスト CSV（`$DATA_DIR/ref/summitslist.csv`）、山岳データ登録変更リスト（`$DATA_DIR/ref/sota_updatelist_YYYY.xhtml`。下の「登録変更リストの読み方」）、N03 前処理済み地域 GeoJSON（`$DATA_DIR/boundaries/regions.geojson`）と市区町村 GeoJSON（`$DATA_DIR/boundaries/municipalities.geojson`。[4.17.2](#4172-処理の流れ)）、設定の `provisional_code_max_prefix`・`unmatched_summit_threshold`（[2.3.2](#232-設定ファイル)）である。SOTA 既存サミット GeoJSON（`sota_geojson_version`）と標高タイルの mtime は、出力の組み立てで使う（下の「出力の組み立て」）。
 
 **ゾーンの内外**：点がゾーンの中にあるかは、次のとおり判定する（[DEC86](#494-設計判断)「ゾーンの内外は Z15 の画素の中心で判定する」）。点の緯度経度に [緯度経度 → XYZ タイル番号](00_GLOSSARY.md#latlon-to-tile) の式を z=23 で当てて全球の Z15 の画素の座標 (gx, gy) を求め（式は [4.7.2](#472-処理の流れ) の 5「対象ピークの照合」と同じ）、その画素の中心 (gx + 0.5, gy + 0.5) の緯度経度（[4.7.2](#472-処理の流れ) の 3「ピークの緯度経度を求める」と同じ求め方）が、ゾーンの Polygon か MultiPolygon の内側にあれば中とする。ゾーンは塗った画素をちょうど合わせた形なので（[DEC71](#4164-設計判断)「輪郭は塗った画素の境界をたどる」・[DEC72](#4164-設計判断)「穴は内側の環として出す」）、画素の中心は輪郭の線の上に乗らず、中にあることは点の画素が塗られていることと同じになる。AZ と delete判定ゾーンのどちらにも、この規則を使う。
 
