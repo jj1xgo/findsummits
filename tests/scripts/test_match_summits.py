@@ -61,6 +61,8 @@ def rerun4(config_opt: str = "") -> str:
 # UT 7.5 の共通の準備「同じプロセス」の {redo}・{rerun4}
 REDO = redo()
 RERUN4 = rerun4()
+# LLD 7.5.4 の {rerun_refs} の、--check-refs で呼んだときの文
+RERUN = "止まったコマンドを同じ引数で起動し直す"
 
 # UT 7.5 の共通の準備「SOTA サミットリスト CSV」
 SUMMITS_LINE1 = "SOTA Summits List (Date=18/10/2026)"
@@ -328,6 +330,7 @@ class SameProcessTest(unittest.TestCase):
         match_summits._config_opt = ""
         match_summits._outputs_placed = False
         match_summits._replacing = False
+        match_summits._check_refs = False
 
     def call(self, func, *args):
         """func を呼ぶ。(終了コード〈戻れば None〉, 戻り値, 標準出力, 標準エラー出力) を返す。"""
@@ -5839,10 +5842,15 @@ class Prefix(str):
 
 class ParseArgsTest(SameProcessTest):
     def test_ut_match_summits_068(self):  # trace: UT-match_summits-068
-        with self.subTest("a"):
-            self.assertEqual(match_summits._parse_args(["--config", "/a.ini"]), match_summits._Args("/a.ini"))
-        with self.subTest("b"):
-            self.assertEqual(match_summits._parse_args(["--config", "/a b.ini"]), match_summits._Args("/a b.ini"))
+        cases = (
+            ("a", ["--config", "/a.ini"], "/a.ini", False),
+            ("b", ["--config", "/a b.ini"], "/a b.ini", False),
+            ("c", ["--config", "/a.ini", "--check-refs"], "/a.ini", True),
+            ("d", ["--check-refs", "--config", "/a.ini"], "/a.ini", True),
+        )
+        for label, argv, config, check_refs in cases:
+            with self.subTest(label):
+                self.assertEqual(match_summits._parse_args(argv), match_summits._Args(config, check_refs))
 
 
 # UT 7.5 の共通の準備「起動の場面」
@@ -6085,12 +6093,12 @@ class Launch:
         """子のプロセスで match_summits.py を argv（空でもよい）で起動する。"""
         return self.spawn([sys.executable, f"{self.tmp}/src/scripts/match_summits.py", *argv], None)
 
-    def run_driver(self, body: str, cwd: str | None = None) -> tuple[int, str, str]:
+    def run_driver(self, body: str, cwd: str | None = None, args: tuple[str, ...] = ()) -> tuple[int, str, str]:
         """ドライバ（-c）を起動する。body は import 行から main() の前まで。"""
         program = (
             "import sys\n"
             f"sys.path.insert(0, {self.tmp + '/src/scripts'!r})\n"
-            f"sys.argv = ['match_summits.py', '--config', {self.config!r}]\n"
+            f"sys.argv = ['match_summits.py', '--config', {self.config!r}, *{list(args)!r}]\n"
             f"{body}\n"
             "match_summits.main()\n"
         )
@@ -6236,10 +6244,24 @@ class MainTest(unittest.TestCase):
             "j": (["--config", "/a", ""], None, None),
             "k": (["--"], None, None),
             "l": (["--config", "/a", "--config"], "--config を 2 回渡した", "--config は 1 回だけ渡す"),
+            "m": (
+                ["--config", "/a", "--check-refs", "--check-refs"],
+                "--check-refs を 2 回渡した",
+                "--check-refs は 1 回だけ渡す",
+            ),
+            "n": (["--config", "/a", "--check-refs=x"], None, None),
+            "o": (["--check-refs"], "--config が無い", "--config と設定ファイルの絶対パスを渡す"),
+            "p": (
+                ["--config", "--check-refs"],
+                "--config のパスが絶対パスでない: --check-refs",
+                "--config に設定ファイルの絶対パスを渡す",
+            ),
         }
         sa1_args = {"e": "--mesh", "f": "--config=/a", "h": "x", "i": "--help", "j": "''", "k": "--"}
+        sa1_args["n"] = "--check-refs=x"
         sa1_action = (
-            "match_summits は run_pipeline が起動する内部の起動口。使える名前は --config（値は次の引数で渡す）"
+            "match_summits は run_pipeline が起動する内部の起動口。"
+            "使える名前は --config（値は次の引数で渡す）と --check-refs（値をとらない）"
         )
         for label, (args, what, action) in cases.items():
             with self.subTest(label):
@@ -6451,7 +6473,7 @@ class MainTest(unittest.TestCase):
 
     def test_ut_match_summits_073(self):  # trace: UT-match_summits-073
         configs = {"d": "src/params/config.ini", "e": "a b.ini"}  # ほかは <tmp>/c.ini
-        for label in "abcde":
+        for label in "abcdef":
             with self.subTest(label):
                 t = Launch(self, config=configs.get(label, "c.ini"))
                 files = scene_files()
@@ -6470,8 +6492,10 @@ class MainTest(unittest.TestCase):
                     what = f"merged_peak.csv が無い: {t.results}/merged_peak.csv"
                     # (d) は既定の設定ファイルなので空、(e) は空白のあるパスを一重引用符で囲む
                     config_opt = {"a": f" --config {t.tmp}/c.ini", "d": "", "e": f" --config '{t.tmp}/a b.ini'"}
-                    action = redo(config_opt[label])
+                    action = redo(config_opt.get(label, f" --config {t.tmp}/c.ini"))
                     items = "まだ数えたものが無い"
+                if label == "f":  # 2 つ誤っていても、突合では merged_peak.csv が先
+                    files["ref/summitslist.csv"] = files["ref/summitslist.csv"].replace(",ValidTo", "")
                 t.put(files)
                 code, _, err = t.run()
                 self.assertEqual(code, 1, err)
@@ -7138,6 +7162,198 @@ def basic_080_files():
             {"type": "FeatureCollection", "features": features}, ensure_ascii=False
         )
     return files
+
+
+OLD_OUTPUTS = ("merged_summit.geojson", "merged_summit.xlsx", "merged_viewer.html", "merged_viewer_data.js")
+STATE_CHECK_REFS = "点検だけの起動なので、merged_summit.geojson と merged_summit.xlsx には触れていない"
+NO_ITEMS = "まだ数えたものが無い"
+
+
+class CheckRefsTest(unittest.TestCase):
+    """UT 7.5 の 093・094（--check-refs）。"""
+
+    def prepare(self, changes=None, match_lines=()):
+        """起動の場面に changes を重ね、前回の出力を置く。(Launch, 起動の前の results/) を返す。"""
+        t = Launch(self, match_lines)
+        files = scene_files()
+        files.update(changes or {})
+        t.put(files)
+        for name in OLD_OUTPUTS:
+            write_file(f"{t.results}/{name}", f"old-{name}")
+        return t, snapshot(t.results)
+
+    def run_check(self, t):
+        return t.run_with(["--config", t.config, "--check-refs"])
+
+    def assert_ok(self, t, before, code, out, err, sm5):
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        lines = out.split("\n")[:-1]
+        self.assertEqual(lines[0], f"開始: match_summits --config {t.config} --check-refs")
+        self.assertTrue(all(x.startswith(("設定ファイル: ", "設定: ")) for x in lines[1:-2]), lines)
+        self.assertEqual(lines[-2], sm5)
+        assert_last_log(self, lines[-1], 0)
+        self.assertEqual(summary_lines(t, ""), [sm5])
+        self.assertEqual(snapshot(t.results), before)
+
+    def assert_stopped(self, t, before, code, err, what, action, items):
+        """1 組の ERROR:・対処:、SM4、前回の出力。what が Prefix なら 1 行目は前方一致。"""
+        self.assertEqual(code, 1, err)
+        lines = err.split("\n")
+        self.assertEqual(len(lines), 3, err)
+        assert_marked(self, err, [what if isinstance(what, Prefix) else f"ERROR: {what}"])
+        self.assertEqual(lines[1:], [f"対処: {action}", ""])
+        self.assertEqual(summary_lines(t, ""), [sm4(items, STATE_CHECK_REFS)])
+        self.assertEqual(snapshot(t.results), before)
+
+    def test_ut_match_summits_093(self):  # trace: UT-match_summits-093
+        summits_base = scene_files()["ref/summitslist.csv"]
+        no_valid_to = summits_base.replace(",ValidTo", "")
+        bad_updatelist = SCENE_UPDATELIST.replace("アクション", "種別")
+        broken = "<html><body>"
+        retired = row("JA/HS-003", "S3", "100", "138.7718", "35.3610", "01/01/2001")
+        ignored_broken = {
+            "results/merged_peak.csv": "x",
+            "results/merged_peak.geojson": "x",
+            "boundaries/regions.geojson": "x",
+            "boundaries/municipalities.geojson": "x",
+            "ref/summitslist.csv": summits_base + retired + "\n",
+        }
+        counted = "現役のサミット 2 件（廃止済みとして除いた 0 件）"
+
+        def sm5(active, retired_count, name, rows):
+            return (
+                "結果の要約: 突合用の 2 つのファイルを確かめた。SOTA サミットリスト CSV の基準日 2026-10-18、"
+                f"現役のサミット {active} 件（廃止済みとして除いた {retired_count} 件）、登録変更リスト {name}、"
+                f"申請の行 {rows} 件"
+            )
+
+        with self.subTest("a"):
+            t, before = self.prepare(ignored_broken)
+            code, out, err = self.run_check(t)
+            self.assert_ok(t, before, code, out, err, sm5(2, 1, "sota_updatelist_2026.xhtml", 2))
+
+        def paths(t):
+            return f"{t.data}/ref/summitslist.csv", f"{t.data}/ref/sota_updatelist_2026.xhtml"
+
+        def summits_advice_of(t):
+            return f"SOTA サミットリスト CSV を提供元から落とし直して {paths(t)[0]} に置いてから、{RERUN}"
+
+        def update_advice_of(t):
+            return t.update_advice.replace(t.rerun4, RERUN)
+
+        def unreadable_advice_of(t):
+            return (
+                f"{paths(t)[0]} の読み取りの権限と、UTF-8 で保存されていることを確かめるか、"
+                f"提供元から落とし直して {paths(t)[0]} に置いてから、{RERUN}"
+            )
+
+        ss3 = "SOTA サミットリスト CSV の書式が違う: {}: 見出しに列 ValidTo が無い"
+        stops = {
+            "b": ({"ref/summitslist.csv": no_valid_to}, lambda t: ss3.format(paths(t)[0]), summits_advice_of, NO_ITEMS),
+            "c": (
+                {"ref/summitslist.csv": summits_base.encode("utf-8") + b"\xff"},
+                lambda t: f"SOTA サミットリスト CSV を読めない: {paths(t)[0]}: UTF-8 として読めない",
+                unreadable_advice_of,
+                NO_ITEMS,
+            ),
+            "d": (
+                {"ref/sota_updatelist_2026.xhtml": bad_updatelist},
+                lambda t: f"{UX4_HEAD}{paths(t)[1]}: 2026 年の表に見出しの行（アクション のセルを持つ行）が無い",
+                update_advice_of,
+                counted,
+            ),
+            "f": (
+                {"ref/summitslist.csv": no_valid_to, "ref/sota_updatelist_2026.xhtml": bad_updatelist},
+                lambda t: ss3.format(paths(t)[0]),
+                summits_advice_of,
+                NO_ITEMS,
+            ),
+            "g": (
+                {"ref/sota_updatelist_2026.xhtml": None},
+                lambda t: (
+                    f"登録変更リストが無い: {t.data}/ref（ファイル名が sota_updatelist_<4 桁の年>.xhtml の形のもの）"
+                ),
+                update_advice_of,
+                counted,
+            ),
+            "i": (
+                {"ref/sota_updatelist_2026.xhtml": broken, "ref/sota_updatelist_2025.xhtml": SCENE_UPDATELIST},
+                lambda t: Prefix(f"ERROR: {UX3_HEAD}{paths(t)[1]}: "),
+                update_advice_of,
+                counted,
+            ),
+        }
+        for label, (changes, what, action, items) in stops.items():
+            with self.subTest(label):
+                t, before = self.prepare(changes)
+                code, out, err = self.run_check(t)
+                self.assert_stopped(t, before, code, err, what(t), action(t), items)
+
+        with self.subTest("e"):
+            if os.geteuid() == 0:
+                self.skipTest("root は権限 0 のファイルも読める")
+            t, before = self.prepare()
+            path = paths(t)[1]
+            os.chmod(path, 0)
+            self.addCleanup(os.chmod, path, 0o644)
+            code, out, err = self.run_check(t)
+            what = f"登録変更リストを読めない: {path}: Permission denied"
+            action = f"{path} の読み取りの権限を確かめてから、{RERUN}"
+            self.assert_stopped(t, before, code, err, what, action, counted)
+        with self.subTest("h"):
+            t, before = self.prepare({"ref/sota_updatelist_2025.xhtml": broken})
+            code, out, err = self.run_check(t)
+            self.assert_ok(t, before, code, out, err, sm5(2, 0, "sota_updatelist_2026.xhtml", 2))
+        with self.subTest("j"):
+            summits = summits_text(
+                row("JA/HS-001", "S1", "1500", "138.8142", "35.3610", "01/01/2001"),
+                row("JA/HS-002", "S2", "600", "138.95", "35.45", "01/01/2001"),
+            )
+            empty = xhtml(title(2026), upd("2026-10-14"), head())
+            t, before = self.prepare({"ref/summitslist.csv": summits, "ref/sota_updatelist_2026.xhtml": empty})
+            code, out, err = self.run_check(t)
+            self.assert_ok(t, before, code, out, err, sm5(0, 2, "sota_updatelist_2026.xhtml", 0))
+        with self.subTest("k"):  # 日本語山名の GeoJSON を読まない
+            t, before = self.prepare(ignored_broken, ("sota_geojson_version = 1",))
+            body = (
+                "import match_summits\n"
+                "def fake(*args, **kwargs):\n"
+                "    raise AssertionError('read_sota_names を呼んだ')\n"
+                "match_summits.read_sota_names = fake"
+            )
+            code, out, err = t.run_driver(body, args=("--check-refs",))
+            self.assert_ok(t, before, code, out, err, sm5(2, 1, "sota_updatelist_2026.xhtml", 2))
+
+    def test_ut_match_summits_094(self):  # trace: UT-match_summits-094
+        inside = (
+            "import os, signal, match_summits\n"
+            "real = match_summits.find_updatelist\n"
+            "def fake(*args, **kwargs):\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return real(*args, **kwargs)\n"
+            "match_summits.find_updatelist = fake"
+        )
+        before_return = (
+            "import os, signal, match_summits\n"
+            "real = match_summits.read_summits_list\n"
+            "def fake(*args, **kwargs):\n"
+            "    result = real(*args, **kwargs)\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return result\n"
+            "match_summits.read_summits_list = fake"
+        )
+        counted = "現役のサミット 2 件（廃止済みとして除いた 0 件）"
+        for label, body, items in (("a", inside, counted), ("b", before_return, NO_ITEMS)):
+            with self.subTest(label):
+                t, before = self.prepare()
+                code, _, err = t.run_driver(body, args=("--check-refs",))
+                self.assertEqual(code, 143, err)
+                self.assertEqual([x for x in err.split("\n") if x.startswith("ERROR:")], [])
+                log = t.log_lines()
+                self.assertEqual(log[-2], sm4(items, STATE_CHECK_REFS))
+                assert_last_log(self, log[-1], None, "SIGTERM")
+                self.assertEqual(snapshot(t.results), before)
 
 
 def snapshot(root: str) -> dict[str, bytes | None]:
