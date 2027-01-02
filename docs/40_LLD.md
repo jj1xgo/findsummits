@@ -1800,7 +1800,7 @@ PC1 の 2 行目（足りないファイルごと。`対処:` と空白 1 つの
 
 #### 5.1.5 UT 候補
 
-ケースは単体テスト仕様書の [5.1](50_UT.md#51-run_pipeline)（`UT-run_pipeline-001`〜`UT-run_pipeline-037`）にある。
+ケースは単体テスト仕様書の [5.1](50_UT.md#51-run_pipeline)（`UT-run_pipeline-001`〜`UT-run_pipeline-038`）にある。
 
 ### 5.2 `resolve_config`
 

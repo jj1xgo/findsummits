@@ -786,6 +786,12 @@ check_preconditions() {
       exit "$CHILD_RC"
     fi
   fi
+  if [[ -z $PHASE || $PHASE == 4 ]]; then
+    _run_child match_summits --check-refs
+    if ((CHILD_RC != 0)); then
+      exit "$CHILD_RC"
+    fi
+  fi
 }
 
 # --- 段の進行 ---
