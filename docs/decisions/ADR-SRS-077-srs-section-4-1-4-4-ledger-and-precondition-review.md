@@ -5,6 +5,8 @@
 | 状態 | 採用・実装済み |
 | 決定日 | 2026-10-12 |
 
+> ※ 本 ADR で起動前提条件に加えた SOTA サミットリスト CSV には、[ADR-SRS-093](ADR-SRS-093-check-reference-files-before-analysis.md) で、中身の検査も加えた（2027-01-02）。
+
 ---
 
 ## Context
